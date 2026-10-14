@@ -1,0 +1,29 @@
+# The parser lane's hand seeds: inputs earlier defects were found or pinned
+# with, by where they come from. Each is fuzzed on every road. Promoted
+# minimized findings are appended here with their origin.
+origin	text
+repl_parser_worker UNSHAPED: the minimized worker panic	((
+repl_parser_worker UNSHAPED	((1,
+repl_parser_worker UNSHAPED	users(*), ((1,
+repl_parser_worker UNSHAPED	(((((((((((((((
+repl_parser_worker UNSHAPED	)
+repl_parser_worker UNSHAPED	)(
+repl_parser_worker UNSHAPED	|>
+repl_parser_worker UNSHAPED	~>
+repl_parser_worker UNSHAPED	:
+repl_parser_worker UNSHAPED	`
+repl_parser_worker UNSHAPED	"
+repl_parser_worker UNSHAPED	_(
+repl_parser_worker UNSHAPED	?-
+repl_parser_worker UNSHAPED	 \n\n 
+repl_parser_worker UNSHAPED: the prompt pasted with the text	∂> ((
+repl_parser_worker UNSHAPED	_(x@-2.0) : xaxis\nxaxis(*), x < 1.2\n|> (x + 0.05 as x) : xaxis\n((1,
+repl_parser_worker TOXIC: the historical recovery-loop freeze	(~~ddln(*)_(1):a a(),|1|<
+cancellable.rs: one character short of the freeze	(~~ddl gen(step,stop)(*) :- _(1) : a a(*), |1|
+cancellable.rs: the freeze's own spelling	(~~ddl gen(step,stop)(*) :- _(1) : a a(*), |1|<
+truth_connectives.rs: value-tier pony recovery	_(x @ 1), x * 2 + 1 = 3
+truth_connectives.rs: value-tier pony recovery	_(x @ 1), 1 + 2 * 3 = x
+truth_connectives.rs: value-tier pony recovery	users(*), a + 1 > 2 and b < 2
+truth_connectives.rs: value-tier pony recovery	_(a @ 1), a = 1 or b = 1 and c = ???
+multibyte text the editor holds	users(*), name = "日本語" |> (name) // — é ★
+a header in the wrong place	users(*)\n#!dql query-sequence\nusers(*)

@@ -2,17 +2,15 @@
 // Copyright 2026 Daniel Eklund
 //! DelightQL self-diagnostics.
 //!
-//! One provider ships today (`autoloads`), but the finding shape is the
-//! design's `DiagnosticFinding` so that `doctor`, `adapters`, `catalog`,
+//! Two providers ship (`autoloads`, `catalog`), but the finding shape is the
+//! design's `DiagnosticFinding` so that `doctor`, `adapters`,
 //! etc. slot in later without reshaping the value type. The CLI surfaces
 //! this via `dql selftest`.
 
 use crate::system::{DelightQLSystem, LoadPhase, StdlibLoad};
 
 /// Severity of a diagnostic finding. A union, not a bool: "degraded but
-/// working" (`Warn`) and "healthy" (`Ok`) must not collapse into one bit —
-/// the same information-hole doctrine that replaced the loader's bool with
-/// [`StdlibLoad`].
+/// working" (`Warn`) and "healthy" (`Ok`) must not collapse into one bit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
     Ok,
@@ -43,7 +41,7 @@ impl Severity {
 }
 
 /// One diagnostic finding. `remediation` points at a
-/// `delightql-diagnostic://` identifier (a future `dql explain` kind); the
+/// `delightql-diagnostic://` identifier; the
 /// `detail` carries the concrete cause meanwhile.
 #[derive(Debug, Clone)]
 pub struct DiagnosticFinding {
@@ -99,19 +97,7 @@ pub(crate) fn run_autoloads(system: &DelightQLSystem) -> Vec<DiagnosticFinding> 
 /// exposed — no intentional hidden internals. An un-activated system table
 /// is reported as a `Warn` (it is still queryable, just un-namespaced).
 pub(crate) fn run_catalog(system: &DelightQLSystem) -> Vec<DiagnosticFinding> {
-    let conn_arc = system.get_bootstrap_connection();
-    let conn = match conn_arc.lock() {
-        Ok(c) => c,
-        Err(_) => {
-            return vec![DiagnosticFinding {
-                severity: Severity::Warn,
-                provider: "catalog".to_string(),
-                summary: "could not inspect catalog (bootstrap connection poisoned)".to_string(),
-                detail: None,
-                remediation: None,
-            }]
-        }
-    };
+    let conn = system.bootstrap_connection();
 
     // Physical system tables whose name is not activated into any namespace.
     let orphans: Vec<String> = {

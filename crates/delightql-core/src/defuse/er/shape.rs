@@ -395,6 +395,7 @@ fn simple(condition: &ast_unresolved::TruthExpression, pair: &str) -> Result<()>
                 | ast_unresolved::FunctionApplication::Open(_)
                 | ast_unresolved::FunctionApplication::Standard(_)
                 | ast_unresolved::FunctionApplication::Infix(_)
+                | ast_unresolved::FunctionApplication::Negation(_)
                 | ast_unresolved::FunctionApplication::Template(_)
                 | ast_unresolved::FunctionApplication::Case(_)
                 | ast_unresolved::FunctionApplication::FieldSelect(_)

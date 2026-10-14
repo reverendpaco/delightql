@@ -16,6 +16,18 @@ The `->` separates inputs (left) from outputs (right). The header row names the 
 
 Despite the visual similarity to anonymous table stacked notation, this is an assertion-mode construct -- it defines a reusable function, not inline data.
 
+As in anonymous tables, the dashed separator and `@` are interchangeable, so
+a short mapping fits on one line:
+```{.delightql .am}
+region(country -> region @ "USA" -> "home"; "Canada" -> "home"; _ -> "abroad")
+```
+```delightql
+customer(*) |> (last_name, country, region:(country) as region)
+```
+
+A function is defined in one form only: stacked notation and rule clauses
+(`region:(c) :- …`) cannot be mixed for the same name.
+
 **Invocation:**
 ```delightql
 employee(*) |> +(title_kind:(title) as kind)

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! The five cases that decide the representation.
+//! The cases that decide the representation.
 //!
-//! These are the prototypes Phase D asked for, written against the types
-//! rather than beside them. A module that merely compiles proves nothing; a
-//! module in which the wrong thing cannot be written proves the constraint.
+//! These are written against the types rather than beside them. A module
+//! that merely compiles proves nothing; a module in which the wrong thing
+//! cannot be written proves the constraint.
 //!
-//! Each case names the defect it would reproduce under today's model.
+//! Each case names the defect it rules out.
 
 use super::id::CallableCategory;
 use super::origin::{CteRole, Hint};
@@ -51,9 +51,9 @@ fn spell_scope(b: &Baptised<'_>, s: ScopeId) -> String {
 // Case 1 — two equal names with different authored spellings
 // -------------------------------------------------------------------------
 //
-// Today's failure: a single interned value is both the comparison key and
-// the record of what was typed, so whichever spelling interns second is
-// lost and the user is echoed a name they did not write.
+// A single interned value that is both the comparison key and the record
+// of what was typed loses whichever spelling interns second, and the user
+// is echoed a name they did not write.
 
 #[test]
 fn equal_names_keep_their_separate_spellings() {
@@ -101,15 +101,15 @@ fn stropping_is_carried_not_inferred() {
 // Case 2 — the optimizer removes a boundary while the old tree is held
 // -------------------------------------------------------------------------
 //
-// Today's failure: rebinding mutates identity globally, so the
-// pre-optimization tree the compiler still holds is silently reinterpreted.
+// Rebinding that mutates identity globally silently reinterprets the
+// pre-optimization tree the compiler still holds.
 
 // -------------------------------------------------------------------------
 // Case 3 — one temporary object across several statements of one program
 // -------------------------------------------------------------------------
 //
-// Today's failure: naming is sealed per statement, so a scratch table
-// written in one statement and read in another can be named twice.
+// Naming sealed per statement lets a scratch table written in one
+// statement and read in another be named twice.
 
 #[test]
 fn a_scratch_table_gets_one_name_across_a_bundle() {
@@ -165,15 +165,15 @@ fn a_reference_to_an_unnamed_scope_refuses() {
 // Case 4 — the same relation resolved from two lexical positions
 // -------------------------------------------------------------------------
 //
-// Today's failure: a visible-set attached to the relation, so a correlated
-// subquery and a join condition see the same thing when they must not.
+// A visible-set attached to the relation makes a correlated subquery and
+// a join condition see the same thing when they must not.
 
 // -------------------------------------------------------------------------
 // Case 5 — a nested compilation sharing identities with its parent
 // -------------------------------------------------------------------------
 //
-// Today's failure: two process-global counters, so a nested compile draws
-// from the same sequence as everything the process compiled before it.
+// Two process-global counters make a nested compile draw from the same
+// sequence as everything the process compiled before it.
 
 #[test]
 fn emitted_names_do_not_depend_on_registry_age() {
@@ -818,8 +818,8 @@ fn a_fixed_relation_keeps_its_name_and_the_rival_moves() {
     reg.fix_relation_scope(target, entity);
 
     let bundle = Bundle::gather(vec![Statement {
-        // The source is listed first: without the fix it would take the
-        // spelling, which is exactly the collision this rules out.
+        // The source is listed first: taking the spelling is exactly the
+        // collision this rules out.
         scopes: vec![source, target],
         headings: vec![vec![source_id], vec![id]],
         refs: vec![source_id, id],

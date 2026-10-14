@@ -78,7 +78,7 @@ fn judge_authored_arguments(
     Ok(())
 }
 
-/// STRICT LANDING (effect-algebra-law): piped data must land, visibly, exactly
+/// STRICT LANDING (receipt-algebra-law): piped data must land, visibly, exactly
 /// once. A directive that declares NO parameters has only the slot its piped
 /// input fills, so an argument written there leaves the pipe nowhere to land —
 /// the law's own second clause, "no parameters at all".
@@ -484,7 +484,6 @@ impl<'t> Normalizer<'t> {
                     identifier: self.qualified_reference_name(name)?,
                     alias: None,
                     mutation_target: true,
-                    passthrough: false,
                 },
             },
             Access::All,

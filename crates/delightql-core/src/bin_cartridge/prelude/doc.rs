@@ -8,9 +8,10 @@
 //!
 //! ## Behavior
 //!
-//! Consumed per-row via the directive pipe: for each `(target, doc)` row it
-//! resolves `target` (a fully-qualified entity name) to its catalog `entity`
-//! row and writes `entity.doc`. This is the ex-post-facto writer for entities
+//! Receives the lifted `(target, doc)` relation whole; every row resolves
+//! `target` (a fully-qualified entity name) to its catalog `entity` row and
+//! writes `entity.doc`, all rows apply in one catalog transaction and answer
+//! one receipt. This is the ex-post-facto writer for entities
 //! introspected without a doc string (system tables, mounted user tables).
 //!
 //! Session-scoped: the bootstrap catalog is an in-memory DB rebuilt per
@@ -71,7 +72,7 @@ impl EffectExecutable for DocPredicate {
     fn execute(
         &self,
         arguments: &[DomainExpression],
-        alias: Option<String>,
+        _alias: Option<String>,
         system: &mut crate::system::DelightQLSystem,
     ) -> Result<EntityResult> {
         if arguments.len() != 2 {
@@ -100,23 +101,20 @@ impl EffectExecutable for DocPredicate {
 
         // One receipt: the guaranteed core and the flat echoes of its
         // two arguments.
-        Ok(EntityResult::Relation(super::descriptor_core_receipt(
+        Ok(EntityResult::Receipt(super::descriptor_core_receipt(
             "doc",
             &[Some(target), Some(doc)],
-            alias,
         )))
     }
 
-    /// D3b (M2): TRUE setwise application — the entity receives the
-    /// lifted (target, doc) relation whole, documents every element, and
-    /// answers ONE receipt whose `input` echoes the whole lifted table
-    /// (canonicalized). This replaced the mini-runtime's rowwise loop
-    /// (N calls, N receipts) — pinned by directive_contract
-    /// 38_setwise_doc_one_receipt.
+    /// Setwise: the entity receives the lifted (target, doc) relation
+    /// whole, documents every element, and answers one receipt for the
+    /// whole lifted relation, whose `input` echoes the whole lifted table
+    /// (canonicalized).
     fn execute_lifted(
         &self,
         rows: &[Vec<DomainExpression>],
-        alias: Option<String>,
+        _alias: Option<String>,
         system: &mut crate::system::DelightQLSystem,
     ) -> Result<EntityResult> {
         // VALIDATE-FIRST: the single setwise
@@ -153,11 +151,10 @@ impl EffectExecutable for DocPredicate {
             .into_iter()
             .map(|(target, doc)| vec![Some(target), Some(doc)])
             .collect();
-        Ok(EntityResult::Relation(super::input_receipt_result(
+        Ok(EntityResult::Receipt(super::input_receipt_result(
             "doc!",
             &["target", "doc"],
             &echo_rows,
-            alias,
         )))
     }
 }

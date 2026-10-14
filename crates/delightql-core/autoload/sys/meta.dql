@@ -14,5 +14,11 @@ generator(ns)(*) :-
   |> %(~> {name, path} as namespaces)
   : ns_cte
 
-  ent_cte(*), ns_cte(*)
+  sys::ns.namespace(*) as n, n.fq_name = $.ns
+  , sys::ns.liminal_receipt(*) as l, l.namespace_id = n.id
+  |> (l.operation, l.success, l.met, l.goal, l.name, l.receipt)
+  |> %(~> {operation, success, met, goal, name, receipt} as liminal)
+  : lim_cte
+
+  ent_cte(*), ns_cte(*), lim_cte(*)
   |> +($.ns as name)

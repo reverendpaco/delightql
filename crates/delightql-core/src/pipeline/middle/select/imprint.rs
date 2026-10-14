@@ -87,6 +87,12 @@ impl Imprint {
         &self.root
     }
 
+    /// The connection the imprinted objects are created on: every body is
+    /// compiled for it.
+    pub(crate) fn connection(&self) -> i64 {
+        self.connection
+    }
+
     pub(crate) fn declare(&self, entity: &str, declaration: Declaration) {
         self.progress.borrow_mut().declared.insert(entity.to_string(), declaration);
     }

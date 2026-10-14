@@ -14,6 +14,11 @@ delightql-core = { path = "../delightql-core" }
 delightql-types = { path = "../delightql-types" }
 delightql-protocol = { path = "../delightql-protocol" }
 delightql-cst = { path = "../delightql-cst" }
+# The page database runs on the module's own SQLite: rusqlite's wasm build
+# (sqlite-wasm-rs), the same connection kind the session catalog uses, and
+# the native SQLite backend's adapters over it.
+delightql-backends = { path = "../delightql-backends", default-features = false, features = ["sqlite"] }
+rusqlite.workspace = true
 
 # WASM bindings
 wasm-bindgen = "0.2"

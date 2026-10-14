@@ -183,7 +183,6 @@ fn introspect_table_columns(
 
 /// Insert discovered entities into the entity and entity_attribute tables
 ///
-/// This completes Step 3 (ANALYZE) by populating the metadata tables with discovered entities.
 /// For each discovered entity:
 /// 1. Insert into `entity` table
 /// 2. Insert all columns into `entity_attribute` table as 'output_column' type

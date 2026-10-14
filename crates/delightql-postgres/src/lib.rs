@@ -17,16 +17,15 @@
 //! (`Client::simple_query`), so **Postgres itself renders every value to
 //! text** — byte-identical to what psql sees. This is what lets the
 //! fatboy reproduce the pipe-bridge-pinned `core--postgres--hash`
-//! baselines exactly (step 6's acceptance gate). Bytes-first cells are
-//! step 9, the documented recapture event.
+//! baselines exactly.
 //!
 //! ## Foreign descriptors
 //!
 //! The simple-query path doesn't expose column types, so each query is
 //! first `prepare`d (parse/plan only — nothing executes) to harvest
 //! `Statement::columns()`: real PG type names (`int4`, `text`, `float8`,
-//! `numeric`, …) carried as the protocol's opaque `descriptor` bytes —
-//! relay-role question #2's first real data. If prepare fails (e.g.
+//! `numeric`, …) carried as the protocol's opaque `descriptor` bytes.
+//! If prepare fails (e.g.
 //! multi-statement input), descriptors degrade to empty and
 //! `simple_query` remains the single authoritative source of errors.
 //!
@@ -74,8 +73,6 @@ use delightql_protocol::{
 };
 use postgres::{Client, NoTls, SimpleQueryMessage};
 
-/// Identity URI namespace for this adapter's own errors. Foreign-engine
-/// SQLSTATEs get their full identity mapping in step 8.
 use delightql_types::diagnostic::{DelightQLError, Postgres, PostgresNative};
 
 struct ResultState {
@@ -630,19 +627,6 @@ impl Handler for PgParty {
     }
 }
 
-/// Term name for error messages, without dumping payload bytes.
-fn kind_of(term: &ClientTerm) -> &'static str {
-    match term {
-        ClientTerm::Version { .. } => "Version",
-        ClientTerm::Query { .. } => "Query",
-        ClientTerm::Fetch { .. } => "Fetch",
-        ClientTerm::Stat { .. } => "Stat",
-        ClientTerm::Close { .. } => "Close",
-        ClientTerm::Prepare { .. } => "Prepare",
-        ClientTerm::Offer { .. } => "Offer",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -651,8 +635,9 @@ mod tests {
         FetchResponse, QueryResponse, Session, StatResponse, VersionResult,
     };
 
-    /// The sweep container's loopback (new_test_suite/sweep.py). Tests
-    /// SKIP (loudly) when it isn't running — runnable-by-default without
+    /// A local PostgreSQL whose `dql_core` database holds the `users` table
+    /// these tests read; DQL_TEST_PG_CONNINFO points elsewhere. Tests SKIP
+    /// (loudly) when it isn't reachable — runnable-by-default without
     /// demanding infrastructure.
     fn base_conninfo() -> String {
         std::env::var("DQL_TEST_PG_CONNINFO").unwrap_or_else(|_| {
@@ -664,10 +649,7 @@ mod tests {
         match PgParty::connect(conninfo) {
             Ok(p) => Some(p),
             Err(e) => {
-                eprintln!(
-                    "SKIP: postgres not reachable ({e}); \
-                     start it with: ./new_test_suite/sweep.py postgres"
-                );
+                eprintln!("SKIP: postgres not reachable at {conninfo}: {e}");
                 None
             }
         }
@@ -770,7 +752,7 @@ mod tests {
 
     /// THE parity probe: PG renders text via the simple-query protocol,
     /// so Bob's 0 balance is "0" (not sqlite's "0.0") — the exact
-    /// rendering the pipe bridge pinned into the 897 baselines.
+    /// rendering the pipe bridge pinned into the pipe-bridge baselines.
     #[test]
     fn text_mode_is_pg_rendered() {
         let Some((mut session, rows_o)) = session() else {

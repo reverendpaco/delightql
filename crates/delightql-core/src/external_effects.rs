@@ -167,9 +167,8 @@ impl LiminalCatalogBoundary for RealLiminalCatalogBoundary {
 }
 
 /// The session-level state used when an external effect may have escaped its
-/// catalog transaction.  The pending-effect inventory is added by the
-/// compensation seam; this first landing keeps the incident plain data so it
-/// can cross the relay without making `DelightQLError` cloneable.
+/// catalog transaction.  Plain data, so it can cross the relay without
+/// making `DelightQLError` cloneable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SessionHealth {
     Healthy,

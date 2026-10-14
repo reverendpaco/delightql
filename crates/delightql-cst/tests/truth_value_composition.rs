@@ -3,10 +3,8 @@
 
 //! Grammar boundary for truth reified as a recursively composable value.
 //!
-//! The two positive tests intentionally expose today's layer asymmetry: the
-//! existence spelling already reaches normalization through a special grammar
-//! road, while the sigma spelling is refused by the grammar. Both must derive
-//! as scalar comparison operands under the corrected induction law.
+//! Truth reified as a scalar comparison operand derives for both the
+//! existence and the sigma spelling.
 
 mod support;
 

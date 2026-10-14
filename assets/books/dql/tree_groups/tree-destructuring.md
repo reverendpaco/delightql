@@ -68,7 +68,7 @@ preserve nested structure.
 The `:~>` syntax works symmetrically -- object keys become column values:
 ```delightql
 partner_sale(*) |> (sale_id, payload:{.payout} as payout)
-  , payout ~= ~> country: ~> _
+  , payout ~= country: ~> _
   |> -(payout)
 ```
 

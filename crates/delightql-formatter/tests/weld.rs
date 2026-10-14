@@ -4,7 +4,7 @@
 //! stands in exactly one of the registry's two lists.
 //!
 //! The enumeration comes from `delightql_cst::cst::ALL`, which the grammar
-//! writes — so a grammar arc that adds a form goes red here until the
+//! writes — so a grammar change that adds a form goes red here until the
 //! formatter takes a position on it. That is what stops a new semantic member
 //! from being echoed unnoticed, which no wildcard arm could.
 

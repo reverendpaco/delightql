@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! Structural compatibility (W5 #8): may two headings be combined position
+//! Structural compatibility: may two headings be combined position
 //! by position. A position pair agrees when both carry the same answering
 //! name, or when both are the same binder column: the same position of an
 //! interior one origin formed. A lost, minted or absent name agrees

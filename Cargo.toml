@@ -1,6 +1,5 @@
 [workspace]
 resolver = "2"
-exclude = ["devtools/fn-lengths"]
 # delightql-duckdb is NOT a default member: cargo's per-invocation
 # feature unification would otherwise link libduckdb (backends/duckdb)
 # into every binary built alongside it — including dql itself, which
@@ -17,6 +16,7 @@ default-members = [
     "crates/delightql-cli-siso",
     "crates/delightql-protocol",
     "crates/delightql-sqlite-relay",
+    "crates/delightql-fatboy-relay",
     "crates/dql-test-ball-runner",
     "crates/delightql-cabi",
 ]
@@ -35,6 +35,7 @@ members = [
     "crates/delightql-cli-siso",
     "crates/delightql-protocol",
     "crates/delightql-sqlite-relay",
+    "crates/delightql-fatboy-relay",
     "crates/dql-test-ball-runner",
     "crates/delightql-cabi",
 ]
@@ -43,8 +44,8 @@ members = [
 version = "0.1.0"
 edition = "2021"
 authors = ["Daniel Eklund"]
-license = "MIT"
-repository = "https://github.com/username/delightql"
+license = "Apache-2.0"
+repository = "https://github.com/reverendpaco/delightql"
 
 [workspace.dependencies]
 # Serialization
@@ -62,7 +63,6 @@ rusqlite = { version = "0.40", features = ["bundled", "column_decltype", "serial
 # global allocator and its own libc subset, so no sysroot and no second
 # allocator are linked.
 tree-sitter = "=0.27.0"
-tree-sitter-highlight = "=0.27.0"
 
 # Error handling
 thiserror = "1.0"

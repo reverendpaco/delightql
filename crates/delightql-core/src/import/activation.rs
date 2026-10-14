@@ -10,7 +10,6 @@ use rusqlite::{Connection, OptionalExtension};
 
 /// Activate a single entity in a namespace
 ///
-/// This is Step 5 of the bootstrap process (REUSABLE).
 /// Makes an entity available for querying in a specific namespace.
 ///
 /// # Arguments
@@ -138,9 +137,9 @@ pub fn activate_entities_from_cartridge(
 ///
 /// Organizes bootstrap entities into:
 /// - sys::cartridges: cartridge, language, source_type_enum
-/// - sys::entities: entity, referenced_entity, entity_attribute, entity_resolution,
-///                  entity_type_enum, GroundedEntity, ExternalNamespaces,
-///                  entity_clause, er_rule
+/// - sys::entities: entity, referenced_entity, entity_attribute,
+///                  entity_type_enum, entity_clause, join_edge,
+///                  functional_dependency
 /// - sys::entities::ho: ho_param, ho_param_column
 /// - sys::entities::interior: interior_entity, interior_entity_attribute
 /// - sys::ns: activated_entity, session_overlay, enlisted_entity, enlisted_namespace,
@@ -172,10 +171,7 @@ pub fn activate_bootstrap_entities(conn: &Connection, cartridge_id: i32) -> Resu
         ("entity", 4),
         ("referenced_entity", 4),
         ("entity_attribute", 4),
-        ("entity_resolution", 4),
         ("entity_type_enum", 4),
-        ("GroundedEntity", 4),
-        ("ExternalNamespaces", 4),
         // sys::ns (namespace_id = 5). The `namespace` table itself is NOT
         // activated raw: its public face is the
         // curated explicit-column entity registered separately in system.rs
@@ -200,8 +196,7 @@ pub fn activate_bootstrap_entities(conn: &Connection, cartridge_id: i32) -> Resu
         ("effect_run", 10),
         // sys::targeting (namespace_id = 12) — the data-driven multi-target
         // rule tables. Introspection already registers them as cartridge-1
-        // entities; this is the missing activation that gives them a DQL
-        // address.
+        // entities; this activation gives them a DQL address.
         ("dialect_render", 12),
         ("dialect_form_rule", 12),
         ("dialect_capability", 12),
@@ -223,9 +218,8 @@ pub fn activate_bootstrap_entities(conn: &Connection, cartridge_id: i32) -> Resu
         ("lexical_import", 5),
         ("exposed_namespace", 5),
         ("grounding", 5),
-        // sys::ns — the liminal ledger storage (THE LIMINAL RELATION); read by
-        // the catalog functor's synthesized `liminal` drill expansion. Pinned
-        // by effects/liminal--43/45.
+        // sys::ns — the liminal ledger storage (THE LIMINAL RELATION), in the
+        // ruled heading; the catalog functor's `liminal` interior reads it.
         ("liminal_receipt", 5),
         // sys::connections (namespace_id = 13) — reference enum (safe raw).
         // The `connection` table itself carries secret columns; its curated

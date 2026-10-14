@@ -48,7 +48,7 @@ impl BinEntity for MountPredicate {
                 },
             ],
             // The receipt heading is the DESCRIPTOR's declaration
-            // Core + ruled §8 additions.
+            // Core plus the descriptor's declared echoes.
             output_schema: OutputSchema::Relation(super::descriptor_receipt_schema("mount")),
         }
     }
@@ -66,10 +66,9 @@ impl EffectExecutable for MountPredicate {
     fn execute(
         &self,
         arguments: &[DomainExpression],
-        alias: Option<String>,
+        _alias: Option<String>,
         system: &mut crate::system::DelightQLSystem,
     ) -> Result<EntityResult> {
-        // Validate argument count
         if arguments.len() != 2 {
             return Err(DelightQLError::from(DirectiveBinding::Arity {
                 message: format!(
@@ -79,13 +78,10 @@ impl EffectExecutable for MountPredicate {
             }));
         }
 
-        // Extract db_path from first argument (must be string literal)
         let db_path = extract_string_literal(&arguments[0], "db_path")?;
 
-        // Extract namespace from second argument (must be string literal)
         let namespace = extract_string_literal(&arguments[1], "namespace")?;
 
-        // Validate namespace name (basic validation for MVP)
         if namespace.is_empty() {
             return Err(DelightQLError::from(DirectiveBinding::Value {
                 message: "mount!() namespace cannot be empty".to_string(),
@@ -94,17 +90,14 @@ impl EffectExecutable for MountPredicate {
 
         // Execute the side effect - delegate to system. Propagate UNWRAPPED:
         // mount_database's own errors already carry the "mount!() failed:"
-        // prefix where it applies, and re-wrapping erased typed badges (e.g.
-        // the namespace/name/reserved guard) into a generic runtime error —
-        // the same badge-erasing defect enlist.rs had (fixed in the
-        // blueprint-inertness change).
+        // prefix where it applies, and re-wrapping erases typed badges (e.g.
+        // the namespace/name/reserved guard) into a generic runtime error.
         system.mount_database(&db_path, &namespace)?;
 
-        Ok(EntityResult::Relation(super::input_receipt_result(
+        Ok(EntityResult::Receipt(super::input_receipt_result(
             "mount!",
             &["path", "namespace"],
             &[vec![Some(db_path.clone()), Some(namespace.clone())]],
-            alias,
         )))
     }
 }

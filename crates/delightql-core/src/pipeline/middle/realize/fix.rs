@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! R7 at the unit carrier: a fixpoint is one recursive binding at the
+//! A fixpoint at the unit carrier is one recursive binding at the
 //! statement's head, its anchors the anchor part and each step a member
 //! reading the working table directly (never through a stage above it). A
 //! read of the fixpoint reads the binding.

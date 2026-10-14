@@ -4,9 +4,7 @@
 //!
 //! These are the red-first pins for the traversal infrastructure (house rule
 //! "a comment claiming a guarantee names its test"):
-//! - `r_i4_recursion_closure_matrix` — **THE R-I4 recursion-closure matrix**.
-//!   It grew from the Phase-B seed
-//!   (`visit_reaches_every_query_bearing_edge`) into the comprehensive matrix:
+//! - `r_i4_recursion_closure_matrix` — **THE recursion-closure matrix**:
 //!   a distinct sentinel beneath EVERY query-bearing edge the grammar
 //!   enumerates — including EACH Pipe-operator argument form
 //!   (General expressions, Transform transformations
@@ -15,10 +13,8 @@
 //!   full-descend walk. It is the standing structural proof that "no recursive
 //!   field is silently dropped": dropping the recursive edge that uniquely
 //!   reaches a given sentinel fails that sentinel's assertion (drop-an-edge
-//!   spot-checked against `Filter.condition` and `General.expressions`). This
-//!   COMPLEMENTS — does not replace — the Phase-C `p1_closure_matrix` (which
-//!   proves the two P1 schemes coincide on one fixture); this one proves the
-//!   `AstVisit` default walk itself is complete.
+//!   spot-checked against `Filter.condition` and `General.expressions`). It
+//!   proves the `AstVisit` default walk itself is complete.
 //! - `skip_subtree_prunes_exactly_its_subtree` — boundary axis.
 //! - `break_stops_the_walk_promptly` — early termination.
 //! - `err_hook_short_circuits_the_walk` — error propagation.
@@ -162,7 +158,7 @@ fn scalar_sub(tag: &str) -> DomainExpression<Unresolved> {
 }
 
 /// An `EXISTS` whose subquery IS a `tag` sentinel: the query-bearing
-/// `TruthExpression::InnerExists` edge, used to smuggle a nested relation
+/// `TruthExpression::Existence` edge, used to smuggle a nested relation
 /// beneath any boolean-valued operator argument (`conditioned_on`).
 fn inner_exists(tag: &str) -> TruthExpression<Unresolved> {
     TruthExpression::Existence(Existence {
@@ -193,10 +189,10 @@ fn pipe_with(source_tag: &str, operator: PipeOp<Unresolved>) -> Chain<Unresolved
 }
 
 // ---------------------------------------------------------------------------
-// The R-I4 closure seed
+// The closure seed
 // ---------------------------------------------------------------------------
 
-/// THE R-I4 recursion-closure matrix.
+/// THE recursion-closure matrix.
 ///
 /// The default full-descend walk reaches a distinct sentinel beneath EVERY
 /// query-bearing edge the grammar enumerates — Filter.condition, correlation,
@@ -207,13 +203,12 @@ fn pipe_with(source_tag: &str, operator: PipeOp<Unresolved>) -> Chain<Unresolved
 /// assertion — the standing structural proof that "no recursive field is
 /// silently dropped." Spot-checked load-bearing by deleting the `Filter →
 /// condition` and the `General.expressions` descent (each fails exactly its own
-/// assertion, nothing else). This generalizes the anti-P1/P2 (dropped
-/// `Filter.condition`) guarantee to the whole grammar; it complements the
-/// Phase-C `p1_closure_matrix` (which proves the two P1 recursion schemes
-/// coincide) by proving the shared `AstVisit` walk is itself complete.
+/// assertion, nothing else). This generalizes the dropped-`Filter.condition`
+/// guarantee to the whole grammar by proving the shared `AstVisit` walk is
+/// itself complete.
 #[test]
 fn r_i4_recursion_closure_matrix() {
-    // Finding 2 — Filter.condition (headline edge; the P1/P2 hole).
+    // Filter.condition (headline edge).
     let filter_condition = sentinel("filter_source").then(Step::authored(Continuation::Restrict {
         condition: TruthExpression::RelationalMembership(RelationalMembership {
             probe: Probe::Value(Box::new(DomainExpression::Application(
@@ -231,14 +226,14 @@ fn r_i4_recursion_closure_matrix() {
         origin: FilterOrigin::UserWritten,
     }));
 
-    // Finding 3 — Join.correlation (via InnerExists subquery).
+    // Join.correlation (via an Existence subquery).
     let correlation = sentinel("join_left").then(Step::authored(Continuation::Member {
         rhs: sentinel("join_right"),
         correlation: Some(MemberCorrelation::Condition(inner_exists("correlation"))),
         join: crate::pipeline::asts::core::JoinRoles::REQUIRED,
     }));
 
-    // Finding 4 — EACH Pipe-operator argument form carries a query-bearing edge.
+    // EACH Pipe-operator argument form carries a query-bearing edge.
     // A single operator arm was the seed's only probe; the matrix probes every
     // arm through which a nested relation (subquery / directive) can hide.
     //
@@ -298,8 +293,7 @@ fn r_i4_recursion_closure_matrix() {
             cells: Vec::new(),
         }),
     );
-    // (f) Group Reduce reductions: a scalar subquery in a `%(...)` group — the
-    //     descent path the now-deleted `_tg_N` tree-group walk (W8) took.
+    // (f) Group Reduce reductions: a scalar subquery in a `%(...)` group.
     let op_group = pipe_with(
         "op_group_source",
         PipeOp::Group(GroupSpec::Reduce {
@@ -323,13 +317,13 @@ fn r_i4_recursion_closure_matrix() {
         alias: None,
     }));
 
-    // Finding 8 — a higher-order table argument on a TVF.
+    // A higher-order table argument on a TVF.
     let ho_tvf = Chain::authored(GroundForm::Reference(Relation::FunctorCall {
         alias: None,
         call: call("tvf", vec![HoArgument::Relation(sentinel("ho_argument"))]),
     }));
 
-    // Finding 10 — an InnerRelation subquery.
+    // An InnerRelation subquery.
     let inner_relation = Chain::authored(GroundForm::Reference(Relation::InnerRelation {
         pattern: InnerRelationPattern::Indeterminate {
             identifier: qn("i"),
@@ -351,7 +345,7 @@ fn r_i4_recursion_closure_matrix() {
         inner_relation,
     ]);
 
-    // Finding 5 — a WithCtes body (a CteBinding expression).
+    // A WithCtes body (a CteBinding expression).
     let mut block = crate::pipeline::asts::core::QueryLocalBlock::default();
     block
         .admit_relation(CteBinding::authored(
@@ -380,7 +374,7 @@ fn r_i4_recursion_closure_matrix() {
         // Filter.condition / correlation
         "filter_condition",
         "correlation",
-        // each Pipe-operator argument form (finding 4)
+        // each Pipe-operator argument form
         "op_transform_transformation",
         "op_transform_conditioned_on",
         "op_general_expr",
@@ -399,8 +393,8 @@ fn r_i4_recursion_closure_matrix() {
         );
     }
 
-    // CFE bodies are reached by ROOTING a fresh visit at the body (the W12
-    // pattern), because `WithCfes.cfes` is a non-phase-parameterized side
+    // CFE bodies are reached by ROOTING a fresh visit at the body,
+    // because `WithCfes.cfes` is a non-phase-parameterized side
     // structure the generic walk cannot descend. Prove the rooted-at-domain
     // entry reaches a sentinel beneath it.
     let cfe_body: DomainExpression<Unresolved> = DomainExpression::Application(
@@ -426,7 +420,7 @@ fn r_i4_recursion_closure_matrix() {
 }
 
 // ---------------------------------------------------------------------------
-// RED-4 (F4): the R-I4 matrix under-covers its stated guarantee
+// The extended matrix: carriers the seed alone under-covers
 // ---------------------------------------------------------------------------
 
 /// An unnamed publication item whose value is a `tag` scalar-subquery sentinel.
@@ -1018,7 +1012,7 @@ fn err_hook_short_circuits_the_walk() {
 
 /// A call's RECEIPT is a recursive field of the position it stands in — a
 /// demand or subquery embedded in the receipt-access spec must be visible to
-/// every `AstVisit` tenant (effect discipline, R9 discovery, compile purity).
+/// every `AstVisit` tenant (effect discipline, compile purity).
 /// The structural regression for a missing walker edge: a sentinel smuggled
 /// beneath the access via a scalar subquery must be seen by the generic walk.
 #[test]

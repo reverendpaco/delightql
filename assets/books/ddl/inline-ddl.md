@@ -9,8 +9,8 @@ different contexts:
 The former use-case allows for easy additions of
 entities that become immediately auto-enlisted into the evaluation context:
 
-```repl
-∂> (~~ddl
+```text
+dql> (~~ddl
 outside(x) :- x < 10
 outside(x) :- x > 15 ~~)  _(x @ -1; 5; 11;253), +outside(x)
   ->
@@ -21,7 +21,7 @@ outside(x) :- x > 15 ~~)  _(x @ -1; 5; 11;253), +outside(x)
 │ 5   │
 │ 253 │
 └─────┘
-∂> iota(20)(*), +outside(value)
+dql> iota(20)(*), +outside(value)
   ->
 ┌───────┐
 │ value │
@@ -54,7 +54,7 @@ a sub-namespace:
 // is a function of how consult! is called
 plus_two:(x) :- x + 2
 
-(~~ddl:tmp
+(~~ddl:"tmp"
   // times_three is in a sub-namespace
   // whose complete namespace will be known
   // once the file is consulted
@@ -64,5 +64,5 @@ plus_two:(x) :- x + 2
 ```
 
 If the above file is consulted into `lib::ops`,
-then `times_three` as a function is namespaces as
+then `times_three` as a function is namespaced as
 `lib::ops::tmp.times_three`.

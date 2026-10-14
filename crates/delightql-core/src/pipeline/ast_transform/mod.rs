@@ -1193,6 +1193,11 @@ pub fn walk_transform_function<P: Phase, Q: Phase, F: AstTransform<P, Q> + ?Size
                 right: Box::new(t.transform_domain(*infix.right)?),
             },
         )),
+        FunctionApplication::Negation(negation) => Ok(FunctionApplication::Negation(
+            crate::pipeline::asts::core::Negation {
+                operand: Box::new(t.transform_domain(*negation.operand)?),
+            },
+        )),
         FunctionApplication::Template(template) => Ok(FunctionApplication::Template(
             ValueTemplate::interpolating(
                 template

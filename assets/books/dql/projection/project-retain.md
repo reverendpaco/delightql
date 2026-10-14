@@ -42,7 +42,7 @@ select first_name from employee;
 Delightql (and SQL optimizers) will simplify redundant intermediate
 projections. But scope is enforced at each step--this will not work:
 
-```{.delightql .numberLines .bad}
+```{.delightql .numberLines .bad error=semantic/resolution/column}
 // Error: first_name not in scope
 employee(*)
   |>  (last_name)

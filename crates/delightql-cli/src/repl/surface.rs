@@ -19,6 +19,7 @@ use crate::client::database::{
 /// and `{connection}` the database the session opened on.
 const WELCOME: &[&str] = &[
     "DelightQL {version} · {connection}",
+    "Enter adds a line to the query; an empty line runs it.",
     "Type .help for commands and keys, .exit to leave.",
 ];
 
@@ -27,25 +28,19 @@ const KEY_BINDINGS: &[(&str, &str, &str)] = &[
     (
         "Keys",
         "Enter",
-        "Continue a multiline query, or run a single-line one",
+        "Add the line to the query (with .multiline off: run the line)",
     ),
-    ("Keys", "Enter on an empty line", "Run the multiline query"),
+    (
+        "Keys",
+        "Enter on an empty line",
+        "Run the query typed so far",
+    ),
     ("Keys", "Alt+Enter", "Insert a newline"),
     ("Keys", "Ctrl-C", "Discard the input being typed"),
     (
         "Keys",
         "Tab",
         "Complete a dot command, or show what the query so far publishes",
-    ),
-    (
-        "Keys",
-        "Ctrl-B / Ctrl-F",
-        "Jump to the previous / next continuation",
-    ),
-    (
-        "Keys",
-        "Ctrl-X d / Ctrl-X D",
-        "Delete to the next / previous continuation",
     ),
 ];
 
@@ -54,8 +49,8 @@ const EXAMPLES: &[(&str, &str, &str)] = &[
     ("Examples", "users(*) |> (name, email)", "keep two columns"),
     (
         "Examples",
-        "products(*), price > 10 ~> avg:(price)",
-        "filter, then aggregate",
+        "products(*), price > 10 ~> avg:(price) as mean_price",
+        "filter, then aggregate; as names the result",
     ),
     (
         "Examples",
@@ -110,29 +105,33 @@ messages! {
     StageChoices "stage_choices" => "Stages: {stages}",
     UnknownStage "unknown_stage" => "Unknown stage '{stage}'. Stages: {stages}",
     QueryMode "query_mode" => "Query input: each submission runs as one query.",
-    DdlMode "ddl_mode" => "Definition input: rules and functions land in home. .query returns.",
-    SqlMode "sql_mode" => "SQL input: each submission runs as raw SQL.",
+    DdlMode "ddl_mode" => "Definition input: rules and functions land in home. .dql returns.",
     QueryOneOff "query_one_off" => "Running as a query: {query}",
-    SqlOneOff "sql_one_off" => "Running as SQL: {query}",
     Defined "defined" => "Defined {entities}.",
     Multiline "multiline" => "Multiline input: {state}",
-    Helpers "helpers" => "Parser helpers (syntax coloring, parse-aware prompts, continuation navigation): {state}",
+    Helpers "helpers" => "Parser helpers (Tab's schema display): {state}",
     Preflight "preflight" => "Submission safety preflight: always on",
     HelpersOn "helpers_on" => "Parser helpers on. They switch themselves off again if the parser stalls.",
     HelpersOff "helpers_off" => "Parser helpers off. Submission safety preflight stays on.",
     BugWritten "bug_written" => "Bug report: {archive}",
     BugContents "bug_contents" => "It holds {databases} database file(s), {ddl_files} DDL file(s), the REPL database and the session files.",
     BugReplay "bug_replay" => "Replay it with: dql query --replay-repl {archive}",
+    ReportOffer "report_offer" => "This session recorded {recorded}. Save a bug report ({contents}) to {directory}? [y/N] ",
     QueryInterrupted "query_interrupted" => "Query interrupted.",
+    QueryFinishedFirst "query_finished_first" => "The query finished before the interrupt reached it.",
+    QueryStillStopping "query_still_stopping" => "Still stopping: the query has not reached a point where it can be interrupted. Ctrl-C again leaves the REPL.",
+    QueryUnstoppable "query_unstoppable" => "Leaving the REPL: the query could not be stopped.",
     CtrlC "ctrl_c" => "Ctrl-C (type .exit to leave)",
     CtrlD "ctrl_d" => "Ctrl-D",
     Goodbye "goodbye" => "Goodbye!",
 }
 
-/// The registries, as the surface they seed.
+/// The registries, as the surface they seed. A hidden dot command has no
+/// row.
 pub fn registry() -> Surface {
     let dot_commands = super::commands::DOT_COMMANDS
         .iter()
+        .filter(|cmd| !cmd.hidden)
         .enumerate()
         .flat_map(|(ordinal, cmd)| {
             let row = move |spelling: &str, is_alias: bool| SurfaceRow {
@@ -216,14 +215,21 @@ pub fn wording(repl_db: Option<&ClientDatabase>, message: Message) -> String {
 }
 
 /// `Usage: <command> <args>`, the args as `repl::surface.dot_command` holds
-/// them.
+/// them, or as the registry holds them for a hidden command.
 pub fn usage(repl_db: Option<&ClientDatabase>, command: &str) -> String {
     let surface = of(repl_db);
+    // A hidden command has no row; its registry entry is its only source.
     let args = surface
         .dot_commands
         .iter()
         .find(|row| row.spelling == command)
         .map(|row| row.args.as_str())
+        .or_else(|| {
+            super::commands::DOT_COMMANDS
+                .iter()
+                .find(|cmd| cmd.hidden && cmd.name == command)
+                .map(|cmd| cmd.args)
+        })
         .unwrap_or("");
     say(
         repl_db,
@@ -393,6 +399,25 @@ mod tests {
         }
     }
 
+    /// A hidden dot command (`.repl`) is accepted but not listed: it has no
+    /// row, so neither `.help` nor `repl::surface.dot_command` shows it, and
+    /// completion does not offer it; dispatch still knows it, and its usage
+    /// line still reads its arguments.
+    #[test]
+    fn a_hidden_dot_command_is_accepted_but_not_listed() {
+        use super::super::commands::{dot_command_spellings, listed_dot_command_spellings};
+        let surface = registry();
+        assert!(!surface
+            .dot_commands
+            .iter()
+            .any(|row| row.spelling == ".repl"));
+        let help = render_help(&surface);
+        assert!(!help.contains(".repl"), "{help}");
+        assert!(!listed_dot_command_spellings().any(|s| s == ".repl"));
+        assert!(dot_command_spellings().any(|s| s == ".repl"));
+        assert!(usage(None, ".repl").contains("helpers [status|on|off]"));
+    }
+
     /// The help screen says what the rows say and nothing of its own: a
     /// reworded row is a reworded screen.
     #[test]
@@ -405,6 +430,26 @@ mod tests {
         assert!(help.contains("A REWORDED SUMMARY"));
         assert!(help.contains("\nShortcuts\n"));
         assert_eq!(help.matches("  // ").count(), 1);
+    }
+
+    /// A session starts with multiline input on, so the first thing typed
+    /// is accumulated until an empty line: the welcome says so, and `.help`'s
+    /// Enter rows describe that default before the `.multiline off` road.
+    #[test]
+    fn the_first_screens_teach_the_default_submission() {
+        let surface = registry();
+        assert!(super::super::config::ReplConfig::new(Default::default()).multiline());
+        let welcome = render_welcome(&surface, "9.9.9", "SQLite, in memory");
+        assert!(welcome.contains("Enter adds a line to the query; an empty line runs it."));
+        let help = render_help(&surface);
+        for row in [
+            "Add the line to the query (with .multiline off: run the line)",
+            "Run the query typed so far",
+            "Enter continues, an empty line runs (default on)",
+        ] {
+            assert!(help.contains(row), "{row:?} missing from:\n{help}");
+        }
+        assert!(!help.contains("run a single-line one"), "{help}");
     }
 
     /// The welcome message fills in its placeholders and keeps its lines.

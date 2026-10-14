@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
 //! Truth constructors. A comparison's equality class is decided here, from
-//! its operands and where its truth is consumed (W5 #10).
+//! its operands and where its truth is consumed.
 
 use super::{BinderSet, Consumer, Occurrence, SigmaProof, TruthKind, TruthNode};
 use crate::pipeline::middle::core::decide;

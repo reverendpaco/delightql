@@ -9,7 +9,7 @@
 //!
 //! This module owns:
 //! - the directive CATEGORY taxonomy — the single source
-//!   of truth for liminal eligibility and R9 positional checks;
+//!   of truth for liminal eligibility and directive positional checks;
 //! - the typed shapes of the new constructs: effect rule (head, clauses),
 //!   effect body (effect-CTE definitions + body expression), directive
 //!   invocation (name, category, params, access), liminal directive;
@@ -192,6 +192,13 @@ pub struct DirectiveDescriptor {
     pub receipt_payload: ReceiptPayload,
     /// Side-effect character (compile is the notable pure entity).
     pub side_effects: bool,
+    /// Whether the directive's effect transacts (THE IMPLICIT RUN): a
+    /// write, a creation, a session change, a demanded run, or an erroneous
+    /// stop that rolls its run back. A relation the directive consumes is
+    /// one run with it. `stdout!` escapes the bracket, `exit!` only
+    /// commits, and `returning!` / `returning_other!` have no effect, so a
+    /// relation piped into them keeps its own runs.
+    pub transacts: bool,
 }
 
 impl DirectiveDescriptor {
@@ -398,7 +405,8 @@ macro_rules! declare_directives {
         receipt_echoes: $echoes:expr,
         receipt_input_echo: $input_echo:expr,
         receipt_payload: $payload:expr,
-        side_effects: $side_effects:expr $(,)?
+        side_effects: $side_effects:expr,
+        transacts: $transacts:expr $(,)?
     }),+ $(,)?) => {
         /// THE CLOSED DIRECTIVE KIND — one variant per declared built-in.
         /// Consumers match this exhaustively: adding a declaration breaks
@@ -432,6 +440,7 @@ macro_rules! declare_directives {
                 receipt_input_echo: $input_echo,
                 receipt_payload: $payload,
                 side_effects: $side_effects,
+                transacts: $transacts,
             }
         ),+];
     };
@@ -447,6 +456,7 @@ declare_directives! {
         receipt_input_echo: &["path", "namespace"],
         receipt_payload: ReceiptPayload::Namespaces,
         side_effects: true,
+        transacts: true,
     },
     ConsultTree = "consult_tree" {
         category: DirectiveCategory::Session,
@@ -456,6 +466,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::ConsultedFiles,
         side_effects: true,
+        transacts: true,
     },
     Reconsult = "reconsult" {
         category: DirectiveCategory::Session,
@@ -472,6 +483,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::None,
         side_effects: true,
+        transacts: true,
     },
     Unconsult = "unconsult" {
         category: DirectiveCategory::Session,
@@ -481,6 +493,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::None,
         side_effects: true,
+        transacts: true,
     },
     Mount = "mount" {
         category: DirectiveCategory::Session,
@@ -490,6 +503,7 @@ declare_directives! {
         receipt_input_echo: &["path", "namespace"],
         receipt_payload: ReceiptPayload::None,
         side_effects: true,
+        transacts: true,
     },
     MountNew = "mount_new" {
         category: DirectiveCategory::Session,
@@ -499,6 +513,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::None,
         side_effects: true,
+        transacts: true,
     },
     MountTree = "mount_tree" {
         category: DirectiveCategory::Session,
@@ -508,6 +523,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::Namespaces,
         side_effects: true,
+        transacts: true,
     },
     Unmount = "unmount" {
         category: DirectiveCategory::Session,
@@ -517,6 +533,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::None,
         side_effects: true,
+        transacts: true,
     },
     Refresh = "refresh" {
         category: DirectiveCategory::Session,
@@ -526,6 +543,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::None,
         side_effects: true,
+        transacts: true,
     },
     Ground = "ground" {
         category: DirectiveCategory::Session,
@@ -535,6 +553,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::None,
         side_effects: true,
+        transacts: true,
     },
     Enlist = "enlist" {
         category: DirectiveCategory::Session,
@@ -544,6 +563,7 @@ declare_directives! {
         receipt_input_echo: &["namespace", "into"],
         receipt_payload: ReceiptPayload::None,
         side_effects: true,
+        transacts: true,
     },
     Delist = "delist" {
         category: DirectiveCategory::Session,
@@ -553,6 +573,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::None,
         side_effects: true,
+        transacts: true,
     },
     /// `retract!(entity(*))(*)` removes the complete selected family of a
     /// session-authored definition. THE TARGET IS SELECTED, never spelled
@@ -571,6 +592,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::None,
         side_effects: true,
+        transacts: true,
     },
     Alias = "alias" {
         category: DirectiveCategory::Session,
@@ -580,6 +602,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::None,
         side_effects: true,
+        transacts: true,
     },
     Expose = "expose" {
         category: DirectiveCategory::Session,
@@ -589,6 +612,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::None,
         side_effects: true,
+        transacts: true,
     },
     Doc = "doc" {
         category: DirectiveCategory::Session,
@@ -598,6 +622,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::None,
         side_effects: true,
+        transacts: true,
     },
     // --- DDL (5): create database objects. THE TARGET IS A PARAMETER: a
     // CREATION target is an ordinary argument, so it stands in the argument
@@ -610,6 +635,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::None,
         side_effects: true,
+        transacts: true,
     },
     Table = "table" {
         category: DirectiveCategory::Ddl,
@@ -619,6 +645,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::None,
         side_effects: true,
+        transacts: true,
     },
     TempView = "temp_view" {
         category: DirectiveCategory::Ddl,
@@ -628,6 +655,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::None,
         side_effects: true,
+        transacts: true,
     },
     Imprint = "imprint" {
         category: DirectiveCategory::Ddl,
@@ -637,6 +665,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::MaterializedEntities,
         side_effects: true,
+        transacts: true,
     },
     ImprintReplace = "imprint_replace" {
         category: DirectiveCategory::Ddl,
@@ -646,6 +675,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::MaterializedEntities,
         side_effects: true,
+        transacts: true,
     },
     // --- DML (3): write rows in user tables.
     Insert = "insert" {
@@ -656,6 +686,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::None,
         side_effects: true,
+        transacts: true,
     },
     Update = "update" {
         category: DirectiveCategory::Dml(crate::names::DmlVerb::Update),
@@ -665,6 +696,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::None,
         side_effects: true,
+        transacts: true,
     },
     Delete = "delete" {
         category: DirectiveCategory::Dml(crate::names::DmlVerb::Delete),
@@ -674,6 +706,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::None,
         side_effects: true,
+        transacts: true,
     },
     // --- Execution (2): start runs.
     Run = "run" {
@@ -684,6 +717,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::RunResult,
         side_effects: true,
+        transacts: true,
     },
     RunNamespace = "run_namespace" {
         category: DirectiveCategory::Execution,
@@ -693,6 +727,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::RunResult,
         side_effects: true,
+        transacts: true,
     },
     // --- Utility: direct the run itself.
     Exit = "exit" {
@@ -703,6 +738,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::None,
         side_effects: true,
+        transacts: false,
     },
     Abort = "abort" {
         category: DirectiveCategory::Utility,
@@ -712,6 +748,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::None,
         side_effects: true,
+        transacts: true,
     },
     Assert = "assert" {
         category: DirectiveCategory::Utility,
@@ -721,6 +758,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::Assertion,
         side_effects: true,
+        transacts: true,
     },
     Returning = "returning" {
         category: DirectiveCategory::Utility,
@@ -730,6 +768,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::Input,
         side_effects: false,
+        transacts: false,
     },
     ReturningOther = "returning_other" {
         category: DirectiveCategory::Utility,
@@ -739,6 +778,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::OtherRelation,
         side_effects: false,
+        transacts: false,
     },
     Stdout = "stdout" {
         category: DirectiveCategory::Utility,
@@ -748,6 +788,7 @@ declare_directives! {
         receipt_input_echo: &[],
         receipt_payload: ReceiptPayload::Input,
         side_effects: true,
+        transacts: false,
     },
 }
 
@@ -871,7 +912,7 @@ pub fn liminal_not_eligible_message(name: &str) -> String {
         "cannot execute '{bare}!' in the liminal space: only session directives \
          are liminal-eligible — every other directive (DML, DDL, execution, \
          utility, and user effect rules) executes by demand, not at load \
-         (EFFECT-ALGEBRA §8). Put it in an effect rule and demand it from main!."
+         (receipt-algebra-law: LIMINAL ELIGIBILITY). Put it in an effect rule and demand it from main!."
     )
 }
 
@@ -910,10 +951,10 @@ pub struct LiminalDirective {
 }
 
 // ============================================================================
-// Effect rules (R1–R9)
+// Effect rules
 // ============================================================================
 
-/// One clause (arm) of an effect rule (R5: clauses are arms). The head is
+/// One clause (arm) of an effect rule: clauses are arms. The head is
 /// not carried: the family's declared row was judged at admission, and a
 /// body binds its parameter references through the frame and the bound
 /// input, never by reading a head at invocation.
@@ -923,7 +964,7 @@ pub struct EffectClause {
     pub body: EffectBody,
 }
 
-/// An effect rule: a user directive definition, possibly multi-clause (R5).
+/// An effect rule: a user directive definition, possibly multi-clause.
 #[derive(Debug, Clone)]
 pub struct EffectRule {
     /// Rule name, `!` included (e.g. `"route!"`, `"main!"`).
@@ -976,7 +1017,7 @@ fn assemble_cte_subjects(ctes: Vec<CteBinding<Unresolved>>) -> Result<Vec<CteBin
     Ok(placed.into_iter().map(|(_, cte)| cte).collect())
 }
 
-/// An effect-clause body (R3): the clause's query-local block + the body
+/// An effect-clause body: the clause's query-local block + the body
 /// expression whose value is the clause's value.
 #[derive(Debug, Clone)]
 pub struct EffectBody {
@@ -997,8 +1038,7 @@ impl EffectBody {
 
     /// Build an `EffectBody` view over a parsed body `Query`, reading each
     /// CTE binding's effect marker. Dropping the marker here would make an
-    /// effectful binding read as pure; pinned by
-    /// `effect_cte_marker_is_read_by_builder`.
+    /// effectful binding read as pure.
     pub fn from_query(query: &Query<Unresolved>) -> Result<EffectBody> {
         let mut locals = query.locals.clone();
         // The subject's clauses meet at the ONE assembler and each body
@@ -1058,7 +1098,7 @@ pub fn effect_recursion(name: &str, how: &str) -> DelightQLError {
     DelightQLError::from(crate::diagnostic::EffectRule::Recursion {
         message: format!(
             "effect rule '{name}' must not recurse, directly or transitively: it reaches \
-             itself {how}. Every effect rule expands to a finite plan (EFFECT-ALGEBRA R6)"
+             itself {how}. Every effect rule expands to a finite plan (receipt-algebra-law: NO RECURSION)"
         ),
     })
 }
@@ -1078,7 +1118,7 @@ pub fn collect_directive_invocations(expr: &Chain<Unresolved>) -> Vec<DirectiveI
 }
 
 /// Does this expression demand a directive, directly or through a nested
-/// subquery? (R1's and R4's criterion. Demands through CTE LABELS are seen
+/// subquery? (The purity and label criterion. Demands through CTE LABELS are seen
 /// at the label's reference site — a reference to an effect CTE is written
 /// `label!(*)`, which walks as a `!`-named call.)
 pub fn expression_demands_directive(expr: &Chain<Unresolved>) -> bool {
@@ -1087,8 +1127,8 @@ pub fn expression_demands_directive(expr: &Chain<Unresolved>) -> bool {
 
 /// The names (with `!`) of all directives a clause body demands, EXCLUDING
 /// references to the body's own effect-CTE labels (a reference `n!(*)` to a
-/// CTE labeled `: n!` demands the CTE, not a rule named `n!` — E2). Used by
-/// the R6 recursion check and the R9 positional checks.
+/// CTE labeled `: n!` demands the CTE, not a rule named `n!`). Used by
+/// the recursion check and the positional checks.
 pub fn demanded_directive_names(body: &EffectBody) -> Vec<DirectiveInvocation> {
     let mut c = DirectiveDemandCollector::default();
     for cte in body.ctes() {
@@ -1108,12 +1148,11 @@ pub fn demanded_directive_names(body: &EffectBody) -> Vec<DirectiveInvocation> {
 /// The `AstVisit` tenant that realizes the whole-tree directive-demand closure.
 /// The default `AstVisit` walk performs
 /// the complete structural descent; this collector only names the demand
-/// positions. Demand ORDER (load-bearing for R9's positional reads and for the
+/// positions. Demand ORDER (load-bearing for the positional reads and for the
 /// lowering walker): EVERY directive is recorded
 /// on `exit_*`, so a directive nested in another's argument is demanded first
-/// (inputs before invocation). Pinned by the effects ball's rules--79/80/81 (a directive
-/// under a PURE head, now seen through a predicate subquery, so R1 refuses) and
-/// by `nested_directive_argument_is_demanded_before_enclosing` (the order).
+/// (inputs before invocation). Pinned by
+/// `nested_directive_argument_is_demanded_before_enclosing` (the order).
 #[derive(Default)]
 struct DirectiveDemandCollector {
     out: Vec<DirectiveInvocation>,
@@ -1193,7 +1232,7 @@ mod tests {
     }
 
     /// The category taxonomy is the single source of truth for liminal
-    /// eligibility and the R9 positional checks — pin the boundaries.
+    /// eligibility and the positional checks — pin the boundaries.
     #[test]
     fn directive_categories_match_effect_algebra_section_3() {
         assert_eq!(directive_category("consult!"), DirectiveCategory::Session);

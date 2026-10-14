@@ -2,7 +2,12 @@
 // Copyright 2026 Daniel Eklund
 //! `sys::execution.compile()` bin relation implementation
 //!
-//! Syntax: `sys::execution.compile("stage", """source""")`
+//! Syntax: `sys::execution.compile("stage", """source""")`. The SQL is
+//! spelled for the connection the statement's reads reach (a statement with
+//! no read: the connection backing `main`), as the statement would run. No
+//! third argument names another dialect: forced-dialect transpilation is
+//! not an alpha facility, and a third argument refuses by name
+//! (materialization-law: Connection attribution).
 //!
 //! Returns a 1-row relation:
 //! `(stage, query, representation, error, error_message)`
@@ -14,7 +19,7 @@
 //! surface about why a compile failed (`error_message` is additive;
 //! `error` stays URI-only for consumers that parse it).
 //!
-//! Stages: "cst", "ast-unresolved", "ast-resolved", "ast-refined", "sql"
+//! Stages: "cst", "ast-unresolved", "graph", "sql"
 
 use crate::bin_cartridge::{
     BinEntity, EffectExecutable, EntityResult, EntitySignature, OutputSchema, Parameter,
@@ -85,6 +90,15 @@ impl EffectExecutable for CompilePredicate {
         alias: Option<String>,
         system: &mut crate::system::DelightQLSystem,
     ) -> Result<EntityResult> {
+        if arguments.len() == 3 {
+            return Err(DelightQLError::from(DirectiveBinding::Arity {
+                message: "sys::execution.compile() takes 2 arguments (stage, source); its former third argument, \
+                          a dialect to render for, is retired: a compilation is spelled for the connection the \
+                          statement's reads reach (with no read, the connection backing main), so compile on a \
+                          session whose connection speaks the dialect wanted"
+                    .to_string(),
+            }));
+        }
         if arguments.len() != 2 {
             return Err(DelightQLError::from(DirectiveBinding::Arity {
                 message: format!(
@@ -110,8 +124,7 @@ impl EffectExecutable for CompilePredicate {
     /// lifted (stage, source) relation whole and mapping it row by row IS
     /// its setwise semantics (one call, one combined result relation; no
     /// effect executes, so per-element application raises no at-most-once
-    /// question). This preserves the pinned multi-row pipe contract
-    /// (sef_structures bin_compile--08/--10/… compile every row).
+    /// question). Every row of a multi-row pipe compiles.
     fn execute_lifted(
         &self,
         rows: &[Vec<DomainExpression>],
@@ -174,7 +187,15 @@ impl EffectExecutable for CompilePredicate {
         let mut all_rows = Vec::new();
         let mut headers = None;
         for row in rows {
-            let EntityResult::Relation(head) = self.execute(row, alias.clone(), system)?;
+            let head = match self.execute(row, alias.clone(), system)? {
+                EntityResult::Relation(head) => head,
+                EntityResult::Receipt(_) => {
+                    return Err(crate::diagnostic::Internal::invariant(
+                        "bin_cartridge::prelude::compile",
+                        "compile answers its rows, never a directive's receipt",
+                    ))
+                }
+            };
             if let GroundForm::Literal(head) = head {
                 let table = head.into_combined_table(super::compile_result_combination_authority());
                 if headers.is_none() {
@@ -197,11 +218,7 @@ impl EffectExecutable for CompilePredicate {
     }
 }
 
-fn compile_to_stage(
-    system: &mut crate::system::DelightQLSystem,
-    stage: &str,
-    source: &str,
-) -> Result<String> {
+fn compile_to_stage(system: &mut crate::system::DelightQLSystem, stage: &str, source: &str) -> Result<String> {
     // Compile purity: rendering "cst" or "ast-unresolved" executes nothing,
     // so any source may be inspected shallowly. A deeper stage is the
     // middle's inspection against the SHARED system — compiling a
@@ -227,7 +244,7 @@ fn compile_to_stage(
             .query_unresolved()
             .expect("execute_to_query_unresolved populates the unresolved query");
         refuse_executing_demands(query, stage)?;
-        // Every inspection past the front end is the new middle's.
+        // Every inspection past the front end is the middle's.
         drop(pipeline);
         return crate::pipeline::middle::api::inspect(system, stage, source);
     }
@@ -238,7 +255,7 @@ fn compile_to_stage(
 /// statement runs, so it refuses a pure inspection past the front end before
 /// anything compiles. A DML terminal lowers to SQL and acts only when the
 /// compiled query runs, so inspecting it is pure, and it is refused here too
-/// only by its `!`. A relation the runtime executes is the new middle's to
+/// only by its `!`. A relation the runtime executes is the middle's to
 /// judge: the inspection refuses it where it judges what the text reads.
 fn refuse_executing_demands(query: &Query, stage: &str) -> Result<()> {
     use crate::pipeline::ast_visit::{walk_visit_query, AstVisit, Descent};
@@ -377,7 +394,7 @@ mod purity_tests {
     #[test]
     fn deep_stage_refuses_execution_directive_demand() {
         let mut system = fresh_system();
-        let err = compile_to_stage(&mut system, "ast-resolved", r#"run!("f.dql")(*)"#)
+        let err = compile_to_stage(&mut system, "graph", r#"run!("f.dql")(*)"#)
             .expect_err("compiling run! to a deep stage must refuse");
         assert!(err.to_string().contains("compile is pure"), "{err}");
     }
@@ -385,11 +402,7 @@ mod purity_tests {
     #[test]
     fn shallow_stage_inspects_the_same_source() {
         let mut system = fresh_system();
-        let repr = compile_to_stage(
-            &mut system,
-            "ast-unresolved",
-            r#"enlist!("std::string")(*)"#,
-        )
+        let repr = compile_to_stage(&mut system, "ast-unresolved", r#"enlist!("std::string")(*)"#)
         .expect("ast-unresolved executes nothing");
         assert!(repr.contains("enlist"), "{repr}");
     }

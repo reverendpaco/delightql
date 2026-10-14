@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! Phase 0: text → typed CST.
+//! Text → typed CST.
 //!
 //! The compiler's ONE road from bytes to a tree. Every entry here names the
 //! category the host already knows and hands that category to

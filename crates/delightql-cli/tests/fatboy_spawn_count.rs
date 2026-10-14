@@ -2,12 +2,10 @@
 // Copyright 2026 Daniel Eklund
 //! One backend per one-shot fatboy `--db` query — the spawn-count pin.
 //!
-//! The bug: a file/URI-backed one-shot `dql query --db <fatboy>` used to
-//! spawn the foreign-engine child TWICE — once eagerly by make_connection
-//! (thrown away, since open_handle builds the session from factories and
-//! ignores it) and once for real by the `mount!` first-query. This lane
+//! A one-shot fatboy `--db` query spawns exactly one backend child: the
+//! `mount!` first-query is the one spawn. This lane
 //! counts the children with a shim pinned via DQL_FATBOY_DIR (the hard-pin
-//! lookup dir, fatboy_exec.rs FATBOY_DIR_ENV): a wrapper that appends to a
+//! lookup dir of the relay crate's ambient search): a wrapper that appends to a
 //! counter file then `exec`s the real adapter. Exactly ONE spawn is the
 //! contract.
 //!
@@ -144,9 +142,8 @@ fn duckdb_one_shot_query_spawns_the_backend_once() {
     assert_eq!(spawn_count(&counter), 1, "a working query is one child too.\nstderr:\n{stderr}");
 }
 
-/// Postgres via the sweep container (new_test_suite/sweep.py: `dql-sweep-pg`,
-/// trust auth, 127.0.0.1:5433) — the filing's original repro. Reachable, so
-/// the doubling manifested; now it is one.
+/// Postgres on 127.0.0.1:5433 (user postgres, trust auth): a one-shot
+/// fatboy `--db` query spawns exactly one backend child.
 #[test]
 fn postgres_one_shot_query_spawns_the_backend_once() {
     let test = "postgres_one_shot_query_spawns_the_backend_once";
@@ -157,10 +154,7 @@ fn postgres_one_shot_query_spawns_the_backend_once() {
     )
     .is_ok();
     if !reachable {
-        eprintln!(
-            "SKIP {}: no PG at {} (start with new_test_suite/sweep.py postgres)",
-            test, host
-        );
+        eprintln!("SKIP {}: no PG at {}", test, host);
         return;
     }
     if !fatboy_present("dql-fatboy-postgres") {

@@ -29,10 +29,12 @@ source table happens to be the same as the target.  Do not use `!!` on
 insert sources:
 
 ```delightql
-employee(*)                        // no !! -- these rows are read-only
-  , title = "IT Staff"
-  |> (employee_id + 100 as employee_id, last_name, first_name, title, reports_to)
-  |> insert!(employee(*))(*)
+employee(*)  // no !! -- these rows are read-only
+  , title = "IT Staff" |> (employee_id + 100 as employee_id,
+                           last_name,
+                           first_name,
+                           title,
+                           reports_to) |> insert!(employee(*))(*)
 ```
 
 | Terminal | Source has `!!`? | Reason |

@@ -72,8 +72,7 @@ use super::DelightQLSystem;
 use crate::bin_cartridge::registry::BinCartridgeRegistry;
 use crate::bootstrap::guard::BootstrapGuard;
 use crate::bootstrap::{
-    setup_assertions_table_on_bootstrap, setup_danger_table_on_bootstrap,
-    setup_finding_table_on_bootstrap, SourceType,
+    setup_assertion_table_on_bootstrap, setup_finding_table_on_bootstrap, SourceType,
 };
 use crate::diagnostic::{Internal, Runtime};
 use crate::error::{DelightQLError, Result};
@@ -251,10 +250,9 @@ impl CanonicalCatalog {
             )
         })?;
 
-        // Session-ledger definitions and canonical defaults (assertions,
-        // danger, finding): part of the pristine world; their rows are not.
-        setup_assertions_table_on_bootstrap(&bootstrap_conn)?;
-        setup_danger_table_on_bootstrap(&bootstrap_conn)?;
+        // Session-ledger definitions (assertion, finding): part of the
+        // pristine world; their rows are not.
+        setup_assertion_table_on_bootstrap(&bootstrap_conn)?;
         setup_finding_table_on_bootstrap(&bootstrap_conn)?;
 
         // Register bootstrap connection (id=1) BEFORE installing cartridge
@@ -386,36 +384,36 @@ impl CanonicalCatalog {
             })?;
         let sys_cartridge_id = bootstrap_conn.last_insert_rowid() as i32;
 
-        // Insert assertions entity (type 10 = DBPermanentTable)
+        // Insert the assertion entity (type 10 = DBPermanentTable)
         bootstrap_conn
             .execute(
                 "INSERT INTO entity (name, type, cartridge_id)
-                 VALUES ('assertions', 10, ?1)",
+                 VALUES ('assertion', 10, ?1)",
                 rusqlite::params![sys_cartridge_id],
             )
             .map_err(|e| {
                 Runtime::catalog(
-                    format!("Failed to insert sys.assertions entity: {}", e),
+                    format!("Failed to insert sys::execution.assertion entity: {}", e),
                     e.to_string(),
                 )
             })?;
-        let assertions_entity_id = bootstrap_conn.last_insert_rowid() as i32;
+        let assertion_entity_id = bootstrap_conn.last_insert_rowid() as i32;
 
-        // Insert entity clause for assertions
+        // Insert entity clause for assertion
         bootstrap_conn
             .execute(
                 "INSERT INTO entity_clause (entity_id, ordinal, definition)
-                 VALUES (?1, 1, '-- sys.assertions system table')",
-                rusqlite::params![assertions_entity_id],
+                 VALUES (?1, 1, '-- sys::execution.assertion system table')",
+                rusqlite::params![assertion_entity_id],
             )
             .map_err(|e| {
                 Runtime::catalog(
-                    format!("Failed to insert sys.assertions entity clause: {}", e),
+                    format!("Failed to insert sys::execution.assertion entity clause: {}", e),
                     e.to_string(),
                 )
             })?;
 
-        // Insert column attributes for assertions entity
+        // Insert column attributes for the assertion entity
         let assertion_columns = [
             ("id", "INTEGER", 1, false),
             ("name", "TEXT", 2, true),
@@ -433,7 +431,7 @@ impl CanonicalCatalog {
                      (entity_id, attribute_name, attribute_type, data_type, position, is_nullable)
                      VALUES (?1, ?2, 'output_column', ?3, ?4, ?5)",
                     rusqlite::params![
-                        assertions_entity_id,
+                        assertion_entity_id,
                         col_name,
                         data_type,
                         position,
@@ -443,7 +441,7 @@ impl CanonicalCatalog {
                 .map_err(|e| {
                     Runtime::catalog(
                         format!(
-                            "Failed to insert sys.assertions column '{}': {}",
+                            "Failed to insert sys::execution.assertion column '{}': {}",
                             col_name, e
                         ),
                         e.to_string(),
@@ -451,117 +449,17 @@ impl CanonicalCatalog {
                 })?;
         }
 
-        // Insert danger entity (type 10 = DBPermanentTable)
-        bootstrap_conn
-            .execute(
-                "INSERT INTO entity (name, type, cartridge_id)
-                 VALUES ('danger', 10, ?1)",
-                rusqlite::params![sys_cartridge_id],
-            )
-            .map_err(|e| {
-                Runtime::catalog(
-                    format!("Failed to insert sys.danger entity: {}", e),
-                    e.to_string(),
-                )
-            })?;
-        let danger_entity_id = bootstrap_conn.last_insert_rowid() as i32;
-
-        bootstrap_conn
-            .execute(
-                "INSERT INTO entity_clause (entity_id, ordinal, definition)
-                 VALUES (?1, 1, '-- sys.danger system table')",
-                rusqlite::params![danger_entity_id],
-            )
-            .map_err(|e| {
-                Runtime::catalog(
-                    format!("Failed to insert sys.danger entity clause: {}", e),
-                    e.to_string(),
-                )
-            })?;
-
-        let danger_columns = [
-            ("uri", "TEXT", 1, false),
-            ("state", "TEXT", 2, false),
-            ("cli_overridable", "INTEGER", 3, false),
-            ("description", "TEXT", 4, true),
-        ];
-        for (col_name, data_type, position, nullable) in &danger_columns {
-            bootstrap_conn
-                .execute(
-                    "INSERT INTO entity_attribute
-                     (entity_id, attribute_name, attribute_type, data_type, position, is_nullable)
-                     VALUES (?1, ?2, 'output_column', ?3, ?4, ?5)",
-                    rusqlite::params![danger_entity_id, col_name, data_type, position, nullable,],
-                )
-                .map_err(|e| {
-                    Runtime::catalog(
-                        format!("Failed to insert sys.danger column '{}': {}", col_name, e),
-                        e.to_string(),
-                    )
-                })?;
-        }
-
-        // Insert errors entity (type 10 = DBPermanentTable)
-        bootstrap_conn
-            .execute(
-                "INSERT INTO entity (name, type, cartridge_id)
-                 VALUES ('errors', 10, ?1)",
-                rusqlite::params![sys_cartridge_id],
-            )
-            .map_err(|e| {
-                Runtime::catalog(
-                    format!("Failed to insert sys.errors entity: {}", e),
-                    e.to_string(),
-                )
-            })?;
-        let errors_entity_id = bootstrap_conn.last_insert_rowid() as i32;
-
-        bootstrap_conn
-            .execute(
-                "INSERT INTO entity_clause (entity_id, ordinal, definition)
-                 VALUES (?1, 1, '-- sys.errors system table')",
-                rusqlite::params![errors_entity_id],
-            )
-            .map_err(|e| {
-                Runtime::catalog(
-                    format!("Failed to insert sys.errors entity clause: {}", e),
-                    e.to_string(),
-                )
-            })?;
-
-        let errors_columns = [
-            ("id", "INTEGER", 1, false),
-            ("uri", "TEXT", 2, false),
-            ("message", "TEXT", 3, false),
-            ("query_text", "TEXT", 4, true),
-            ("timestamp", "TEXT", 5, true),
-        ];
-        for (col_name, data_type, position, nullable) in &errors_columns {
-            bootstrap_conn
-                .execute(
-                    "INSERT INTO entity_attribute
-                     (entity_id, attribute_name, attribute_type, data_type, position, is_nullable)
-                     VALUES (?1, ?2, 'output_column', ?3, ?4, ?5)",
-                    rusqlite::params![errors_entity_id, col_name, data_type, position, nullable,],
-                )
-                .map_err(|e| {
-                    Runtime::catalog(
-                        format!("Failed to insert sys.errors column '{}': {}", col_name, e),
-                        e.to_string(),
-                    )
-                })?;
-        }
-
-        // Get sys namespace ID and activate sys entities there
-        let sys_ns_id: i32 = bootstrap_conn
+        // The assertion ledger is a run record: it is addressed beside the
+        // other run records, in sys::execution.
+        let execution_ns_id: i32 = bootstrap_conn
             .query_row(
-                "SELECT id FROM namespace WHERE fq_name = 'sys'",
+                "SELECT id FROM namespace WHERE fq_name = 'sys::execution'",
                 [],
                 |row| row.get(0),
             )
             .map_err(|e| {
                 Runtime::catalog(
-                    format!("Failed to query sys namespace: {}", e),
+                    format!("Failed to query the sys::execution namespace: {}", e),
                     e.to_string(),
                 )
             })?;
@@ -569,11 +467,11 @@ impl CanonicalCatalog {
         crate::import::activate_entities_from_cartridge(
             &bootstrap_conn,
             sys_cartridge_id,
-            sys_ns_id,
+            execution_ns_id,
         )
         .map_err(|e| {
             Runtime::catalog(
-                format!("Failed to activate sys.assertions in sys namespace: {}", e),
+                format!("Failed to activate sys::execution.assertion: {}", e),
                 e.to_string(),
             )
         })?;
@@ -631,10 +529,6 @@ impl CanonicalCatalog {
     ) -> Construction {
         let mut connection_map: HashMap<i64, Arc<Mutex<dyn DatabaseConnection>>> = HashMap::new();
         connection_map.insert(self.primary_connection_id, Arc::clone(&connection));
-        let bootstrap_connection = Arc::new(Mutex::new(self.connection));
-        let schema = Box::new(crate::bootstrap_schema::BootstrapBackedSchema::new(
-            bootstrap_connection.clone(),
-        ));
         // The one sized instant: constructed with an empty tail, boxed, and
         // unsized by the coercion in the same expression. From here on no
         // road holds a `DelightQLSystem` as a value.
@@ -644,13 +538,11 @@ impl CanonicalCatalog {
             #[cfg(target_arch = "wasm32")]
             capabilities: crate::host::HostCapabilities::browser(),
             connection,
-            bootstrap_connection,
-            schema: Some(schema),
+            bootstrap_connection: self.connection,
             connection_map,
             introspector,
             bin_registry,
             connection_factory: None,
-            schema_map: HashMap::new(),
             introspector_map: HashMap::new(),
             catalog_cartridge_id: Cell::new(None),
             db_type: db_type.to_string(),
@@ -745,12 +637,7 @@ impl Construction {
         }
         host.write_seed_docs()?;
         let image = {
-            let bootstrap_conn = host.bootstrap_connection.lock().map_err(|e| {
-                Runtime::poisoned(
-                    "Failed to acquire bootstrap lock to finalize the pristine world",
-                    format!("Connection was poisoned: {}", e),
-                )
-            })?;
+            let bootstrap_conn = &host.bootstrap_connection;
             // The catalog cartridge is a closed fact of the pristine image.
             {
                 let _catalog_window = host.bootstrap_guard.catalog_window();
@@ -782,7 +669,7 @@ impl Finalized {
     /// construction connection is dropped with the instance's arrival.
     pub(crate) fn publish(self) -> Result<ReadySystem> {
         let Finalized { mut host, image } = self;
-        image.instantiate()?.install_into(&mut host)?;
+        image.instantiate()?.install_into(&mut host);
         Ok(ReadySystem { host, image })
     }
 }
@@ -906,7 +793,7 @@ impl ReadySystem {
         self.host.detach_imported_schemas()?;
         self.host.drop_session_pool()?;
 
-        candidate.install_into(&mut self.host)?;
+        candidate.install_into(&mut self.host);
 
         // Reset is the recovery boundary. Do not clear a quarantine before
         // the world above has been installed.
@@ -1199,33 +1086,23 @@ impl ReadyWorld {
 
     /// Publish this world as `host`'s: the connection, its guard, the
     /// routing map for the primary connection, a fresh schema provider and
-    /// the catalog-cartridge mirror, in one act. The only fallible step is
-    /// taking the bootstrap lock, and it comes first, so a failure changes
-    /// nothing.
-    fn install_into(self, host: &mut DelightQLSystem) -> Result<()> {
+    /// the catalog-cartridge mirror, in one act. Nothing here can fail:
+    /// the host's exclusive borrow is the only admission, and the old
+    /// connection closes when it is replaced.
+    fn install_into(self, host: &mut DelightQLSystem) {
         let ReadyWorld {
             connection,
             guard,
             facts,
         } = self;
-        *host.bootstrap_connection.lock().map_err(|e| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap lock to publish the world",
-                format!("Connection was poisoned: {}", e),
-            )
-        })? = connection;
+        host.bootstrap_connection = connection;
         host.bootstrap_guard = guard;
         host.connection_map.clear();
         host.connection_map
             .insert(facts.primary_connection_id, Arc::clone(&host.connection));
-        host.schema_map.clear();
         host.introspector_map.clear();
-        host.schema = Some(Box::new(
-            crate::bootstrap_schema::BootstrapBackedSchema::new(host.bootstrap_connection.clone()),
-        ));
         host.catalog_cartridge_id
             .set(Some(facts.catalog_cartridge_id));
-        Ok(())
     }
 }
 
@@ -1280,8 +1157,9 @@ mod tests {
         );
     }
 
-    /// A freshly constructed catalog enforces. The pragma no longer lives in
-    /// the schema file; this pins that construction still receives it.
+    /// A freshly constructed catalog enforces. The foreign-key pragma comes
+    /// from configure_connection, not the schema file; this pins that
+    /// construction receives it.
     #[test]
     fn a_constructed_catalog_enforces_foreign_keys() {
         let conn = built();
@@ -1531,7 +1409,7 @@ mod pristine_world_tests {
     #[test]
     fn the_first_world_is_complete_and_a_reset_is_the_same_world() {
         let mut system = fresh_system();
-        let first = world_dump(&system.bootstrap_connection.lock().unwrap());
+        let first = world_dump(&system.bootstrap_connection);
         assert!(first
             .iter()
             .any(|r| r.starts_with("cartridge|") && r.contains("catalog://sys::meta")));
@@ -1543,7 +1421,7 @@ mod pristine_world_tests {
             "registries are in the world"
         );
         system.reinit_bootstrap().expect("reset");
-        let reset = world_dump(&system.bootstrap_connection.lock().unwrap());
+        let reset = world_dump(&system.bootstrap_connection);
         assert_eq!(first, reset);
     }
 
@@ -1553,16 +1431,16 @@ mod pristine_world_tests {
     #[test]
     fn the_published_world_is_an_instance_of_the_finalized_image() {
         let finalized = finalized();
-        let constructed = world_dump(&finalized.host.bootstrap_connection.lock().unwrap());
+        let constructed = world_dump(&finalized.host.bootstrap_connection);
         let mut system = finalized.publish().expect("publish");
         assert_eq!(
             constructed,
-            world_dump(&system.bootstrap_connection.lock().unwrap())
+            world_dump(&system.bootstrap_connection)
         );
         system.reinit_bootstrap().expect("reset");
         assert_eq!(
             constructed,
-            world_dump(&system.bootstrap_connection.lock().unwrap())
+            world_dump(&system.bootstrap_connection)
         );
     }
 
@@ -1571,7 +1449,7 @@ mod pristine_world_tests {
     #[test]
     fn a_constructed_world_and_its_instance_agree_table_for_table() {
         let finalized = finalized();
-        let conn = finalized.host.bootstrap_connection.lock().unwrap();
+        let conn = &finalized.host.bootstrap_connection;
         let constructed = world_dump(&conn);
         let instance = finalized.image.instantiate().expect("instantiate");
         assert_eq!(constructed, world_dump(instance.connection_for_test()));
@@ -1627,12 +1505,12 @@ mod pristine_world_tests {
 
         let mut system = fresh_system();
         {
-            let conn = system.bootstrap_connection.lock().unwrap();
+            let conn = &system.bootstrap_connection;
             conn.execute(LEDGER, []).unwrap();
             assert_eq!(count(&conn, "SELECT count(*) FROM compilation"), 1);
         }
         system.reinit_bootstrap().expect("reset");
-        let conn = system.bootstrap_connection.lock().unwrap();
+        let conn = &system.bootstrap_connection;
         assert_eq!(count(&conn, "SELECT count(*) FROM compilation"), 0);
         assert!(!sequences(&conn)
             .iter()
@@ -1646,7 +1524,7 @@ mod pristine_world_tests {
     fn a_reset_world_enforces_foreign_keys() {
         let mut system = fresh_system();
         system.reinit_bootstrap().expect("reset");
-        let conn = system.bootstrap_connection.lock().unwrap();
+        let conn = &system.bootstrap_connection;
         assert!(
             conn.execute(VIOLATES_FK, []).is_err(),
             "a reset world accepted a foreign-key violation"
@@ -1664,12 +1542,12 @@ mod pristine_world_tests {
     fn an_instance_mutation_is_private_and_the_template_unchanged() {
         let mut system = fresh_system();
         let template_before = system.image_for_test().pages_for_test().to_vec();
-        const PROBE: &str = "SELECT count(*) FROM danger WHERE uri = 'probe://private'";
+        const PROBE: &str = "SELECT count(*) FROM assertion WHERE body = 'probe://private'";
         {
-            let conn = system.bootstrap_connection.lock().unwrap();
+            let conn = &system.bootstrap_connection;
             conn.execute(
-                "INSERT INTO danger (uri, state, cli_overridable, description)
-                 VALUES ('probe://private', 'ON', 1, 'one instance only')",
+                "INSERT INTO assertion (body, outcome, detail, run_id)
+                 VALUES ('probe://private', 'PASS', 'one instance only', 'r')",
                 [],
             )
             .unwrap();
@@ -1682,14 +1560,14 @@ mod pristine_world_tests {
         assert_eq!(count(other.connection_for_test(), PROBE), 0);
         system.reinit_bootstrap().expect("reset");
         assert_eq!(
-            count(&system.bootstrap_connection.lock().unwrap(), PROBE),
+            count(&system.bootstrap_connection, PROBE),
             0
         );
         assert_eq!(template_before, system.image_for_test().pages_for_test());
     }
 
-    /// SESSION ISOLATION: mounted, asserted, found and armed session state
-    /// does not survive a reset; the world after is the world before.
+    /// SESSION ISOLATION: mounted, asserted and found session state does not
+    /// survive a reset; the world after is the world before.
     #[test]
     fn reset_leaves_no_session_facts() {
         let dir = tempfile::tempdir().unwrap();
@@ -1699,14 +1577,14 @@ mod pristine_world_tests {
             .execute_batch("CREATE TABLE t(x INTEGER)")
             .unwrap();
         let mut system = fresh_system();
-        let pristine = world_dump(&system.bootstrap_connection.lock().unwrap());
+        let pristine = world_dump(&system.bootstrap_connection);
         system
             .mount_database(path.to_str().unwrap(), "sessionns")
             .expect("mount");
         {
-            let conn = system.bootstrap_connection.lock().unwrap();
+            let conn = &system.bootstrap_connection;
             conn.execute(
-                "INSERT INTO assertions (body, outcome, run_id) VALUES ('1 = 1', 'PASS', 'r')",
+                "INSERT INTO assertion (body, outcome, run_id) VALUES ('1 = 1', 'PASS', 'r')",
                 [],
             )
             .unwrap();
@@ -1716,13 +1594,12 @@ mod pristine_world_tests {
                 [],
             )
             .unwrap();
-            conn.execute("UPDATE danger SET state = 'ON'", []).unwrap();
             assert!(count(&conn, "SELECT count(*) FROM mount") > 0);
             assert_ne!(world_dump(&conn), pristine);
         }
         system.reinit_bootstrap().expect("reset");
         assert_eq!(
-            world_dump(&system.bootstrap_connection.lock().unwrap()),
+            world_dump(&system.bootstrap_connection),
             pristine
         );
     }
@@ -1737,7 +1614,7 @@ mod pristine_world_tests {
             system.reinit_bootstrap().expect("reset");
         }
         assert!(system.get_connection(2).is_ok(), "primary route");
-        let conn = system.bootstrap_connection.lock().unwrap();
+        let conn = &system.bootstrap_connection;
         let mut st = conn
             .prepare("SELECT id, resource_uri FROM connection ORDER BY id")
             .unwrap();
@@ -1775,13 +1652,13 @@ mod pristine_world_tests {
     fn repeated_resets_do_not_grow_the_world() {
         let mut system = fresh_system();
         let (first, seq) = {
-            let conn = system.bootstrap_connection.lock().unwrap();
+            let conn = &system.bootstrap_connection;
             (world_dump(&conn), sequences(&conn))
         };
         for _ in 0..5 {
             system.reinit_bootstrap().expect("reset");
         }
-        let conn = system.bootstrap_connection.lock().unwrap();
+        let conn = &system.bootstrap_connection;
         assert_eq!(world_dump(&conn), first);
         assert_eq!(sequences(&conn), seq);
     }
@@ -1793,12 +1670,12 @@ mod pristine_world_tests {
     #[test]
     fn a_failed_instantiation_publishes_nothing() {
         let mut system = fresh_system();
-        const PROBE: &str = "SELECT count(*) FROM danger WHERE uri = 'probe://survives'";
+        const PROBE: &str = "SELECT count(*) FROM assertion WHERE body = 'probe://survives'";
         {
-            let conn = system.bootstrap_connection.lock().unwrap();
+            let conn = &system.bootstrap_connection;
             conn.execute(
-                "INSERT INTO danger (uri, state, cli_overridable, description)
-                 VALUES ('probe://survives', 'ON', 1, 'the live world')",
+                "INSERT INTO assertion (body, outcome, detail, run_id)
+                 VALUES ('probe://survives', 'PASS', 'the live world', 'r')",
                 [],
             )
             .unwrap();
@@ -1808,17 +1685,16 @@ mod pristine_world_tests {
             system.reinit_bootstrap().is_err(),
             "a corrupt image cannot reset"
         );
-        let conn = system.bootstrap_connection.lock().unwrap();
+        let conn = &system.bootstrap_connection;
         assert_eq!(count(&conn, PROBE), 1, "the live world was not replaced");
         assert!(
-            conn.execute_batch("DROP TABLE danger").is_err(),
+            conn.execute_batch("DROP TABLE assertion").is_err(),
             "the live world is still sealed"
         );
         assert!(
             conn.execute(VIOLATES_FK, []).is_err(),
             "the live world still enforces foreign keys"
         );
-        drop(conn);
         assert!(system.get_connection(2).is_ok());
         assert!(system.health_incident().is_none());
     }

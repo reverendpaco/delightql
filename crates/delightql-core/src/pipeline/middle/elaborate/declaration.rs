@@ -29,17 +29,21 @@ pub(crate) fn declaration<'s>(
 ) -> Result<Graph, Refusal> {
     let switches = Switches::default();
     let mut e = Elaborator::new(input, world, at, switches);
-    let declared: Vec<CatalogColumn> = table
-        .columns
-        .iter()
-        .map(|c| CatalogColumn {
+    // A declared table's window is bound to the connection that creates
+    // it, so its vocabulary answers every class.
+    let mut declared: Vec<CatalogColumn> = Vec::with_capacity(table.columns.len());
+    for c in &table.columns {
+        declared.push(CatalogColumn {
             name: Name::new(c.name.clone()),
-            class: input.declared_class(Some(&c.col_type)),
+            class: match input.target_declared_class(Some(&c.col_type))? {
+                crate::pipeline::middle::facade::TargetAnswer::Known(class) => class,
+                crate::pipeline::middle::facade::TargetAnswer::Open => None,
+            },
             declared: Some(c.col_type.clone()),
             computed: Some(false),
             stored: false,
-        })
-        .collect();
+        });
+    }
     let row = e.b.declared_row(&declared)?;
     let named: Vec<(Name, ExprId)> = declared
         .iter()

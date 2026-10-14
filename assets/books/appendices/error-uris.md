@@ -74,7 +74,6 @@ finds malformed structure. The problem is syntactic.
 | `delightql-error://parse/expression` | Malformed expression | `x +`, empty expression |
 | `delightql-error://parse/anon` | Malformed anonymous table | `_(a @ 2, 3)` |
 | `delightql-error://parse/pipe` | Malformed pipe expression | `x >>` |
-| `delightql-error://parse/function` | Malformed function call | missing name, lambda body |
 | `delightql-error://parse/case` | Malformed CASE expression | missing arm, missing result |
 | `delightql-error://parse/window` | Malformed window spec | invalid frame mode |
 | `delightql-error://parse/json_path` | Malformed JSON path | `[name]`, `{42}` |
@@ -100,7 +99,6 @@ resolve, arities do not match, or domain constraints are violated.
 | `delightql-error://semantic/resolution/function` | Function or HO view not found | |
 | `delightql-error://semantic/resolution/sigma` | Sigma predicate not found | |
 | `delightql-error://semantic/resolution/ambiguous` | Name matches multiple entities | cross-join with shared column |
-| `delightql-error://semantic/resolution/scope` | Name exists but unreachable | column behind pipe barrier, post-group leak |
 
 **Why `ambiguous` lives under `resolution`.** Ambiguity is the dual
 of not-found: resolution fails because there are zero matches (not
@@ -137,7 +135,6 @@ domain-specific rule is violated.
 |-----|-----------|---------|
 | `delightql-error://semantic/constraint` | Any constraint violation | |
 | `delightql-error://semantic/constraint/pivot` | Pivot requirements not met | missing IN predicate, duplicate column |
-| `delightql-error://semantic/constraint/destructuring` | Destructuring rule violated | multiple `~>`, comparison in pattern |
 | `delightql-error://semantic/constraint/join` | Join constraint violated | multiple full outer, missing condition |
 | `delightql-error://semantic/constraint/context` | Context-aware function misuse | typo, wrong args, missing marker |
 | `delightql-error://semantic/constraint/unsupported` | Construct not supported in this position | IN in projection, EXISTS in CASE |
@@ -154,7 +151,6 @@ cannot have multiple targets. These are specific rules, not generic
 |-----|-----------|
 | `delightql-error://semantic/limitation` | Any known limitation |
 | `delightql-error://semantic/limitation/qualified_name_ambiguity` | Grammar ambiguity with qualified names ending in `.` |
-| `delightql-error://semantic/limitation/not_implemented` | Feature not yet implemented |
 
 ### `ddl/` --- DDL Errors {.dqlh}
 

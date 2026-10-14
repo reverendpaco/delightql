@@ -62,7 +62,6 @@ impl CsvModifiers {
                 continue;
             }
 
-            // Handle name=value
             if let Some((key, value)) = part.split_once('=') {
                 match key {
                     "name" => mods.name = Some(value.to_string()),
@@ -71,7 +70,6 @@ impl CsvModifiers {
                 continue;
             }
 
-            // Handle +feature, !feature, or bare feature
             let (enable, feature) = if let Some(f) = part.strip_prefix('+') {
                 (true, f)
             } else if let Some(f) = part.strip_prefix('!') {

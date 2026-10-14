@@ -17,7 +17,7 @@ use delightql_protocol::{
 
 use crate::SqlParty;
 
-/// The fixture the retired core.db provided: users with 10 columns and
+/// The fixture: users with 10 columns and
 /// 15 rows, first row (1, 'John', ...).
 fn fixture_conn() -> rusqlite::Connection {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
@@ -266,7 +266,6 @@ fn raw_sql_close_mid_stream() {
         other => panic!("expected Data, got {:?}", other),
     }
 
-    // Close before exhausted — should succeed
     let resp = session.close(handle).unwrap();
     assert_eq!(resp, CloseResponse::Ok);
 }
@@ -418,7 +417,6 @@ fn raw_sql_dml_insert_then_select() {
     session.fetch(&handle, Projection::All, 10, rows).unwrap();
     session.close(handle).unwrap();
 
-    // Now SELECT to verify the rows are there
     let resp = session.query(b("SELECT * FROM t ORDER BY id")).unwrap();
     let handle = match resp {
         QueryResponse::Header { handle, .. } => handle,
@@ -462,8 +460,8 @@ fn columns_orientation_not_agreed() {
 //
 // sqlite reports decl_type only for real table columns; expressions,
 // aggregates, and anonymous tables (SELECT 1 AS x) report none, which
-// downstream renders as stringly JSON (ALPHA-CLI-UX-WORRIES #3 — and
-// count(*) over a real table had the same disease). For undeclared
+// downstream renders as stringly JSON (count(*) over a real table has
+// the same disease). For undeclared
 // columns the relay peeks the first row and uses the engine's own
 // storage class as the declaration. NULL declares nothing.
 
@@ -510,13 +508,14 @@ fn expression_descriptors_fall_back_to_storage_class() {
     session.close(handle).unwrap();
 }
 
-// --- Tests 11–16: first-non-NULL descriptor election (Change 6, M8) ---
+// --- Tests 11–16: first-non-NULL descriptor election ---
 //
 // An undeclared column (expression / CTE result) elects its storage class
 // from its FIRST NON-NULL value within the first DESCRIPTOR_PEEK_ROWS (64)
-// rows, not from row 0 blindly. This kills the null-first asymmetry
-// (`_(x @ 5; null)` vs `_(x @ null; 5)` were reversed rows, identical data,
-// different JSON types) while preserving streaming (bounded peek). Election
+// rows, not from row 0 blindly. This removes the null-first asymmetry
+// (`_(x @ 5; null)` vs `_(x @ null; 5)`: reversed rows, identical data,
+// must not differ in JSON type) while preserving streaming (bounded
+// peek). Election
 // is per-column-independent and bounded; the CLI's round-trip demote guard
 // still governs per-value rendering downstream (unchanged).
 
@@ -655,7 +654,7 @@ fn descriptor_elects_text_storage_class() {
 #[test]
 fn descriptor_election_is_per_column_independent() {
     let mut session = make_sql_session();
-    let rows = session.agreed_orientation(Orientation::Rows).unwrap();
+    session.agreed_orientation(Orientation::Rows).unwrap();
     let resp = session
         .query(b("SELECT column2 AS a, column3 AS b \
              FROM (VALUES (1, 10, NULL), (2, 20, 30)) ORDER BY column1"))
@@ -678,4 +677,144 @@ fn descriptor_election_is_per_column_independent() {
     assert_eq!(descs[0], "INTEGER", "column a elects from row 1");
     assert_eq!(descs[1], "INTEGER", "column b elects from row 2");
     session.close(handle).unwrap();
+}
+
+// --- TEXT that is not UTF-8 ---
+//
+// SQLite TEXT is whatever bytes the engine holds (`CAST(x'0001ff' AS TEXT)`
+// is TEXT). The party reads it as those bytes: it is not decoded, not
+// replaced, not re-described as BLOB, and reading it leaves the party able
+// to answer the next statement.
+
+/// Every result of one statement on `session`: its descriptors and every
+/// fetched row, or the error text the party answered.
+fn read_all(
+    session: &mut Session<DirectTransport<SqlParty>>,
+    sql: &str,
+) -> Result<(Vec<String>, Vec<Vec<Option<Vec<u8>>>>), String> {
+    let rows_orientation = session.agreed_orientation(Orientation::Rows).unwrap();
+    let handle = match session.query(b(sql)).unwrap() {
+        QueryResponse::Header {
+            handle, dimensions, ..
+        } => (
+            handle,
+            dimensions
+                .iter()
+                .map(|d| String::from_utf8_lossy(&d.descriptor).to_string())
+                .collect::<Vec<_>>(),
+        ),
+        QueryResponse::Error(error) => {
+            return Err(String::from_utf8_lossy(error.message()).to_string())
+        }
+    };
+    let (handle, descriptors) = handle;
+    let mut rows = Vec::new();
+    loop {
+        match session
+            .fetch(&handle, Projection::All, 700, rows_orientation)
+            .unwrap()
+        {
+            FetchResponse::Data { cells } => rows.extend(cells),
+            FetchResponse::End => break,
+            FetchResponse::Error(error) => {
+                return Err(String::from_utf8_lossy(error.message()).to_string())
+            }
+        }
+    }
+    session.close(handle).unwrap();
+    Ok((descriptors, rows))
+}
+
+fn texts_session() -> Session<DirectTransport<SqlParty>> {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE tt(t TEXT);
+         INSERT INTO tt VALUES (CAST(x'0001ff' AS TEXT)), (''), (NULL), ('héllo'),
+                               (CAST(x'610062' AS TEXT)), (CAST(x'0001fe' AS TEXT));
+         CREATE TABLE deep(n INTEGER, t TEXT);
+         WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 2000)
+         INSERT INTO deep SELECT n, CASE WHEN n = 1500 THEN CAST(x'c3' AS TEXT) ELSE 'ok' END FROM s;",
+    )
+    .unwrap();
+    let client = Client::new(DirectTransport::new(SqlParty::new(Arc::new(Mutex::new(
+        conn,
+    )))));
+    match client
+        .version(
+            1_000_000,
+            delightql_protocol::PROTOCOL_VERSION.to_vec(),
+            300_000,
+            vec![Orientation::Rows],
+        )
+        .expect("version handshake failed")
+    {
+        VersionResult::Accepted(s) => s,
+        VersionResult::Rejected(error) => panic!("version rejected: {}", error.message_str()),
+    }
+}
+
+/// A declared TEXT column's first row: the streaming road with no
+/// election. The cells are the stored bytes, the descriptor stays TEXT,
+/// and the same party answers the next statement.
+#[test]
+fn text_that_is_not_utf8_crosses_as_its_bytes_and_the_party_answers_on() {
+    let mut session = texts_session();
+    let (descriptors, rows) = read_all(&mut session, "SELECT t FROM tt").unwrap();
+    assert_eq!(descriptors, ["TEXT"]);
+    let cells: Vec<Option<Vec<u8>>> = rows.into_iter().map(|row| row[0].clone()).collect();
+    assert_eq!(
+        cells,
+        [
+            Some(vec![0x00, 0x01, 0xff]),
+            Some(vec![]),
+            None,
+            Some("héllo".as_bytes().to_vec()),
+            Some(b"a\0b".to_vec()),
+            Some(vec![0x00, 0x01, 0xfe]),
+        ]
+    );
+    let (_, next) = read_all(&mut session, "SELECT 7 AS x").unwrap();
+    assert_eq!(next, [[int_cell(7)]]);
+}
+
+/// An undeclared column elects over the held-back leading rows: a value
+/// that is not UTF-8 elects TEXT (never BLOB), from the row it is in, and
+/// every held row still arrives.
+#[test]
+fn text_that_is_not_utf8_elects_text_inside_the_window() {
+    let (desc, cells) = probe(
+        "WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 20) \
+         SELECT CASE WHEN n = 10 THEN CAST(x'00ff' AS TEXT) END AS t FROM s ORDER BY n",
+    );
+    assert_eq!(desc, "TEXT");
+    assert_eq!(cells.len(), 20);
+    assert_eq!(cells[9], Some(vec![0x00, 0xff]));
+    assert!(cells.iter().enumerate().all(|(i, c)| i == 9 || c.is_none()));
+}
+
+/// Past the election window (row 70: the column declares nothing) and past
+/// the first 1024-row batch (row 1500 of a declared TEXT column): the rows
+/// read after the held-back ones carry the stored bytes too, and the party
+/// answers the next statement.
+#[test]
+fn text_that_is_not_utf8_crosses_after_the_window_and_the_first_batch() {
+    let mut session = texts_session();
+    let (descriptors, rows) = read_all(
+        &mut session,
+        "WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 80) \
+         SELECT CASE WHEN n = 70 THEN CAST(x'0001ff' AS TEXT) END AS t FROM s ORDER BY n",
+    )
+    .unwrap();
+    assert_eq!(descriptors, [""]);
+    assert_eq!(rows.len(), 80);
+    assert_eq!(rows[69][0], Some(vec![0x00, 0x01, 0xff]));
+
+    let (descriptors, rows) = read_all(&mut session, "SELECT n, t FROM deep ORDER BY n").unwrap();
+    assert_eq!(descriptors, ["INTEGER", "TEXT"]);
+    assert_eq!(rows.len(), 2000);
+    assert_eq!(rows[1499], [int_cell(1500), Some(vec![0xc3])]);
+    assert_eq!(rows[1500], [int_cell(1501), text_cell("ok")]);
+
+    let (_, next) = read_all(&mut session, "SELECT 7 AS x").unwrap();
+    assert_eq!(next, [[int_cell(7)]]);
 }

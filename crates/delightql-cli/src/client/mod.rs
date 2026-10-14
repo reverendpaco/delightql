@@ -14,6 +14,8 @@ pub mod context;
 pub mod exit;
 pub mod incident;
 pub mod database;
+#[cfg(feature = "repl")]
+pub mod keys;
 pub mod mount;
 #[cfg(feature = "repl")]
 pub mod replay;

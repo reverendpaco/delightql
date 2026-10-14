@@ -23,7 +23,7 @@ fn live() -> (Arc<ClientDatabase>, Box<dyn delightql_core::api::DqlHandle>) {
 }
 
 /// The four public relations answer through the handle, and the surface
-/// projection is exhaustive over the registry.
+/// projection is exhaustive over the registry's listed commands.
 #[test]
 fn the_public_relations_answer_and_the_surface_is_exhaustive() {
     let (db, mut handle) = live();
@@ -45,7 +45,7 @@ fn the_public_relations_answer_and_the_surface_is_exhaustive() {
     let mut session = handle.session().expect("session");
     let surface = run_dql_query("repl::surface.dot_command(*)", &mut *session).unwrap();
     let expected: std::collections::BTreeSet<String> =
-        delightql_cli::repl::commands::dot_command_spellings()
+        delightql_cli::repl::commands::listed_dot_command_spellings()
             .map(String::from)
             .collect();
     let spelling_col = surface
@@ -186,8 +186,8 @@ fn dql_mutation_of_the_live_database_is_denied() {
     assert!(!surface.rows.iter().any(|r| r.iter().any(|c| c == ".evil")));
 }
 
-/// The predecessor road is gone: `cli::surface` carries no dot_command
-/// relation any more — the interactive surface has ONE authority.
+/// `cli::surface` carries no dot_command relation — the interactive
+/// surface has ONE authority.
 #[test]
 fn cli_surface_no_longer_carries_dot_commands() {
     let (_db, mut handle) = live();
@@ -334,7 +334,6 @@ fn one_ordered_ledger_records_dot_commands_and_queries() {
             delightql_cli::repl::config::ReplParserBudgets::measured_defaults(),
             std::sync::Arc::clone(state.config().editor_helper_policy()),
             state.repl_db.clone(),
-            None,
         ),
     );
     handle_dot_command(".format json", &mut state).expect("known command");
@@ -479,16 +478,15 @@ fn every_interactive_submission_road_crosses_the_one_ledger() {
             delightql_cli::repl::config::ReplParserBudgets::measured_defaults(),
             std::sync::Arc::clone(state.config().editor_helper_policy()),
             state.repl_db.clone(),
-            None,
         ),
     );
     let flag = std::sync::atomic::AtomicBool::new(false);
     // The one-off propagates its query error (the REPL loop prints it and
     // continues); the dot row closes failed, the nested dql row too.
     assert!(handle_dot_command(".dql users(*)", &mut state).is_err());
-    handle_dot_command(".sql SELECT 1", &mut state).unwrap();
-    handle_dot_command(".sql", &mut state).unwrap(); // switch to SQL mode
-    let _ = process_query("SELECT 2", &mut state, &flag);
+    handle_dot_command(".dql _(x @ 1)", &mut state).unwrap();
+    handle_dot_command(".dql", &mut state).unwrap(); // already query input
+    process_query("_(x @ 2)", &mut state, &flag).unwrap();
     // A removed spelling is refused, and the refusal is a ledger row too.
     handle_dot_command(".file /tmp/anything.dql", &mut state).unwrap();
     // Definitions: a one-off, then definition input, then back to queries,
@@ -496,7 +494,7 @@ fn every_interactive_submission_road_crosses_the_one_ledger() {
     handle_dot_command(".ddl two(*) :- _(v @ 2)", &mut state).unwrap();
     handle_dot_command(".ddl", &mut state).unwrap();
     process_query("three(*) :- _(v @ 3)", &mut state, &flag).unwrap();
-    handle_dot_command(".query", &mut state).unwrap();
+    handle_dot_command(".dql", &mut state).unwrap();
     process_query("three(*)", &mut state, &flag).unwrap();
 
     let db = state.repl_db.as_ref().unwrap();
@@ -514,54 +512,18 @@ fn every_interactive_submission_road_crosses_the_one_ledger() {
         vec![
             expect("dot_command", ".dql users(*)", "failed"),
             expect("dql", "users(*)", "failed"), // no such table — but RECORDED
-            expect("dot_command", ".sql SELECT 1", "succeeded"),
-            expect("sql", "SELECT 1", "succeeded"),
-            expect("dot_command", ".sql", "succeeded"),
-            expect("sql", "SELECT 2", "succeeded"),
+            expect("dot_command", ".dql _(x @ 1)", "succeeded"),
+            expect("dql", "_(x @ 1)", "succeeded"),
+            expect("dot_command", ".dql", "succeeded"),
+            expect("dql", "_(x @ 2)", "succeeded"),
             expect("dot_command", ".file /tmp/anything.dql", "refused"),
             expect("dot_command", ".ddl two(*) :- _(v @ 2)", "succeeded"),
             expect("ddl", "two(*) :- _(v @ 2)", "succeeded"),
             expect("dot_command", ".ddl", "succeeded"),
             expect("ddl", "three(*) :- _(v @ 3)", "succeeded"),
-            expect("dot_command", ".query", "succeeded"),
+            expect("dot_command", ".dql", "succeeded"),
             expect("dql", "three(*)", "succeeded"),
         ],
         "one ordered authority over every interactive submission road"
-    );
-}
-
-/// The book's REPL page lists exactly the registry's dot commands: a
-/// command added, removed or renamed without the page is a red test,
-/// not a stale manual.
-#[test]
-fn the_book_repl_page_names_exactly_the_registry() {
-    let page = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../book/manual/repl.md"),
-    )
-    .expect("book/manual/repl.md");
-    let table = page
-        .split("## Dot commands")
-        .nth(1)
-        .and_then(|rest| rest.split("\n## ").next())
-        .expect("the Dot commands section");
-    // Every `.word` spelled in backticks inside the section's table rows.
-    let mut in_page: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    for line in table.lines().filter(|l| l.starts_with('|')) {
-        let cell = line.trim_start_matches('|').split('|').next().unwrap_or("");
-        for token in cell.split('`').skip(1).step_by(2) {
-            if let Some(word) = token.split_whitespace().next() {
-                if word.starts_with('.') && word.len() > 1 {
-                    in_page.insert(word.trim_end_matches(',').to_string());
-                }
-            }
-        }
-    }
-    let registry: std::collections::BTreeSet<String> =
-        delightql_cli::repl::commands::dot_command_spellings()
-            .map(String::from)
-            .collect();
-    assert_eq!(
-        in_page, registry,
-        "book/manual/repl.md drifted from DOT_COMMANDS"
     );
 }

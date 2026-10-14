@@ -12,11 +12,11 @@ success | operation | ... | ...
 Examples of calling directives:
 
 ```delightql
-consult!("main-user-effect-rules.dql", "lib::user_effect_main")(*)
+mount!("etl.sqlite", "etl")(*)
 
-foo!(*)
+enlist!("etl")(*)
 
-insert!(employee(*))(*)
+_(last_name, first_name @ "Eklund", "Daniel") |> insert!(employee(*))(*)
 ```
 
 Directives may be built-in or user authored.

@@ -3,12 +3,6 @@
 dql-target \- manage target adapters (fatboys, the per-engine co-processes)
 .SH SYNOPSIS
 .B dql target list
-.br
-.B dql target install
-.I PROFILE
-.BI \-\-from " DIR"
-.br
-.B dql target verify
 .SH DESCRIPTION
 The slim
 .B dql
@@ -28,43 +22,18 @@ the adapter store
 .RI ( ~/.local/share/delightql/fatboys/<version> );
 .IP 4. 3
 .BR PATH .
+.PP
+.B dql
+never fetches or installs an adapter. Its package puts the adapter
+beside it; an adapter built from source, or copied by hand, works from
+any place in that search.
 .SH COMMANDS
 .TP
 .BR list ", " ls
 Show each known adapter profile, whether it is installed, where it
 resolves from, and its size. Also prints the adapter store path.
-.TP
-.BI install " PROFILE " \-\-from " DIR"
-Copy the adapter binary for
-.I PROFILE
-(e.g.
-.BR postgres ,
-.BR duckdb )
-from a local artifact directory into the adapter store.
-.I DIR
-holds either a bare
-.I dql\-fatboy\-<profile>
-or a release artifact named
-.I dql\-fatboy\-<profile>\-<version>+<commit>\-<os>\-<arch>
-(what scripts/release-build.py writes to dist/). The binary is verified
-against the digests burned into this
-.B dql
-at release time \(em a mismatch refuses and nothing is installed.
-Downloading from a published artifact host is a future source behind
-the same verification; no host exists yet, so
-.B \-\-from
-is effectively required.
-.TP
-.B verify
-Re-hash installed adapters against the digests burned into this
-.B dql
-at release time. Exits nonzero on any mismatch. Refuses on dev builds,
-which carry no digests (see
-.BR dql-version (1)).
 .SH EXIT STATUS
-0 on success; 1 on refusal (missing
-.BR \-\-from ,
-dev-build verify, digest mismatch).
+0.
 .SH ENVIRONMENT
 .TP
 .B DQL_FATBOY_DIR
@@ -72,10 +41,7 @@ Hard-pins adapter resolution to one directory.
 .SH EXAMPLES
 .EX
 $ dql target list
-$ dql target install postgres --from dist/
-$ dql target verify
 .EE
 .SH SEE ALSO
 .BR dql (1),
-.BR dql-version (1),
-.BR dql-server (1)
+.BR dql-version (1)

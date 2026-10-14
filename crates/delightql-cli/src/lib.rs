@@ -5,7 +5,6 @@
 /// Exposes shared modules for use by binary targets
 // Core modules (always available)
 pub mod args;
-pub mod attach;
 pub mod cli_surface;
 pub mod client;
 pub mod commands;
@@ -13,7 +12,6 @@ pub mod connection;
 pub mod connection_factory;
 pub mod embedded_db;
 pub mod exec_ng;
-pub mod fatboy_exec;
 pub mod file_inputs; // File input tracking with auto-numbering
 pub mod man_scrub;
 pub mod modifiers; // Modifier parsing for CSV/TSV files
@@ -21,11 +19,8 @@ pub mod output_format;
 pub mod pipe_exec;
 pub mod sanitize;
 pub mod server;
-pub mod theme;
 pub mod util;
 pub mod version_info;
-
-// Formatter is now in the delightql-formatter crate
 
 // REPL module (only available with 'repl' feature)
 #[cfg(feature = "repl")]

@@ -1,15 +1,30 @@
 [build-system]
-requires = ["maturin>=1.0,<2.0", "cffi"]
-build-backend = "maturin"
-
+requires = ["hatchling==1.32.4"]
+build-backend = "hatchling.build"
 
 [project]
 name = "delightql"
-version = "0.1.0"
+# The version is the release manifest's for the library family, passed as
+# DELIGHTQL_VERSION by the repository's make dist-wheels: the manifest is the
+# one authority, so no version is written here.
+dynamic = ["version"]
+description = "The library for DelightQL, a query language that transpiles to SQL"
+readme = "package-readme.md"
+license = "Apache-2.0"
+# The repository's LICENSE, which the Makefile copies here before building.
+license-files = ["LICENSE"]
 requires-python = ">=3.8"
 
-[tool.maturin]
-manifest-path = "../../crates/delightql-cabi/Cargo.toml"
-bindings = "cffi"
-python-source = "."
-module-name = "delightql._lib"
+[project.urls]
+Homepage = "https://delightql.org"
+Repository = "https://github.com/reverendpaco/delightql"
+
+[tool.hatch.version]
+source = "env"
+variable = "DELIGHTQL_VERSION"
+
+# The wheel packs a C library it is given; hatch_build.py says how.
+[tool.hatch.build.targets.wheel]
+packages = ["delightql"]
+
+[tool.hatch.build.targets.wheel.hooks.custom]

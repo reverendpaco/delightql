@@ -2,7 +2,6 @@
 // Copyright 2026 Daniel Eklund
 // Relay Protocol — Layer 0 Vocabulary
 //
-// Transcription of the logical model from protocol/SQL9-PROTOCOL-2.md.
 // 14 top-level terms built from a small set of atomic and compound types.
 //
 // Typestate enforcement: Client<T> must call version() to obtain a
@@ -781,7 +780,7 @@ mod tests {
                 message: message.to_string(),
             }
             .into(),
-            ErrorKind::Permission => Runtime::Precondition {
+            ErrorKind::Permission => Runtime::UseAfterFree {
                 message: message.to_string(),
             }
             .into(),
@@ -823,23 +822,21 @@ mod tests {
         assert!(refusal.to_string().contains("relay0"), "{refusal}");
     }
 
-    /// The serialized shape of an error term is unchanged by the sealed
-    /// carrier: `{"Error": [kind, identity, message]}`, byte for byte what
-    /// the loose triple produced.
+    /// Wire shape is `{"Error": [kind, identity, message]}`.
     #[test]
     fn wire_error_bytes_are_the_old_triple() {
         let term = ServerTerm::Error(WireError::of(
-            &Runtime::Precondition {
+            &Runtime::UseAfterFree {
                 message: "msg".to_string(),
             }
             .into(),
         ));
         let raw = rmp_serde::to_vec(&term).unwrap();
         let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
-        // Captured from the loose-triple encoding of kind Permission,
-        // identity "delightql-error://x/y", message "msg", with the identity
-        // bytes replaced by this diagnostic's own (runtime/precondition).
-        let identity = b"delightql-error://runtime/precondition";
+        // Kind Permission, identity "delightql-error://x/y", message "msg",
+        // with the identity bytes replaced by this diagnostic's own
+        // (runtime/useafterfree).
+        let identity = b"delightql-error://runtime/useafterfree";
         let mut expected = String::from("81a54572726f7293aa5065726d697373696f6e");
         expected.push_str(&format!("dc{:04x}", identity.len()));
         expected.push_str(

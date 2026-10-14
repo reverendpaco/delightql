@@ -5,14 +5,14 @@ Distinct and group by are congruent operations. Their similarity is often a sour
 
 ```sql
 select
-  Department
+  title
 from employee
-  group by Department;
+  group by title;
 
 -- Produces the same result as:
 
 select
-  distinct Department
+  distinct title
 from employee;
 ```
 

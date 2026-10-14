@@ -8,8 +8,7 @@ This document provides a reference to the language.
 The breakdown for reference should seem familiar to anyone who knows SQL:
 
   - **Data Querying Language (DQL)**:  Any feature that is used to return a
-    result via querying. All examples here may be directly run in the delightql
-    read-eval-print loop (REPL).
+    result via querying.
   - **Data Definition Language (DDL)**: Any feature that is used to create or
     drop views or functions.  These correspond to SQL DDL statements
     and to Prolog assertion-mode rules.
@@ -19,7 +18,9 @@ The breakdown for reference should seem familiar to anyone who knows SQL:
     expressions, both at the level of *table expressions* and of *domain
     expressions*, affect semantics.  How LVars create unification.
   - **Namespace and Directives**: The runtime environment for loading and scoping data and DDL.
-  - **Scripting**:
+  - **Effects and Directives**: Directives -- functors ending in `!` that
+    write data or change the session -- the receipts they return, and
+    scripts of several statements.
   - **System**: A listing of system tables available to introspect code,
     execution, and the state of the databases.
 
@@ -27,11 +28,4 @@ The breakdown for reference should seem familiar to anyone who knows SQL:
 Throughout this reference, examples of SQL illustrate how a delightql
 expression *could* be transpiled.  Such SQL examples should be viewed as both
 descriptive of the translation semantics and accurate as to the final results.
-
-Every example runs against one sample database: Chinook, a small digital
-music store, extended with a few tables of our own. The
-example database appendix lists its tables and
-credits its source.
-
-
 

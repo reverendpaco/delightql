@@ -27,25 +27,7 @@ pub fn handle_format_subcommand(command: &Command, _base_args: &CliArgs) -> Resu
     // Try linked library first
     #[cfg(feature = "formatter")]
     {
-        // Also extract repl-gated fields when available
-        #[cfg(feature = "repl")]
-        let (highlights, theme) = match command {
-            Command::Format {
-                highlights, theme, ..
-            } => (highlights, theme),
-            _ => unreachable!(),
-        };
-
-        return format_with_library(
-            source,
-            style,
-            color,
-            *fail_if_not_formatted,
-            #[cfg(feature = "repl")]
-            highlights,
-            #[cfg(feature = "repl")]
-            theme,
-        );
+        return format_with_library(source, style, color, *fail_if_not_formatted);
     }
 
     // Fall back to external binary. It cannot honor options the
@@ -115,8 +97,6 @@ fn format_with_library(
     style: &Option<String>,
     color: &ColorMode,
     fail_if_not_formatted: bool,
-    #[cfg(feature = "repl")] highlights: &Option<std::path::PathBuf>,
-    #[cfg(feature = "repl")] theme: &Option<std::path::PathBuf>,
 ) -> Result<()> {
     use std::io::{self, IsTerminal, Read};
 
@@ -261,7 +241,7 @@ fn format_with_library(
 
     // Apply syntax highlighting if requested
     // NO_COLOR convention (no-color.org): when set, auto-detection
-    // yields no color; the explicit flag always wins (R2.5).
+    // yields no color; the explicit flag always wins.
     let use_colors = match color {
         ColorMode::Always => true,
         ColorMode::Never => false,
@@ -283,11 +263,7 @@ fn format_with_library(
     let output = if use_colors {
         #[cfg(feature = "repl")]
         {
-            crate::repl::syntax_highlighter::highlight_text(
-                &formatted,
-                highlights.as_deref(),
-                theme.as_deref(),
-            )
+            crate::repl::syntax_highlighter::highlight_text(&formatted)
         }
         #[cfg(not(feature = "repl"))]
         {

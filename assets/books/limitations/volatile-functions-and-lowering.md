@@ -191,7 +191,7 @@ If delightql eventually does allow for these impure functions,
 it will require marking them as impure:
 
 
-```{.delightql .bad}
+```{.delightql .bad error=parse/directive/position}
 _(a@1;2;3) as anon
     |> +(random!:() as r)
     |> (r, r+1)
@@ -206,11 +206,11 @@ is void and that a new (to-be-determined) referential semantic is now in force
 This remains a challenge under the current epistemic regime whereby unknown functions
 are default transpiled into the target SQL:
 
-```{.delightql .bad}
+```{.delightql .bad error=target}
 employee(*) |> +( do_it:(last_name) as di)
 ```
 
-```sql
+```{.sql .bad}
 select *, do_it(last_name) as di from employee;
 ```
 

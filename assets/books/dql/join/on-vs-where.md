@@ -27,5 +27,11 @@ join's `ON` clause. The single-table condition (`album.title = 'Greatest Hits'`)
 becomes a `WHERE` filter -- artists with no albums, or with no album of that
 title, are excluded.
 
+To keep every artist while matching only albums of that title, constrain the
+albums before the join: filter them in a stage of their own and make that
+stage the optional member.
+```delightql
+album(*), title = "Greatest Hits" : hits
+artist(*), hits?(*.(artist_id))
+```
 
-**TODO**:  ensure that named sigma-rules also obey this rule.

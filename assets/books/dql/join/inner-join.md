@@ -19,8 +19,8 @@ customer(*), employee(*),
 ```
 
 **Scope is left to right.** This is an error:
-```{.delightql .bad}
-// INVALID: Artist not yet in scope
+```{.delightql .bad error=semantic/resolution/column}
+// INVALID: artist not yet in scope
 album(*), artist.artist_id = album.artist_id, artist(*)
 ```
 

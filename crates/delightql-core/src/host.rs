@@ -11,7 +11,6 @@ use crate::diagnostic::Runtime;
 use crate::error::{DelightQLError, Result};
 use crate::pipeline::aggregate_catalog::AggregateCatalog;
 use crate::pipeline::dialect_pack::DialectPack;
-use crate::pipeline::generator::SqlDialect;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +53,7 @@ pub(crate) enum CreatedObjectReconciliation {
 }
 
 impl HostCapabilities {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) const fn native() -> Self {
         Self {
             session_catalog: true,
@@ -65,6 +65,7 @@ impl HostCapabilities {
 
     /// The session catalog runs in the module on rusqlite's wasm SQLite; the
     /// user's database is the page's, so no native handle, file or process.
+    #[cfg(target_arch = "wasm32")]
     pub(crate) const fn browser() -> Self {
         Self {
             session_catalog: true,
@@ -110,11 +111,6 @@ pub(crate) trait CompilerHost {
         }
     }
 
-    /// The dialect the host stated at boot; over it, no connection's own.
-    fn stated_dialect(&self) -> Result<Option<SqlDialect>>;
-    /// Every dialect a statement compiled here could route to: the primary
-    /// connection's and each registered connection's, once each.
-    fn connection_dialects(&self) -> Result<Vec<SqlDialect>>;
     fn dialect_pack(&self) -> Result<Arc<DialectPack>>;
     /// The `aggregates` targeting table, read by direct SQL on the host's
     /// own substrate into one immutable image.
@@ -122,7 +118,9 @@ pub(crate) trait CompilerHost {
     /// The `type_classes` targeting table, read by direct SQL on the host's
     /// own substrate into one immutable image.
     fn type_classes(&self) -> Result<Arc<crate::pipeline::type_classes::TypeClasses>>;
-    fn definition_catalog(&self, operation: &str) -> Result<Box<dyn DefinitionCatalog + '_>>;
+    /// The closed catalog facts, borrowed from the host for the question's
+    /// extent, or the refusal of a host without the catalog capability.
+    fn definition_catalog(&self, operation: &str) -> Result<&dyn DefinitionCatalog>;
     fn namespace_kind(&self, namespace: &str) -> Result<Option<crate::namespace::NamespaceKind>>;
     fn query_session_catalog(&self, sql: &str) -> Result<HostQueryResult>;
 }

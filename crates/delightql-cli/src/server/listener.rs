@@ -3,7 +3,7 @@
 // DQL Server — Socket listener and thread pool
 //
 // Binds a Unix socket, accepts connections, and dispatches them to
-// worker threads. Each worker has its own ConnectionManager + DqlHandle.
+// worker threads. Each worker opens its own server-profile DqlHandle.
 
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
@@ -92,7 +92,7 @@ pub fn start_server(
     // Increase the red zone so stacker grows the stack before we overflow.
     stacksafe::set_minimum_stack_size(512 * 1024);
 
-    // Spawn worker threads — each creates its own ConnectionManager + System
+    // Spawn worker threads — each opens its own server-profile DqlHandle
     let db_path_owned = db_path.map(|s| s.to_string());
     let mut workers = Vec::with_capacity(num_workers);
 
@@ -173,15 +173,15 @@ pub fn start_server(
 
     let _ = std::fs::remove_file(socket_path);
     eprintln!("dql server: stopped");
-    // Every worker had its own handle and core system, now gone with its
-    // thread; the server closes the client's side alone. A request's
+    // Each worker's handle dies with its thread; the server closes the
+    // client's side alone. A request's
     // refusal is the requester's outcome, not this process's incident.
     crate::client::exit::finish(None, 0);
 
     Ok(())
 }
 
-/// Worker loop: initialize a dedicated ConnectionManager + System, then
+/// Worker loop: open a dedicated server-profile DqlHandle, then
 /// pull connections from the channel and serve them one at a time.
 fn worker_loop(
     worker_id: usize,

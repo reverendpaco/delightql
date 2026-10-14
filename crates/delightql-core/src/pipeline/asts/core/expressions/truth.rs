@@ -27,7 +27,7 @@ use crate::{lispy::ToLispy, ToLispy};
 /// named truth's own answer, UNKNOWN included; `Negative` is DEFINED as the
 /// two-valued "not proven TRUE", so it is already definite over every input,
 /// the UNKNOWN-bodied rows included. What becomes of a positive proof belongs
-/// to the position that consumes it (`TruthConsumer`, below): a query filter
+/// to the position that consumes it: a query filter
 /// observes it, and THERE the two polarities equipartition the input; a value
 /// crossing and a database CHECK take the proof as it stands, so the
 /// partition is the filter's, not the polarity's.

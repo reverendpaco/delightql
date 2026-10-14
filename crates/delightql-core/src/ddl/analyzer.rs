@@ -4,13 +4,13 @@
 //!
 //! At consult time, we parse each definition body and extract the entities
 //! it references. These populate the `referenced_entity` table in bootstrap,
-//! which is used by the `GroundedEntity` view and by the resolver at query time.
+//! which the resolver reads at query time.
 //!
 //! ## What counts as a reference
 //!
 //! - **Table references**: `Relation::Ground` nodes (e.g., `users(*)` → references "users")
 //! - **Function calls**: `crate::pipeline::asts::core::FunctionApplication::Standard` nodes (e.g., `double:(x)` → references "double")
-//! - **EXISTS references**: `TruthExpression::InnerExists` nodes (e.g., `+orders(...)` → references "orders")
+//! - **EXISTS references**: `TruthExpression::Existence` nodes (e.g., `+orders(...)` → references "orders")
 //! - **Scalar subqueries**: `FunctionApplication::Scalarized` nodes → references the table
 //!
 //! ## What does NOT count
@@ -608,6 +608,9 @@ fn walk_function(func: &FunctionApplication, refs: &mut Census) {
         crate::pipeline::asts::core::FunctionApplication::Infix(infix) => {
             walk_domain(&infix.left, refs);
             walk_domain(&infix.right, refs);
+        }
+        crate::pipeline::asts::core::FunctionApplication::Negation(negation) => {
+            walk_domain(&negation.operand, refs);
         }
         crate::pipeline::asts::core::FunctionApplication::Template(template) => {
             for part in template.parts() {

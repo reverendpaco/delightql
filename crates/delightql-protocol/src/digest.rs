@@ -305,7 +305,7 @@ mod tests {
 
     #[test]
     fn the_pin_is_the_leading_base64url_of_the_digest() {
-        // The zero-row data digest every empty baseline once spelled.
+        // The zero-row data digest.
         assert_eq!(data(&[]).pin(), "5yt78PzT");
     }
 

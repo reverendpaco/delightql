@@ -183,10 +183,6 @@ fn session_over_its_own_file() -> (ReadySystem,
 
 /// A session mounting its OWN database binds SQLite's `main`, and unmounting
 /// that binding does not try to close it.
-///
-/// RED-BEFORE: teardown read the binding's alias with no record of who
-/// opened it, so the last name to go issued `DETACH DATABASE 'main'` —
-/// which SQLite refuses, rolling the catalog deletion back with it.
 #[test]
 fn unmounting_a_borrowed_main_neither_detaches_nor_fails() {
     let (mut system, raw, path, _dir) = session_over_its_own_file();
@@ -221,10 +217,6 @@ fn unmounting_a_borrowed_main_neither_detaches_nor_fails() {
 /// answer about what it may close. A session naming its own database `main`
 /// borrows SQLite's `main`, and emptying that namespace must not try to
 /// detach it.
-///
-/// RED-BEFORE: `empty_main_namespace` built its cleanup identity straight
-/// from the binding's alias, so this sequence issued `DETACH DATABASE 'main'`
-/// while the ordinary road beside it was already refusing to.
 #[test]
 fn emptying_the_main_namespace_does_not_detach_a_borrowed_schema() {
     let (mut system, raw, path, _dir) = session_over_its_own_file();
@@ -276,9 +268,6 @@ fn two_borrowed_names_never_close_the_schema_between_them() {
 /// connection which schemas it holds. Mounting the file again would succeed
 /// either way, because a leaked attachment is exactly what the reuse road
 /// looks for.
-///
-/// RED-BEFORE: with the final detach removed the side schema is still listed
-/// after the last name goes.
 #[test]
 fn the_last_owner_out_closes_the_attachment_it_opened() {
     let (mut system, raw, _path, dir) = session_over_its_own_file();

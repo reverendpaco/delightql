@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! Relations the target's engine serves and the catalog does not record:
-//! an engine reference `main/x` and a target table function `f(…)(…)`. Each
-//! heading is the engine's own, answered by its introspection where the
-//! statement is compiled; DQL never catalogs the name.
+//! Relations the target's engine serves and the catalog does not record: a
+//! target table function `f(…)(…)`, and the `sys::target` provider's
+//! introspection of the engine (`objects`, `columns`). Each is answered by
+//! the engine's introspection where the statement is compiled; DQL never
+//! catalogs the name.
 
 use super::instances::call_term;
 use super::{Elaborator, Term};
@@ -11,10 +12,12 @@ use crate::pipeline::middle::core::decide::grade::CallPosition;
 use crate::pipeline::middle::core::heading::Name;
 use crate::pipeline::middle::core::ids::{ExprId, RelId};
 use crate::pipeline::middle::core::node::run::MergeRequest;
-use crate::pipeline::middle::core::node::{CatalogColumn, Physical, Route};
+use crate::pipeline::middle::core::node::{CatalogColumn, Route};
 use crate::pipeline::middle::core::refuse::{self, Refusal};
+use crate::pipeline::middle::core::node::rel::HeaderSpec;
 use crate::pipeline::middle::facade::{
-    Access, CallArguments, EngineRelation, FunctorCall, HoArgument, QualifiedName, Qualifier, ScalarArgument, Slot,
+    Access, CallArguments, EngineRelation, FunctorCall, HoArgument, QualifiedName, ScalarArgument, Slot,
+    TargetAnswer, TargetIntrospection,
 };
 
 /// Which target callable a table-function call names.
@@ -26,69 +29,64 @@ pub(super) enum TargetCallee {
     /// `sys::target.f`: the target provider's, past any DQL identity of the
     /// name.
     Provider,
-    /// `main/f`: the engine's own, its heading read in the catalog of the
-    /// database backing the route.
-    Engine(Qualifier),
 }
 
 impl Elaborator<'_, '_> {
-    /// THE ENGINE'S CATALOG IS THE ENGINE'S: `main/x` reads `x` in the engine's
-    /// own catalog of the database backing `main`, and `s/x` reads `x` in the
-    /// target engine's schema `s`, whatever DQL's tiers hold.
-    pub(super) fn engine_read(&mut self, identifier: &QualifiedName, access: Option<&Access>) -> Result<RelId, Refusal> {
-        let (schema, connection, backing) = self.engine_backing(&identifier.namespace_path.qualifier())?;
-        let name = &identifier.name;
-        let Some(engine) = self.input.engine_relation(connection, Some(&backing), name.as_str())? else {
-            return Err(refuse::no_engine_heading(&format!("{schema}/{name}")));
-        };
-        let (columns, physical) = self.engine_columns(engine);
-        let access = self.access_spec(access, columns.len())?;
-        self.b.catalog_read(name.clone(), schema, None, columns, physical, false, access, &self.switches)
-    }
-
-    /// Where an engine route `s/…` reaches: the route as written, the
-    /// connection backing `main`, and the engine schema. `main` is the
-    /// schema of the database backing DQL's `main`; any other identifier
-    /// before the slash is a schema of that target engine, never a DQL
-    /// namespace (top-grammar FN.1).
-    fn engine_backing(&self, route: &Qualifier) -> Result<(String, i64, String), Refusal> {
-        let schema = self.input.qualifier_spelled(route);
-        // Where `main` lives is the catalog's binding, read as data; a
-        // binding read unqualified is spelled past the session pool, as a
-        // durable read past a session object is.
-        let (connection, bound) = self.input.namespace_schema("main")?;
-        if schema != "main" {
-            return Ok((schema.clone(), connection, schema));
-        }
-        let backing = match bound {
-            Some(spelled) => spelled,
-            None => self.input.past_session_schema(&schema, connection)?.ok_or_else(|| {
-                refuse::outside("an engine reference on a target with no schema spelling past its session pool")
-            })?,
-        };
-        Ok((schema, connection, backing))
-    }
-
-    /// An engine relation's columns as the core reads them, and where its
-    /// rows are read. Its storage is the engine's, so no column is known to
+    /// An engine relation's columns as the core reads them, each classed
+    /// by the statement target's own type vocabulary (the function is the
+    /// target's). Its storage is the engine's, so no column is known to
     /// hold its declared type, and none is written.
-    fn engine_columns(&self, engine: EngineRelation) -> (Vec<CatalogColumn>, Physical) {
-        let columns = engine
-            .columns
-            .into_iter()
-            .map(|(name, declared)| CatalogColumn {
-                class: self.input.declared_class(declared.as_deref()),
+    fn engine_columns(&self, engine: EngineRelation) -> Result<Vec<CatalogColumn>, Refusal> {
+        let mut columns = Vec::with_capacity(engine.columns.len());
+        for (name, declared) in engine.columns {
+            let class = match self.input.target_declared_class(declared.as_deref())? {
+                TargetAnswer::Known(class) => class,
+                TargetAnswer::Open => None,
+            };
+            columns.push(CatalogColumn {
+                class,
                 name,
                 declared,
                 computed: None,
                 stored: false,
-            })
-            .collect();
-        let physical = Physical {
-            connection: engine.connection,
-            schema: engine.schema,
+            });
+        }
+        Ok(columns)
+    }
+
+    /// A relation of the `sys::target` provider: its introspection of the
+    /// target engine (`objects`, `columns`), in the relation's fixed
+    /// heading, as the statement target's engine answers where the
+    /// statement is compiled. A statement holding acts may change what that
+    /// answers before the read: not built. A name the provider serves no
+    /// relation by refuses, as a missing table does.
+    pub(super) fn target_relation(&mut self, identifier: &QualifiedName, access: Option<&Access>) -> Result<RelId, Refusal> {
+        let Some(relation) = TargetIntrospection::named(identifier.name.as_str()) else {
+            return Err(refuse::table(&self.mention_spelled(identifier)));
         };
-        (columns, physical)
+        if self.statement_acts {
+            return Err(refuse::outside(&format!(
+                "{} in a statement that holds acts: its rows are the target's catalog where the statement is compiled",
+                relation.spelled()
+            )));
+        }
+        // An open target has no rows yet: the heading stands, and the
+        // bound elaboration supplies the target's own.
+        let rows = match self.input.target_rows(relation)? {
+            TargetAnswer::Known(Some(rows)) => rows,
+            TargetAnswer::Known(None) => {
+                return Err(refuse::target_unrealized(relation.spelled(), &self.input.target_family()));
+            }
+            TargetAnswer::Open => Vec::new(),
+        };
+        let header = relation.heading().iter().map(|n| HeaderSpec::Bind(Name::new(*n))).collect();
+        let rows = rows
+            .into_iter()
+            .map(|row| row.into_iter().map(|value| self.b.constant(value)).collect())
+            .collect();
+        let rel = self.b.lit(header, rows, false, &self.switches)?;
+        let access = self.access_spec(access, relation.heading().len())?;
+        self.b.local_read(rel, access, &self.switches)
     }
 
     /// A target table function applied to its arguments, as `callee` names
@@ -103,34 +101,26 @@ impl Elaborator<'_, '_> {
         callee: TargetCallee,
     ) -> Result<Term, Refusal> {
         let name = self.input.callee_name(&call.callee).0;
-        let primary = crate::pipeline::middle::facade::PRIMARY_CONNECTION;
-        let (connection, schema) = match callee {
-            // A name the statement's blocks or formals claim, or the catalog
-            // answers, is no target function: the selection's refusal stands.
-            TargetCallee::Open(unknown) => {
-                if self.claimed_kind(&name).is_some()
-                    || self.formal_relation(&name).is_some()
-                    || self.refer(&name, None)?.is_some()
-                {
-                    return Err(unknown);
-                }
-                (primary, None)
+        // A name the statement's blocks or formals claim, or the catalog
+        // answers, is no target function: the selection's refusal stands.
+        // The provider is not a schema: its call is spelled bare.
+        if let TargetCallee::Open(unknown) = callee {
+            if self.claimed_kind(&name).is_some() || self.formal_relation(&name).is_some() || self.refer(&name, None)?.is_some()
+            {
+                return Err(unknown);
             }
-            // The provider is not a schema: its call is spelled bare.
-            TargetCallee::Provider => (primary, None),
-            TargetCallee::Engine(route) => {
-                let (_, connection, backing) = self.engine_backing(&route)?;
-                (connection, Some(backing))
-            }
-        };
-        let engine = match self.input.engine_relation(connection, schema.as_deref(), name.as_str())? {
+        }
+        let engine = match self.input.engine_relation(name.as_str())? {
             Some(engine) => engine,
-            // A relation with no catalogued heading still follows default
-            // transpilation, and a target disagreement is the target's own
-            // runtime error (caveat emptor). A complete listed pattern of
-            // distinct names declares the heading the call publishes; a read
-            // with no such declaration carries an opaque heading, which this
-            // middle does not represent.
+            // The connection asked serves no heading: the target's own
+            // answer under a bound target, an assumed authority's under an
+            // open one (where this refusal is not the statement's own). The
+            // call still follows default transpilation, and a target
+            // disagreement is the target's own runtime error (caveat emptor).
+            // A complete listed pattern of distinct names declares the
+            // heading the call publishes; a read with no such declaration
+            // carries an opaque heading, which this middle does not
+            // represent.
             None => {
                 let declared: Option<Vec<Name>> = match access {
                     Some(Access::Slots(slots)) => slots
@@ -144,8 +134,6 @@ impl Elaborator<'_, '_> {
                 };
                 match declared {
                     Some(names) if names.iter().enumerate().all(|(i, n)| !names[..i].contains(n)) => EngineRelation {
-                        connection,
-                        schema,
                         columns: names.into_iter().map(|n| (n, None)).collect(),
                     },
                     _ => {
@@ -160,10 +148,10 @@ impl Elaborator<'_, '_> {
         if !matches!(merge, MergeRequest::None) {
             return Err(refuse::outside("a table function merged by name with the run"));
         }
-        let (columns, physical) = self.engine_columns(engine);
+        let columns = self.engine_columns(engine)?;
         let spec = self.access_spec(access, columns.len())?;
         let args = self.function_arguments(&call.arguments)?;
-        let rel = self.b.function_read(name.clone(), args, columns, physical, spec, &self.switches)?;
+        let rel = self.b.function_read(name.clone(), args, columns, spec, &self.switches)?;
         Ok(call_term(rel, call, access, alias, name, Route::Plain, MergeRequest::None))
     }
 

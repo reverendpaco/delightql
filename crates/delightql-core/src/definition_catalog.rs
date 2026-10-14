@@ -141,7 +141,6 @@ mod sqlite {
     use super::*;
     use crate::diagnostic::Runtime;
     use rusqlite::{Connection, OptionalExtension};
-    use std::sync::MutexGuard;
 
     fn catalog_error(
         context: &'static str,
@@ -595,44 +594,4 @@ mod sqlite {
                 .map_err(|error| catalog_error("decode qualified mention facts", error))
         }
     }
-
-    pub(crate) struct LockedDefinitionCatalog<'a> {
-        guard: MutexGuard<'a, Connection>,
-    }
-
-    impl<'a> LockedDefinitionCatalog<'a> {
-        pub(crate) fn new(guard: MutexGuard<'a, Connection>) -> Self {
-            Self { guard }
-        }
-    }
-
-    macro_rules! delegate {
-        ($name:ident ( $($arg:ident : $type:ty),* ) -> $result:ty) => {
-            fn $name(&self, $($arg: $type),*) -> Result<$result> {
-                DefinitionCatalog::$name(&*self.guard, $($arg),*)
-            }
-        };
-    }
-
-    impl DefinitionCatalog for LockedDefinitionCatalog<'_> {
-        delegate!(namespaces() -> Vec<NamespaceFact>);
-        delegate!(grounding_closure(namespace_id: i64) -> Vec<(i64, i64)>);
-        delegate!(session_enlists(namespace_id: i64) -> Vec<i64>);
-        delegate!(lexical_imports(owner: ImportOwner) -> Vec<i64>);
-        delegate!(exposures() -> Vec<(i64, i64)>);
-        delegate!(session_aliases() -> Vec<(String, i64)>);
-        delegate!(load_aliases(owner: ImportOwner) -> Vec<(String, i64)>);
-        delegate!(candidates(canonical: &str, namespace_ids: &[i64]) -> Vec<CandidateFact>);
-        delegate!(edge_declarations(namespace_ids: &[i64]) -> Vec<EdgeDeclarationFact>);
-        delegate!(namespace_backing(key: NamespaceKey<'_>) -> Option<BackingFact>);
-        delegate!(connection_bindings(connection_id: i64) -> Vec<String>);
-        delegate!(session_holders(connection_id: i64, name: &str) -> Vec<SessionHolderFact>);
-        delegate!(overlay_candidates(canonical: &str, durable_ids: &[i64]) -> Vec<(i64, CandidateFact)>);
-        delegate!(recorded_shadow(connection_id: i64) -> Option<String>);
-        delegate!(activation(entity_id: i64) -> Option<(String, i64)>);
-        delegate!(mentions_of(canonical: &str, except: i64) -> Vec<MentionFact>);
-        delegate!(qualified_mentions() -> Vec<MentionFact>);
-    }
 }
-
-pub(crate) use sqlite::LockedDefinitionCatalog;

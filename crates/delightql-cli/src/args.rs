@@ -13,15 +13,22 @@ use std::path::PathBuf;
     long_about = None,
     disable_help_subcommand = true,
     after_help = "EXAMPLES:\n  \
+dql query '_(a, b @ 1, 2 ; 3, 4)'                    # no database: an anonymous table\n  \
 dql query --db app.db 'users(*), age > 30'\n  \
 dql query --db app.db 'users(_, name, age)'          # positional pattern: one slot per column, _ discards\n  \
 dql query --db app.db 'users(uid, name, _), orders(_, uid, total) |> %(name ~> sum:(total) as spent)'\n  \
-echo 'users(*) ~> count:(*)' | dql query --db app.db\n  \
+echo 'users(*) ~> count:(*) as n' | dql query --db app.db   # as names the column\n  \
 dql query --db app.db --to sql -f raw 'users(*)'\n  \
 dql explain semantic/cast\n\n\
+FINDING YOUR WAY:\n  \
+dql query --db app.db 'ls(*), namespace = \"main\"'    # the database's tables\n  \
+dql query --db app.db 'users(^)'                     # a table's columns, in order\n  \
+dql explain semantic/arity                           # what an error's [identifier] means\n  \
+dql man examples                                     # runnable examples\n\n\
 The pipe is |> (feeds a relation into %()/#()/+() operators); ~> is the\n\
 aggregate separator, not the pipe. A shared bare variable (uid above) IS\n\
-the join. Depth lives in the man pages: man dql, man dql-query."
+the join. Depth lives in the manual: dql man dql lists every page; the\n\
+language reference is dql book reference."
 )]
 pub struct CliArgs {
     /// Subcommand to execute (if omitted and no flags, starts REPL)
@@ -31,29 +38,34 @@ pub struct CliArgs {
     // Consumer lists in the doc one-liners below mirror the refusal
     // matrix in main.rs: clap propagates global flags into every
     // subcommand's --help, including subcommands that refuse them —
-    // so each flag's own text must say where it works.
-    /// SQLite database file (query, server, book; others refuse it)
+    // so each flag's own text must say where it works. A hidden command
+    // is left out of the list.
+    /// SQLite database file (query, book)
     #[arg(long = "db", value_name = "DATABASE", global = true)]
     pub database: Option<PathBuf>,
 
     /// With --db: create the database file if missing (query only)
-    #[arg(long = "make-new-db-if-missing", global = true, requires = "database")]
-    pub make_new_db_if_missing: bool,
+    #[arg(long = "create-db", global = true, requires = "database")]
+    pub create_db: bool,
 
-    /// Prefix for structured error records on stderr (default: ASCII RS; see dql(1))
-    #[arg(long, global = true, default_value = "\x1E")]
+    /// Prefix for structured error records on stderr (default: the invisible ASCII RS byte, 0x1E; see dql(1))
+    #[arg(long, global = true, default_value = "\x1E", hide_default_value = true)]
     pub error_prefix: String,
 
     /// Error record body format on stderr: text or json
     #[arg(long, global = true, value_enum, default_value = "text")]
     pub error_format: ErrorFormat,
 
-    /// Target SQL dialect: sqlite (default), postgres, mysql, sqlserver, duckdb (query, tools, server)
-    #[arg(long, global = true, value_name = "DIALECT", value_parser = parse_dialect)]
+    /// Render a compile stage (--to sql) for this dialect instead of the connection's: sqlite or duckdb; refused on an executing invocation
+    /// Retired. A statement compiles and runs in the dialect of the
+    /// connection its reads reach; the spelling is kept only so a request
+    /// for the old override refuses with guidance instead of being parsed
+    /// as an unknown argument.
+    #[arg(long, global = true, hide = true, value_name = "DIALECT")]
     pub dialect: Option<String>,
 
     /// Mechanism for reaching a postgres resource: fatboy (default) or siso (query only)
-    #[arg(long, global = true, value_name = "MECHANISM")]
+    #[arg(long, global = true, value_name = "MECHANISM", hide = true)]
     pub via: Option<String>,
 }
 
@@ -77,17 +89,13 @@ pub enum Command {
         #[arg(long, conflicts_with = "query")]
         file: Option<PathBuf>,
 
-        /// Inspect instead of executing: a compile stage, or a digest of a pure statement (an effect refuses)
+        /// Inspect instead of executing: the generated SQL, or a digest of a pure statement (an effect refuses)
         #[arg(long, value_enum)]
         to: Option<Stage>,
 
-        /// Output format (table, box, json, jsonl, csv, tsv, list, raw; hash, totalhash, fingerprint digest an executed result)
+        /// Output format (table, box, json, jsonl, csv, tsv, list, raw; hash and fingerprint digest an executed result)
         #[arg(short = 'f', long, value_parser = parse_output_format)]
         format: Option<OutputFormat>,
-
-        /// Debug options (comma-separated)
-        #[arg(long)]
-        debug: Option<String>,
 
         /// Suppress headers in results
         #[arg(long, short = 'n')]
@@ -101,31 +109,9 @@ pub enum Command {
         #[arg(long, short = 'q')]
         quiet: bool,
 
-        /// Attach external database
-        #[arg(long = "attach")]
-        attach: Vec<String>,
-
-        /// Path to highlights.scm file
-        #[cfg(feature = "repl")]
-        #[arg(long)]
-        highlights: Option<PathBuf>,
-
-        /// Path to theme file
-        #[cfg(feature = "repl")]
-        #[arg(long)]
-        theme: Option<PathBuf>,
-
-        /// Execute multiple queries sequentially (for files with multiple queries)
+        /// Execute multiple queries sequentially (for a file of queries without the #!dql query-sequence line, which selects this alone)
         #[arg(long)]
         sequential: bool,
-
-        /// Open a danger gate (hierarchy=STATE, e.g. cardinality/cartesian=ON); repeatable
-        #[arg(long = "danger")]
-        dangers: Vec<String>,
-
-        /// Set a config for this session (hierarchy=STATE); repeatable
-        #[arg(long = "config")]
-        options: Vec<String>,
 
         /// Re-run a recorded session through the real terminal: a
         /// replay-script.<MS> file, or a bug-<MS>.tgz from `.bug`
@@ -153,20 +139,11 @@ pub enum Command {
         /// construct). For CI enforcement.
         #[arg(long)]
         fail_if_not_formatted: bool,
-
-        /// Path to highlights.scm file
-        #[cfg(feature = "repl")]
-        #[arg(long)]
-        highlights: Option<PathBuf>,
-
-        /// Path to theme file
-        #[cfg(feature = "repl")]
-        #[arg(long)]
-        theme: Option<PathBuf>,
     },
 
-    /// Tools for ad-hoc data munging and manipulation
-    #[command(visible_alias = "t")]
+    /// Tools for ad-hoc data munging and manipulation. Hidden: alpha does
+    /// not promise them, but they keep working when named.
+    #[command(alias = "t", hide = true)]
     Tools {
         #[command(subcommand)]
         tool: ToolCommand,
@@ -176,10 +153,6 @@ pub enum Command {
     Man {
         /// Optional leading section number, then name tokens
         name: Vec<String>,
-
-        /// Write every embedded troff page into DIR (release staging)
-        #[arg(long, value_name = "DIR")]
-        dump: Option<PathBuf>,
     },
 
     /// Emit an embedded documentation book as Markdown (bare: list books)
@@ -243,13 +216,10 @@ pub enum Command {
         /// Parent-minted worker generation this process serves.
         #[arg(long)]
         generation: u64,
-
-        /// Path to highlights.scm, mirroring the parent's configuration
-        #[arg(long)]
-        highlights: Option<PathBuf>,
     },
 
     /// Start the internal relay-protocol server on a Unix socket (no compatibility promise; see man dql-server)
+    #[command(hide = true)]
     Server {
         /// Unix socket path (default: /tmp/dql-{pid}.sock)
         #[arg(long)]
@@ -275,35 +245,25 @@ pub enum EditorCommand {
     /// Write the editor-support artifacts into DIR: parser/delightql.so +
     /// queries/delightql/*.scm (an editor runtimepath) and grammar/
     /// (a rebuildable tree-sitter project)
-    ExportArtifacts {
-        /// Output directory (created if absent; existing files overwritten)
-        #[arg(long, value_name = "DIR", default_value = ".")]
+    Export {
+        /// Output directory, which must be named (created if absent)
+        #[arg(long, value_name = "DIR")]
         dir: PathBuf,
+
+        /// Overwrite the files of an earlier export without asking
+        #[arg(long)]
+        force: bool,
     },
 }
 
-/// Subcommands under `dql target`
-///
-/// `install` and `verify` wait on the release pipeline: nothing
-/// published to fetch, no digests to check against yet.
+/// Subcommands under `dql target`. An adapter is put in place by its
+/// package, or by hand beside dql, in the store or on PATH; dql never
+/// fetches one.
 #[derive(Subcommand)]
 pub enum TargetCommand {
     /// Show each known adapter and where it resolves from
     #[command(visible_alias = "ls")]
     List,
-
-    /// Install an adapter into the adapter store (digest-verified)
-    Install {
-        /// Adapter profile (e.g. postgres, duckdb)
-        profile: String,
-
-        /// Local directory holding the adapter binary (see dql-target(1))
-        #[arg(long)]
-        from: Option<PathBuf>,
-    },
-
-    /// Re-hash installed adapters against this dql's burned digests
-    Verify,
 }
 
 /// Subcommands under `dql tools`
@@ -315,7 +275,7 @@ pub enum ToolCommand {
         /// DQL query to run against j(j TEXT)
         query: String,
 
-        /// Output format (table, box, json, jsonl, csv, tsv, list, raw; hash, totalhash, fingerprint digest an executed result)
+        /// Output format (table, box, json, jsonl, csv, tsv, list, raw; hash and fingerprint digest an executed result)
         #[arg(short = 'f', long, value_parser = parse_output_format)]
         format: Option<OutputFormat>,
 
@@ -330,7 +290,7 @@ pub enum ToolCommand {
         /// DQL query to run against c(...)
         query: String,
 
-        /// Output format (table, box, json, jsonl, csv, tsv, list, raw; hash, totalhash, fingerprint digest an executed result)
+        /// Output format (table, box, json, jsonl, csv, tsv, list, raw; hash and fingerprint digest an executed result)
         #[arg(short = 'f', long, value_parser = parse_output_format)]
         format: Option<OutputFormat>,
 
@@ -359,7 +319,7 @@ pub enum ToolCommand {
         #[arg(long = "table", num_args = 2, value_names = ["SPEC", "PATH"])]
         tables: Vec<String>,
 
-        /// Output format (table, box, json, jsonl, csv, tsv, list, raw; hash, totalhash, fingerprint digest an executed result)
+        /// Output format (table, box, json, jsonl, csv, tsv, list, raw; hash and fingerprint digest an executed result)
         #[arg(short = 'f', long, value_parser = parse_output_format)]
         format: Option<OutputFormat>,
 
@@ -367,6 +327,21 @@ pub enum ToolCommand {
         #[arg(long, value_enum)]
         to: Option<Stage>,
     },
+}
+
+impl Command {
+    /// The compile stage this command renders at, when it inspects rather
+    /// than executes: the `--to` of `query` and of the tools that take one.
+    pub fn compile_stage(&self) -> Option<&'static str> {
+        let to = match self {
+            Command::Query { to, .. } => *to,
+            Command::Tools { tool } => match tool {
+                ToolCommand::Jstruct { to, .. } | ToolCommand::Csvstruct { to, .. } | ToolCommand::Filemunge { to, .. } => *to,
+            },
+            _ => None,
+        };
+        to.and_then(Stage::compile_stage)
+    }
 }
 
 /// Body format for structured error records. With the default RS
@@ -393,23 +368,21 @@ pub enum ColorMode {
 /// What `--to` asks for. Every value but `results` is an INSPECTION: the
 /// statement is compiled, or — for the digests — run only if the compiler
 /// finds it effect-free, on a session that refuses an effect before any
-/// dispatcher runs. `results` (the default) is the executing road.
+/// dispatcher runs. `results` (the default) is the executing road. The
+/// compile stages before `sql` are hidden: accepted when named, absent from
+/// help, completions, `cli::surface` and the REPL's `.to` list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Stage {
     /// Show CST (Concrete Syntax Tree)
+    #[value(hide = true)]
     Cst,
     /// Show Unresolved AST
-    #[value(name = "ast-unresolved")]
+    #[value(name = "ast-unresolved", hide = true)]
     AstUnresolved,
-    /// Show Resolved AST
-    #[value(name = "ast-resolved")]
-    AstResolved,
-    /// Show Refined AST
-    #[value(name = "ast-refined")]
-    AstRefined,
-    /// Show SQL AST
-    #[value(name = "ast-sql")]
-    AstSql,
+    /// Show the frozen graph: the middle's one elaborated form, every name
+    /// bound and every judgment decided
+    #[value(hide = true)]
+    Graph,
     /// Show generated SQL
     Sql,
     /// Execute query and show results (default)
@@ -418,9 +391,6 @@ pub enum Stage {
     Fingerprint,
     /// Show just the data hash as plain text (column-name independent)
     Hash,
-    /// Show just the total hash as plain text (includes column names)
-    #[value(name = "totalhash")]
-    TotalHash,
 }
 
 impl Stage {
@@ -430,11 +400,9 @@ impl Stage {
         match self {
             Stage::Cst => Some("cst"),
             Stage::AstUnresolved => Some("ast-unresolved"),
-            Stage::AstResolved => Some("ast-resolved"),
-            Stage::AstRefined => Some("ast-refined"),
-            Stage::AstSql => Some("ast-sql"),
+            Stage::Graph => Some("graph"),
             Stage::Sql => Some("sql"),
-            Stage::Results | Stage::Fingerprint | Stage::Hash | Stage::TotalHash => None,
+            Stage::Results | Stage::Fingerprint | Stage::Hash => None,
         }
     }
 
@@ -444,32 +412,37 @@ impl Stage {
         match self {
             Stage::Fingerprint => Some(Digest::Fingerprint),
             Stage::Hash => Some(Digest::Hash),
-            Stage::TotalHash => Some(Digest::TotalHash),
-            Stage::Cst
-            | Stage::AstUnresolved
-            | Stage::AstResolved
-            | Stage::AstRefined
-            | Stage::AstSql
-            | Stage::Sql
-            | Stage::Results => None,
+            Stage::Cst | Stage::AstUnresolved | Stage::Graph | Stage::Sql | Stage::Results => None,
         }
     }
 }
 
-/// Eager --dialect validation, mirroring --format's contract: a bogus
-/// value is a hard usage error before anything runs, never a lazy
-/// warning downstream. Accepts
-/// exactly what `SqlDialect::from_family_name` accepts, aliases included.
-fn parse_dialect(s: &str) -> Result<String, String> {
-    if delightql_core::is_known_dialect_family(s.trim()) {
-        Ok(s.trim().to_string())
-    } else {
-        Err(format!(
-            "unknown dialect '{}'. Valid dialects: sqlite, postgres (alias: postgresql), \
-             mysql, sqlserver, duckdb",
-            s
-        ))
+/// `cmd` without its hidden subcommands and options, at every level: the
+/// tree shell completion is generated from. clap_complete's generators
+/// filter hidden values but keep hidden subcommands, and some shells keep
+/// hidden options, so a hidden item would otherwise be offered. clap takes
+/// names as `'static` strings, so the tree it copies from lives as long.
+pub fn listed_command(cmd: &'static clap::Command) -> clap::Command {
+    let mut listed = clap::Command::new(cmd.get_name())
+        .visible_aliases(cmd.get_visible_aliases())
+        .disable_help_subcommand(cmd.is_disable_help_subcommand_set())
+        .args(
+            cmd.get_arguments()
+                .filter(|arg| !arg.is_hide_set())
+                .cloned(),
+        )
+        .subcommands(
+            cmd.get_subcommands()
+                .filter(|sub| !sub.is_hide_set())
+                .map(listed_command),
+        );
+    if let Some(about) = cmd.get_about() {
+        listed = listed.about(about.clone());
     }
+    if let Some(version) = cmd.get_version() {
+        listed = listed.version(version);
+    }
+    listed
 }
 
 fn parse_output_format(s: &str) -> Result<OutputFormat, String> {
@@ -482,42 +455,10 @@ fn parse_output_format(s: &str) -> Result<OutputFormat, String> {
     })
 }
 
-/// Debug options parsed from --debug flag
-#[derive(Debug, Clone, Default)]
-pub struct DebugOptions {
-    pub features: bool,
-    pub timing: bool,
-}
-
-impl DebugOptions {
-    /// Parse debug options from a comma-separated string like "+features,+timing"
-    pub fn from_str(s: &str) -> Self {
-        let mut opts = DebugOptions::default();
-
-        for part in s.split(',') {
-            let part = part.trim();
-            match part {
-                "+features" => opts.features = true,
-                "+timing" => opts.timing = true,
-                _ if part.starts_with('+') => {
-                    crate::client::incident::warning(
-                        "argument",
-                        delightql_types::diagnostic::Client::Argument {
-                            message: format!("unknown debug option: {part}"),
-                        },
-                    );
-                }
-                _ => {}
-            }
-        }
-
-        opts
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::CommandFactory;
 
     #[test]
     fn consult_flag_is_removed() {
@@ -534,5 +475,144 @@ mod tests {
         // algebra (stdout!, sink!) when it lands.
         let parsed = CliArgs::try_parse_from(["dql", "query", "--sink", "a=b.csv", "users(*)"]);
         assert!(parsed.is_err(), "--sink must be an unknown flag");
+    }
+
+    /// The words of `text`, a word being a run of letters, digits and
+    /// hyphens: `--via`, `ast-unresolved`, and `tools` inside
+    /// `dql__subcmd__tools`.
+    fn words(text: &str) -> std::collections::BTreeSet<String> {
+        text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .filter(|word| !word.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// What alpha hides is accepted when named, and named nowhere a user
+    /// looks for what dql offers: not in help, not in shell completions
+    /// (`cli::surface` is tested beside its builder).
+    #[test]
+    fn hidden_surface_is_accepted_but_not_listed() {
+        for argv in [
+            &["dql", "tools", "jstruct", "j(*)"][..],
+            &["dql", "t", "csvstruct", "--has-headers", "c(*)"],
+            &[
+                "dql",
+                "tools",
+                "filemunge",
+                "--table",
+                "t:csv",
+                "t.csv",
+                "t(*)",
+            ],
+            &["dql", "server", "--socket-idle-timeout", "5"],
+            &["dql", "query", "--via", "siso", "users(*)"],
+            &["dql", "query", "--to", "cst", "users(*)"],
+            &["dql", "query", "--to", "ast-unresolved", "users(*)"],
+            &["dql", "query", "--to", "graph", "users(*)"],
+            // The retired override parses so that main refuses it by name.
+            &["dql", "query", "--dialect", "duckdb", "users(*)"],
+        ] {
+            assert!(
+                CliArgs::try_parse_from(argv).is_ok(),
+                "{argv:?} must be accepted"
+            );
+        }
+
+        let hidden = [
+            "tools",
+            "jstruct",
+            "csvstruct",
+            "filemunge",
+            "server",
+            "--via",
+            "cst",
+            "ast-unresolved",
+            "graph",
+            "postgres",
+            "postgresql",
+            "mysql",
+            "sqlserver",
+            "repl-parser-worker",
+        ];
+        let mut built = CliArgs::command();
+        built.build();
+        let mut listings = vec![(
+            "dql --help".to_string(),
+            built.render_long_help().to_string(),
+        )];
+        for sub in ["query", "format", "target", "editor"] {
+            let help = built
+                .find_subcommand_mut(sub)
+                .expect("a listed command")
+                .render_long_help()
+                .to_string();
+            listings.push((format!("dql {sub} --help"), help));
+        }
+        let root = Box::leak(Box::new(CliArgs::command()));
+        for shell in <clap_complete::Shell as ValueEnum>::value_variants() {
+            let mut script = Vec::new();
+            clap_complete::generate(*shell, &mut listed_command(root), "dql", &mut script);
+            listings.push((
+                format!("dql completions {shell}"),
+                String::from_utf8(script).expect("a completion script is text"),
+            ));
+        }
+        for (listing, text) in &listings {
+            let words = words(text);
+            for word in hidden {
+                assert!(!words.contains(word), "{listing} names {word}");
+            }
+        }
+        // The pruned tree keeps everything that is listed.
+        let listed = listed_command(root);
+        let names = |cmd: &clap::Command| {
+            cmd.get_subcommands()
+                .filter(|sub| !sub.is_hide_set())
+                .map(|sub| sub.get_name().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&listed), names(root));
+        assert!(listed
+            .find_subcommand("query")
+            .is_some_and(|query| query.get_arguments().any(|arg| arg.get_id() == "to")));
+    }
+
+    /// Surface alpha does not promise is refused, never accepted and
+    /// ignored: `mount!` attaches a database, danger gates and config are
+    /// annotations in the query, the REPL colors with its own rules, man
+    /// pages are read through `dql man`, and dql never installs or
+    /// verifies an adapter (a package puts it in place).
+    #[test]
+    fn dropped_surface_is_refused() {
+        for argv in [
+            &["dql", "query", "--debug", "+timing", "users(*)"][..],
+            &["dql", "query", "--attach", "x.db=x", "users(*)"],
+            &["dql", "query", "--highlights", "h.scm", "users(*)"],
+            &["dql", "query", "--theme", "t.toml", "users(*)"],
+            &[
+                "dql",
+                "query",
+                "--danger",
+                "semantics/min_multiplicity=ON",
+                "users(*)",
+            ],
+            &[
+                "dql",
+                "query",
+                "--config",
+                "generation/rule/inlining/view=ON",
+                "users(*)",
+            ],
+            &["dql", "format", "--highlights", "h.scm", "users(*)"],
+            &["dql", "format", "--theme", "t.toml", "users(*)"],
+            &["dql", "man", "--dump", "out"],
+            &["dql", "target", "install", "duckdb", "--from", "dir"],
+            &["dql", "target", "verify"],
+        ] {
+            assert!(
+                CliArgs::try_parse_from(argv).is_err(),
+                "{argv:?} must be refused"
+            );
+        }
     }
 }

@@ -52,9 +52,10 @@ pub struct Tuple<P: Phase = Unresolved> {
 }
 
 /// One position of a tuple: a value, or a spread standing for the several
-/// positions it covers. The spread spellings are the record's (FN.28),
-/// expanding as FN.35 states; resolution spends them, so a resolved tuple
-/// holds values only.
+/// positions it covers. The spread spellings are the record's
+/// (domain-expressions-grammar.md FN.28), expanding as
+/// domain-expressions-grammar.md FN.35 states; resolution spends them, so a
+/// resolved tuple holds values only.
 #[derive(Debug, Clone, PartialEq, ToLispy)]
 pub enum TupleElement<P: Phase = Unresolved> {
     #[lispy("tuple_element:value")]
@@ -117,7 +118,7 @@ pub enum RecordMember<P: Phase = Unresolved> {
     #[lispy("record_member:self_keyed")]
     SelfKeyed(NamedReference<P>),
     /// `"k": g:~> {…}` — a metadata group standing as an induced member's
-    /// body, under a fixed key (FN.22, amended). OUTWARD-ACTING: it
+    /// body, under a fixed key (domain-expressions-grammar.md FN.22). OUTWARD-ACTING: it
     /// summarizes the group of rows its record stands for, so it may stand
     /// only in a record that stands for a group.
     #[lispy("record_member:metadata")]

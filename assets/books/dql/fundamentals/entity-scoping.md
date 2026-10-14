@@ -291,11 +291,21 @@ silently fall through to the durable entity.
 
 ## Binding follows lexical definition {.dqlh}
 
+Take a library `lib::a`, consulted from `a.dql`:
+
+```{.delightql .am file=a.dql}
+// a.dql
+items(id, name
+  ------------
+  1, "pick"; 2, "tuner")
+```
+
 In the following example, the binding of
 `items` within the body of `report` is a reference
 to the un-qualified entity from `lib::a`.
 
 ```delightql
+consult!("a.dql", "lib::a")(*)
 enlist!("lib::a")(*)
 
 (~~ddl
@@ -303,6 +313,7 @@ report(*) :- items(*)
 ~~)
 
 delist!("lib::a")(*)
+report(*)
 ```
 
 

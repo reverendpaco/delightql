@@ -80,11 +80,9 @@ impl SqlGeneratable for LikePredicate {
             }));
         }
 
-        // Use the render function provided by the generator.
         let left_sql = (context.render_expr)(&args[0])?;
         let right_sql = (context.render_expr)(&args[1])?;
 
-        // Generate the LIKE expression
         let operator = if negated { "NOT LIKE" } else { "LIKE" };
         Ok(format!("{} {} {}", left_sql, operator, right_sql))
     }

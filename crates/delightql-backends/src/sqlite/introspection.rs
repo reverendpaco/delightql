@@ -7,7 +7,7 @@
 
 use super::introspect::introspect_sqlite_database;
 use delightql_types::diagnostic::Runtime;
-use delightql_types::introspect::{DatabaseIntrospector, DiscoveredEntity, DiscoveredRelation, StoredRowIdentity};
+use delightql_types::introspect::{DatabaseIntrospector, DiscoveredEntity, StoredRowIdentity};
 use delightql_types::Result;
 use rusqlite::Connection;
 use std::sync::{Arc, Mutex};
@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 ///
 /// This implementation queries SQLite's system catalogs to discover tables and views.
 /// - Uses `sqlite_master` to find entities
-/// - Uses `PRAGMA table_info` to discover columns
+/// - Uses `PRAGMA table_xinfo` to discover columns
 ///
 /// NOTE: This is for user-facing databases, not the runtime _bootstrap database.
 pub struct SqliteIntrospector {
@@ -62,57 +62,27 @@ impl DatabaseIntrospector for SqliteIntrospector {
         })
     }
 
-    fn introspect_relation(
-        &self,
-        schema: Option<&str>,
-        relation_name: &str,
-    ) -> Result<Option<DiscoveredRelation>> {
+    fn introspect_relation(&self, relation_name: &str) -> Result<Option<DiscoveredEntity>> {
         let conn = self.connection.lock().map_err(|e| {
             Runtime::poisoned(
                 "Failed to acquire lock on SQLite connection",
                 format!("Connection was poisoned: {}", e),
             )
         })?;
-        // `sqlite_temp_master` belongs to the connection-wide TEMP schema,
-        // not to whichever attached schema routed the DelightQL namespace.
-        // SQLite accepts its bare name from every routed namespace, while
-        // `<attached>.sqlite_temp_master` does not exist.
-        let introspection_schema = (relation_name != "sqlite_temp_master")
-            .then_some(schema)
-            .flatten();
-        // A schema the connection does not hold holds no relation. TEMP
-        // belongs to every connection, listed or not.
-        if let Some(schema) = introspection_schema {
-            let held = schema.eq_ignore_ascii_case("temp")
-                || conn
-                    .prepare("SELECT 1 FROM pragma_database_list WHERE name = ?1 COLLATE NOCASE")
-                    .and_then(|mut statement| statement.exists([schema]))
-                    .map_err(|e| {
-                        super::engine_error(&format!("Failed to list the schemas holding '{}'", relation_name), e)
-                    })?;
-            if !held {
-                return Ok(None);
-            }
-        }
-        let columns =
-            super::introspect::introspect_table_columns(&conn, introspection_schema, relation_name)
-                .map_err(|e| {
-                    super::engine_error(
-                        &format!("Failed to introspect SQLite relation '{}'", relation_name),
-                        e,
-                    )
-                })?;
+        let columns = super::introspect::introspect_table_columns(&conn, None, relation_name)
+            .map_err(|e| {
+                super::engine_error(
+                    &format!("Failed to introspect SQLite relation '{}'", relation_name),
+                    e,
+                )
+            })?;
         if columns.is_empty() {
             return Ok(None);
         }
-
-        Ok(Some(DiscoveredRelation {
-            entity: DiscoveredEntity {
-                name: relation_name.into(),
-                entity_type_id: 10,
-                attributes: columns,
-            },
-            backend_schema: introspection_schema.map(str::to_owned),
+        Ok(Some(DiscoveredEntity {
+            name: relation_name.into(),
+            entity_type_id: 10,
+            attributes: columns,
         }))
     }
 
@@ -247,6 +217,98 @@ impl DatabaseIntrospector for SqliteIntrospector {
         .map_err(failed)?;
         Ok(Some(computed))
     }
+
+    /// SQLite's objects: each schema `pragma_database_list` lists, and TEMP,
+    /// which every connection holds, listed or not, in the order SQLite
+    /// searches them for an unqualified name (TEMP, then main, then the
+    /// attached schemas in attachment order); in each, the rows of its own
+    /// `sqlite_master`, kind as the engine names it.
+    fn target_objects(&self) -> Result<Option<Vec<delightql_types::introspect::TargetObject>>> {
+        let conn = self.connection.lock().map_err(|e| {
+            Runtime::poisoned(
+                "Failed to acquire lock on SQLite connection",
+                format!("Connection was poisoned: {}", e),
+            )
+        })?;
+        let mut objects = Vec::new();
+        for schema in schemas(&conn)? {
+            let mut statement = conn
+                .prepare(&format!(
+                    "SELECT type, name FROM \"{}\".sqlite_master ORDER BY rowid",
+                    schema.replace('"', "\"\"")
+                ))
+                .map_err(|e| super::engine_error(&format!("Failed to list the objects of schema '{schema}'"), e))?;
+            let rows = statement
+                .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+                .and_then(|rows| rows.collect::<std::result::Result<Vec<_>, _>>())
+                .map_err(|e| super::engine_error(&format!("Failed to list the objects of schema '{schema}'"), e))?;
+            objects.extend(rows.into_iter().map(|(kind, name)| delightql_types::introspect::TargetObject {
+                schema: schema.clone(),
+                kind,
+                name,
+            }));
+        }
+        Ok(Some(objects))
+    }
+
+    /// The columns of each table and view in the object's own schema, as
+    /// `pragma_table_xinfo` answers: generated columns, virtual and stored,
+    /// are columns of the relation (its reads publish them); a virtual
+    /// table's hidden columns (`hidden` 1) are its call's arguments, not its
+    /// heading, and are left out, as the product's reads leave them out.
+    /// `position` counts the published columns from 1; an empty declared
+    /// type is none. `pragma_table_info` omits generated columns and
+    /// renumbers the rest.
+    fn target_columns(&self) -> Result<Option<Vec<delightql_types::introspect::TargetColumn>>> {
+        let Some(objects) = self.target_objects()? else {
+            return Ok(None);
+        };
+        let conn = self.connection.lock().map_err(|e| {
+            Runtime::poisoned(
+                "Failed to acquire lock on SQLite connection",
+                format!("Connection was poisoned: {}", e),
+            )
+        })?;
+        let mut columns = Vec::new();
+        for object in objects.iter().filter(|o| o.kind == "table" || o.kind == "view") {
+            let mut statement = conn
+                .prepare("SELECT name, type FROM pragma_table_xinfo(?1, ?2) WHERE hidden <> 1 ORDER BY cid")
+                .map_err(|e| super::engine_error(&format!("Failed to list the columns of '{}'", object.name), e))?;
+            let rows = statement
+                .query_map([&object.name, &object.schema], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                })
+                .and_then(|rows| rows.collect::<std::result::Result<Vec<_>, _>>())
+                .map_err(|e| super::engine_error(&format!("Failed to list the columns of '{}'", object.name), e))?;
+            columns.extend(rows.into_iter().zip(1..).map(|((column, declared), position)| {
+                delightql_types::introspect::TargetColumn {
+                    schema: object.schema.clone(),
+                    name: object.name.clone(),
+                    column,
+                    position,
+                    declared_type: declared.filter(|d| !d.is_empty()),
+                }
+            }));
+        }
+        Ok(Some(columns))
+    }
+}
+
+/// The schemas a connection exposes, in the order SQLite searches them for
+/// an unqualified name: TEMP (held by every connection, listed or not), then
+/// those `pragma_database_list` lists, main first and the attached ones in
+/// attachment order.
+fn schemas(conn: &Connection) -> Result<Vec<String>> {
+    let mut statement = conn
+        .prepare("SELECT name FROM pragma_database_list ORDER BY seq")
+        .map_err(|e| super::engine_error("Failed to list the connection's schemas", e))?;
+    let mut schemas = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .and_then(|rows| rows.collect::<std::result::Result<Vec<_>, _>>())
+        .map_err(|e| super::engine_error("Failed to list the connection's schemas", e))?;
+    schemas.retain(|s| !s.eq_ignore_ascii_case("temp"));
+    schemas.insert(0, "temp".to_string());
+    Ok(schemas)
 }
 
 /// The stored table an unqualified name reads (the temp schema's, then
@@ -295,62 +357,53 @@ mod tests {
             .all(|entity| entity.name.as_str() != "sqlite_master"));
 
         let system_relation = introspector
-            .introspect_relation(None, "sqlite_master")
+            .introspect_relation("sqlite_master")
             .unwrap()
             .expect("sqlite_master is directly addressable");
         let names: Vec<_> = system_relation
-            .entity
             .attributes
             .iter()
             .map(|attribute| attribute.name.as_str())
             .collect();
         assert_eq!(names, ["type", "name", "tbl_name", "rootpage", "sql"]);
-        assert_eq!(system_relation.backend_schema, None);
 
         assert!(introspector
-            .introspect_relation(None, "does_not_exist")
+            .introspect_relation("does_not_exist")
             .unwrap()
             .is_none());
     }
 
+    /// A table's generated columns, virtual and stored, are columns of its
+    /// heading at their own positions; a virtual table's hidden argument
+    /// columns are not.
     #[test]
-    fn named_introspection_reaches_sqlite_temp_master() {
-        let introspector =
-            SqliteIntrospector::new(Arc::new(Mutex::new(Connection::open_in_memory().unwrap())));
-
-        let system_relation = introspector
-            .introspect_relation(Some("main"), "sqlite_temp_master")
-            .unwrap()
-            .expect("sqlite_temp_master is directly addressable");
-        let names: Vec<_> = system_relation
-            .entity
-            .attributes
-            .iter()
-            .map(|attribute| attribute.name.as_str())
-            .collect();
-        assert_eq!(names, ["type", "name", "tbl_name", "rootpage", "sql"]);
-        assert_eq!(system_relation.backend_schema, None);
-    }
-
-    #[test]
-    fn named_introspection_keeps_an_attached_sqlite_master_schema() {
+    fn target_columns_keep_generated_columns_and_leave_hidden_arguments() {
         let connection = Arc::new(Mutex::new(Connection::open_in_memory().unwrap()));
         connection
             .lock()
             .unwrap()
             .execute_batch(
-                "ATTACH DATABASE ':memory:' AS mounted;
-                 CREATE TABLE mounted.users(id INTEGER);",
+                "CREATE TABLE gen(a INTEGER, v INTEGER GENERATED ALWAYS AS (a+1) VIRTUAL, b TEXT,
+                                  s INTEGER GENERATED ALWAYS AS (a+2) STORED);
+                 CREATE VIEW vg AS SELECT b, s FROM gen;
+                 CREATE VIRTUAL TABLE docs USING fts5(body);",
             )
             .unwrap();
-        let introspector = SqliteIntrospector::new(connection);
-
-        let system_relation = introspector
-            .introspect_relation(Some("mounted"), "sqlite_master")
-            .unwrap()
-            .expect("the attached persistent catalog is directly addressable");
-
-        assert_eq!(system_relation.backend_schema.as_deref(), Some("mounted"));
+        let columns = SqliteIntrospector::new(connection).target_columns().unwrap().expect("SQLite realizes it");
+        let of = |name: &str| -> Vec<(String, i64, Option<String>)> {
+            columns
+                .iter()
+                .filter(|c| c.schema == "main" && c.name == name)
+                .map(|c| (c.column.clone(), c.position, c.declared_type.clone()))
+                .collect()
+        };
+        let typed = |column: &str, position: i64, declared: &str| (column.to_string(), position, Some(declared.to_string()));
+        assert_eq!(
+            of("gen"),
+            [typed("a", 1, "INTEGER"), typed("v", 2, "INTEGER"), typed("b", 3, "TEXT"), typed("s", 4, "INTEGER")]
+        );
+        assert_eq!(of("vg"), [typed("b", 1, "TEXT"), typed("s", 2, "INTEGER")]);
+        assert_eq!(of("docs"), [("body".to_string(), 1, None)]);
     }
 
     #[test]

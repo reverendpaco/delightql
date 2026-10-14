@@ -22,9 +22,13 @@ pub(crate) enum LiminalProgramKind {
     /// pre-program namespaces are strictly read-only for it.
     Consult,
     /// reconsult! — a reload; nested reloads of pre-existing CHILDREN are
-    /// the tree-reload semantics and stay allowed (documented residue:
+    /// the tree-reload semantics and stay allowed (residue:
     /// they are reload-from-source, not compensable state).
     Reconsult,
+    /// An inline `(~~ddl ~~)` block admitted at the prompt, a
+    /// definitions-only submission among them — a load of definitions
+    /// alone, which runs no directive, into a namespace that may predate it.
+    Block,
 }
 
 /// State owned by the outermost liminal program. `namespace_mark` remains a
@@ -59,14 +63,8 @@ impl DelightQLSystem {
         kind: LiminalProgramKind,
     ) -> Result<bool> {
         if self.active_liminal_program.borrow().is_none() {
-            let conn = self.bootstrap_connection.lock().map_err(|e| {
-                Runtime::poisoned(
-                    "Failed to acquire bootstrap lock for liminal program",
-                    format!("Connection was poisoned: {e}"),
-                )
-            })?;
-            boundary.begin(&conn)?;
-            drop(conn);
+            let conn = &self.bootstrap_connection;
+            boundary.begin(conn)?;
             self.active_liminal_program.replace(Some(ProgramContext {
                 namespace_mark: mark,
                 kind,
@@ -91,12 +89,7 @@ impl DelightQLSystem {
         boundary: &B,
         commit: bool,
     ) -> Result<()> {
-        let conn = self.bootstrap_connection.lock().map_err(|e| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap lock to close liminal program",
-                format!("Connection was poisoned: {e}"),
-            )
-        })?;
+        let conn = &self.bootstrap_connection;
         let result = boundary.close(
             &conn,
             if commit {
@@ -124,7 +117,6 @@ impl DelightQLSystem {
                 }
             }
         }
-        drop(conn);
         // A failed close leaves the context, and therefore its compensation
         // journal, owned by the coordinator. Clearing it here would make a
         // failed RELEASE impossible to recover from.
@@ -280,7 +272,6 @@ impl DelightQLSystem {
                 }
                 ExternalEffect::RegisteredExternalConnection { connection_id } => {
                     self.connection_map.remove(&connection_id);
-                    self.schema_map.remove(&connection_id);
                     self.introspector_map.remove(&connection_id);
                     Ok(())
                 }
@@ -400,12 +391,7 @@ impl DelightQLSystem {
 
     /// The namespace row id for an fq name, if it exists.
     pub(crate) fn namespace_id(&self, fq: &str) -> Result<Option<i64>> {
-        let conn = self.bootstrap_connection.lock().map_err(|e| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap lock for namespace id",
-                format!("Connection was poisoned: {}", e),
-            )
-        })?;
+        let conn = &self.bootstrap_connection;
         conn.query_row("SELECT id FROM namespace WHERE fq_name = ?1", [fq], |r| {
             r.get(0)
         })
@@ -445,12 +431,7 @@ impl DelightQLSystem {
     }
 
     pub fn max_namespace_id(&self) -> Result<i64> {
-        let conn = self.bootstrap_connection.lock().map_err(|e| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap lock for namespace snapshot",
-                format!("Connection was poisoned: {}", e),
-            )
-        })?;
+        let conn = &self.bootstrap_connection;
         Ok(conn
             .query_row("SELECT COALESCE(MAX(id), 0) FROM namespace", [], |r| {
                 r.get(0)
@@ -460,12 +441,7 @@ impl DelightQLSystem {
 
     /// Does a namespace row exist for this fq name?
     pub fn namespace_exists(&self, fq: &str) -> Result<bool> {
-        let conn = self.bootstrap_connection.lock().map_err(|e| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap lock for namespace existence",
-                format!("Connection was poisoned: {}", e),
-            )
-        })?;
+        let conn = &self.bootstrap_connection;
         Ok(conn
             .query_row("SELECT 1 FROM namespace WHERE fq_name = ?1", [fq], |_| {
                 Ok(())
@@ -514,8 +490,14 @@ mod liminal_boundary_tests {
     fn an_unspelled_postgres_durable_target_is_refused_before_ddl() {
         let mut system = fresh_system();
         system.db_type = "postgres".to_string();
+        // The catalog row is the dialect's one authority: a postgres
+        // primary is recorded there, not only in the type string.
+        system
+            .bootstrap_connection
+            .execute("UPDATE connection SET connection_type = 3 WHERE id = 2", [])
+            .unwrap();
         let data = {
-            let conn = system.bootstrap_connection.lock().unwrap();
+            let conn = &system.bootstrap_connection;
             crate::creation_target::DataTarget::read(
                 &*conn,
                 crate::definition_catalog::NamespaceKey::Fq("main"),
@@ -523,7 +505,7 @@ mod liminal_boundary_tests {
             )
             .expect("the unmounted main is backed by the primary")
         };
-        let dialect = system.dialect_for_connection(Some(data.connection_id()));
+        let dialect = system.dialect_of_connection(data.connection_id()).unwrap();
         let error = crate::creation_target::CreationTarget::judge(
             data,
             "staged",
@@ -726,13 +708,13 @@ mod liminal_boundary_tests {
     #[test]
     fn failed_mount_inverse_uses_health_identity_and_retains_both_uris() {
         let mut system = fresh_system();
-        let primary =
-            crate::diagnostic::DelightQLError::from(crate::diagnostic::Mount::Registration {
-                message: "mount registration failed".to_string(),
-            });
-        let cleanup = crate::diagnostic::DelightQLError::from(crate::diagnostic::Mount::Detach {
-            message: "detach failed".to_string(),
+        let primary = crate::diagnostic::DelightQLError::from(crate::diagnostic::Mount::Locator {
+            message: "mount registration failed".to_string(),
         });
+        let cleanup =
+            crate::diagnostic::DelightQLError::from(crate::diagnostic::Runtime::Transport {
+                message: "detach failed".to_string(),
+            });
         let primary_uri = primary.error_uri();
         let cleanup_uri = cleanup.error_uri();
 

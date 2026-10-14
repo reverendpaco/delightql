@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! Name correspondence (W5 #7): which positions answer to a name. A pure
+//! Name correspondence: which positions answer to a name. A pure
 //! reading of stored name states; structural compatibility is a separate
 //! judgment and never asks this one.
 

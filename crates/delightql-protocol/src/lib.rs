@@ -3,7 +3,7 @@
 // Relay Protocol
 //
 // Layer 0: 14 data terms (ClientTerm, ServerTerm) + typestate client
-// Layer 1: Control vocabulary (Reset) — structurally unreachable from DQL
+// Layer 1: Control vocabulary (Reset, Shutdown, Cwd) — structurally unreachable from DQL
 
 pub mod digest;
 pub mod layer0;

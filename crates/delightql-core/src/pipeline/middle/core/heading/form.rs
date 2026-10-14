@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
 //! `form`: the one function that computes a heading, with one arm per
-//! heading-forming construction (W5 #6). A heading is a function of its
+//! heading-forming construction. A heading is a function of its
 //! operands' headings; a carried position copies its name state, so a lost
 //! name stays lost and is never judged again.
 

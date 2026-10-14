@@ -76,49 +76,14 @@ fn the_star_in_an_interior_is_the_qualify_postfix() {
     assert_eq!(count::<Glob>(&head), 1);
 }
 
-/// THE ENGINE'S CATALOG IS THE ENGINE'S: the dot is DQL's catalog, the slash is
-/// the engine's, and the two never reach the same carrier.
+/// A relation is named in DQL's catalog alone: the dot qualifies a name, and
+/// the slash is no part of one. The target's own relations are reached through
+/// `sys::target`, never by a spelling of the engine's schema.
 #[test]
-fn the_slash_and_the_dot_are_different_names() {
-    let engine = admits("main/sqlite_master(*)");
-    assert_eq!(text_of::<EngineReference>(&engine), "main/sqlite_master");
-
+fn a_relation_name_is_the_catalogs() {
     let catalog = admits("lib::math.helper(*)");
-    assert_eq!(count::<EngineReference>(&catalog), 0);
     assert_eq!(text_of::<NamespaceQual>(&catalog), "lib::math.");
-}
 
-/// THE SLASH RIDES THE NAME, and a number after it is DIVISION. An engine
-/// reference is `identifier '/' identifier`, so `x/2.2` can only be
-/// arithmetic — which it is exactly because the reference matches the whole
-/// `/name`. Split into a slash of its own, the immediate token would win
-/// before any name was seen, and no spacing-free division would parse at all.
-#[test]
-fn a_number_after_the_slash_is_division() {
-    for src in ["users(*) |> (x/2.2)", "users(*) |> (x/2)"] {
-        admits(src);
-    }
-    assert_eq!(count::<EngineReference>(&admits("users(*) |> (x/2.2)")), 0);
-
-    // A NAME after the slash still commits to the reference, wherever it
-    // stands: `x/y` in value position refuses, though only division derives
-    // there. That half needs the parser's position, which no lexer has.
-    refuses_query("users(*) |> (x/y)");
-
-    // …while a name after it is still the reference, strop included.
-    let stropped = admits("main/`Mixed Name`(*)");
-    assert_eq!(count::<EngineReference>(&stropped), 1);
-    assert_eq!(text_of::<EngineName>(&stropped), "/`Mixed Name`");
-    assert_eq!(text_of::<EngineName>(&admits("main/orders(*)")), "/orders");
-}
-
-/// An engine reference heads a PURE RELATION ACCESS wherever there is one.
-/// Every relational position spells the same `relation_name`, so admitting the
-/// slash in one of them and not another could only be an oversight — and the
-/// oversight bites silently: `main/orders:(…)` read as `main` DIVIDED by a
-/// scalar subquery, which resolution reports as a missing column named `main`.
-#[test]
-fn every_relational_position_takes_the_engine_reference() {
     for src in [
         // the functor family
         "main/users(*)",
@@ -130,22 +95,30 @@ fn every_relational_position_takes_the_engine_reference() {
         "users(*) |> (+main/orders(*) as has_order)",
         // relational membership
         "users(*), id in main/orders(*)",
-        // the inner form
-        "users(*) |> (main/orders:(~> count:(*)) as n)",
         // the piped invocation
         "users(*) |> main/orders(*)",
+        // a sigma predicate
+        "users(*), +main/big(age)",
     ] {
-        let tree = admits(src);
-        assert_eq!(count::<EngineReference>(&tree), 1, "{src}");
+        refuses_query(src);
     }
 }
 
-/// A CALLABLE's name is not a relation's. The slash names no function, so the
-/// narrow spelling stays where it belongs.
+/// THE SLASH IS DIVISION, between any two operands and with no spacing: no
+/// name begins at it, so `x/y` divides as `x/2.2` does, and `main/orders:(…)`
+/// divides `main` by the inner form as `main/upper:(…)` divides it by a call.
 #[test]
-fn a_callable_never_takes_the_engine_reference() {
-    support::refuses_query("users(*) |> (main/upper:(first_name) as x)");
-    support::refuses_query("users(*), +main/big(age)");
+fn the_slash_is_division() {
+    for src in [
+        "users(*) |> (x/2.2)",
+        "users(*) |> (x/2)",
+        "users(*) |> (x/y)",
+        "users(*) |> (main/orders:(~> count:(*)) as n)",
+        "users(*) |> (main/upper:(first_name) as x)",
+    ] {
+        let tree = admits(src);
+        assert_eq!(text_of::<BinaryOp>(&tree), "/", "{src}");
+    }
 }
 
 /// RETENTION DECIDES POSITION: the context-keeping form is postfix, the
@@ -168,8 +141,7 @@ fn a_bound_is_a_comma_member() {
     let tree = admits("users(*), #<10");
     let bound = first::<RowBound>(&tree);
     assert_eq!(tree.text(bound), "#<10");
-    // The lexical layer has always allowed the space; one carrier, two
-    // spellings.
+    // The lexical layer allows the space; one carrier, two spellings.
     assert_eq!(text_of::<RowBound>(&admits("users(*), # < 10")), "# < 10");
 }
 
@@ -371,8 +343,7 @@ fn membership_negates_with_the_keyword() {
 // The operator layer
 // ---------------------------------------------------------------------------
 
-/// Every pipe operator is its own kind. A cover's guard is per-cell — ruled in,
-/// and admitted here.
+/// Every pipe operator is its own kind. A cover's guard is per-cell.
 #[test]
 fn the_pipe_operators_are_eight_distinct_kinds() {
     assert_eq!(count::<Project>(&admits("users(*) |> (a)")), 1);
@@ -626,15 +597,15 @@ fn a_definition_documents_itself_in_its_doc_slot() {
 }
 
 /// The doc slot's OTHER inhabitants are the annotations that need no relation.
-/// The retired assertion annotation has no derivation in either slot.
+/// No assertion annotation has a derivation in either slot.
 #[test]
 fn a_doc_slot_takes_the_annotations_that_need_no_relation() {
     for src in [
-        "v(*) :- (~~danger://cardinality/cartesian ~~) users(*)",
+        "v(*) :- (~~danger://semantics/min_multiplicity ~~) users(*)",
         "v(*) :- (~~config://generation/rule/inlining/view ~~) users(*)",
         "v(*) :- (~~error://semantic/constraint ~~) users(*)",
-        "v(*) :- (~~danger://cardinality/cartesian ~~) (~~docs why ~~) users(*)",
-        "v(*) :- (~~docs why ~~) (~~danger://cardinality/cartesian ~~) users(*)",
+        "v(*) :- (~~danger://semantics/min_multiplicity ~~) (~~docs why ~~) users(*)",
+        "v(*) :- (~~docs why ~~) (~~danger://semantics/min_multiplicity ~~) users(*)",
     ] {
         assert_eq!(count::<DefinitionAnnotation>(&admits_file(src)), 1, "{src}");
     }
@@ -719,7 +690,7 @@ fn a_fact_row_fills_a_sparse_column() {
     assert_eq!(count::<SparseMark>(&tree), 1);
     assert_eq!(count::<SparseFill>(&tree), 1);
 
-    // The anonymous relation admits both halves; the fact now spells the same
+    // The anonymous relation admits both halves; the fact spells the same
     // two, not a second vocabulary.
     let anon = admits("_(key, value, note? ---- \"a\", 1 ; \"b\", 2, _(note @ \"why\"))");
     assert_eq!(count::<SparseFill>(&anon), 1);
@@ -857,9 +828,9 @@ fn the_companion_column_selects_the_root() {
 }
 
 /// A preamble of any length parses. Two repeat nonterminals over the same
-/// alternatives — a pure let block and an effect one — fork at every item and
-/// the GLR stacks multiply, which cost the fifth binding in a query. ONE let
-/// block is the fix, and this is the property that says so: the corpus has
+/// alternatives — a pure let block and an effect one — would fork at every
+/// item and multiply the GLR stacks. There is ONE let block, and this is the
+/// property that says so: the corpus has
 /// queries with a dozen bindings and they must not depend on their count.
 #[test]
 fn a_preamble_does_not_have_a_length_limit() {
@@ -895,7 +866,7 @@ fn the_let_block_is_one_production() {
 
 /// THE WRITTEN NAME IS THE NAMING (FN.12): a slot binds by POSITION and
 /// publishes no name for `as` to change. The form is recognized under its own
-/// production so the ruled teaching can name the alias the author wrote and
+/// production so the teaching can name the alias the author wrote and
 /// point at the projection that renames — which is a judgment about POSITION,
 /// and only the typed shape knows the position. A token scan could not: `as`
 /// is lawful in a CTE head, a projection, a head term and fact data, and the
@@ -908,7 +879,7 @@ fn a_renamed_slot_is_recognized_for_its_teaching() {
     let named = admits("actor(actor_id as aid, x)");
     assert_eq!(count::<RenamedSlot>(&named), 1);
 
-    // Every slot kind, because "in every slot" is the ruling's word.
+    // Every slot kind: the law covers every slot.
     assert_eq!(count::<RenamedSlot>(&admits("actor(1 as first, x)")), 1);
     assert_eq!(count::<RenamedSlot>(&admits("actor(upper:(n) as u, x)")), 1);
     assert_eq!(count::<RenamedSlot>(&admits("actor(_ as anything, x)")), 1);

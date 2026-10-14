@@ -590,6 +590,9 @@ pub enum FunctionApplication<P: Phase = Unresolved> {
     /// `age * 2` — THE ARITHMETIC INFIX, over a closed operator vocabulary.
     #[lispy("domain_expression:function:infix")]
     Infix(InfixApplication<P>),
+    /// `-age` — ARITHMETIC NEGATION of an immediate primary.
+    #[lispy("domain_expression:function:negation")]
+    Negation(Negation<P>),
     /// `:"text {expr} text"` — a template that interpolates at least once.
     #[lispy("domain_expression:function:string_template")]
     Template(ValueTemplate<P>),
@@ -704,6 +707,20 @@ pub struct InfixApplication<P: Phase = Unresolved> {
     pub operator: crate::pipeline::asts::vocabulary::BinOp,
     pub left: Box<DomainExpression<P>>,
     pub right: Box<DomainExpression<P>>,
+}
+
+/// ARITHMETIC NEGATION.
+///
+/// The authored operand was an immediate primary; a compound arrives only
+/// through parentheses the normalizer spent, so the operand's own structure
+/// is the grouping. A signed NUMBER is not this carrier: its sign belongs to
+/// the token, so `-1` is a ground literal and `- 1` negates the literal `1`,
+/// and nothing folds one into the other — at an integer boundary a target
+/// may read the two differently.
+#[derive(Debug, Clone, PartialEq, ToLispy)]
+#[lispy("negation")]
+pub struct Negation<P: Phase = Unresolved> {
+    pub operand: Box<DomainExpression<P>>,
 }
 
 /// A TEMPLATE THAT INTERPOLATES.

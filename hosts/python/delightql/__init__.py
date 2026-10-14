@@ -21,7 +21,7 @@ __all__ = ["Database", "DqlError", "digest_rows", "digest_version", "split_queri
 
 
 # ---------------------------------------------------------------------------
-# Locate the compiled cdylib shipped inside the wheel
+# Locate the C library shipped inside the wheel
 # ---------------------------------------------------------------------------
 
 def _load_lib() -> ctypes.CDLL:
@@ -30,7 +30,8 @@ def _load_lib() -> ctypes.CDLL:
         if name.endswith((".so", ".dylib", ".dll")):
             return ctypes.CDLL(os.path.join(lib_dir, name))
     raise ImportError(
-        f"Cannot find cdylib in {lib_dir} — was the package built with maturin?"
+        f"Cannot find the DelightQL C library in {lib_dir}: the wheel packs the "
+        "library named by DELIGHTQL_LIB_PATH when it is built"
     )
 
 
@@ -75,6 +76,15 @@ class _DqlFetchResult(ctypes.Structure):
     ]
 
 
+class _DqlOpenOptions(ctypes.Structure):
+    _fields_ = [
+        ("size", c_size_t),
+        ("db", c_char_p),
+        ("dialect", c_char_p),
+        ("adapter_dir", c_char_p),
+    ]
+
+
 class _DqlSplitResult(ctypes.Structure):
     _fields_ = [
         ("queries", POINTER(c_void_p)),  # *mut *mut c_char
@@ -91,9 +101,9 @@ class _DqlSplitResult(ctypes.Structure):
 # pointer.  Passing that bytes object back to dql_free_string would make
 # CString::from_raw free a Python-allocated buffer → heap corruption.
 
-# dql_open(db_path, error_out) -> *mut Handle
-_lib.dql_open.restype = c_void_p
-_lib.dql_open.argtypes = [c_char_p, POINTER(c_void_p)]
+# dql_open_with(options, error_out) -> *mut Handle
+_lib.dql_open_with.restype = c_void_p
+_lib.dql_open_with.argtypes = [POINTER(_DqlOpenOptions), POINTER(c_void_p)]
 
 # dql_query(handle, dql, error_out) -> DqlQueryResult
 _lib.dql_query.restype = _DqlQueryResult
@@ -192,18 +202,52 @@ class QueryResult:
 class Database:
     """Context-manager wrapper around a DQL database handle.
 
+    ``path`` is the database mounted as ``main``: a SQLite file, opened in
+    this process; a DuckDB file or a ``postgres://`` URL, served by its
+    adapter (``dql-fatboy-duckdb``, ``dql-fatboy-postgres``), a separate
+    process this handle starts on first use and ends when it closes.
+    ``adapter_dir`` is the one directory the adapters are looked for in
+    (the ``delightql-duckdb`` package provides one); without it the
+    library looks in ``DQL_FATBOY_DIR`` when set, else next to the running
+    executable, in the adapter store, then on ``PATH``. A missing file, or
+    an ``adapter_dir`` that is not a directory, raises ``DqlError`` before
+    anything is mounted. ``dialect`` is retired: a statement compiles and
+    runs in the dialect of the connection its reads reach, and alpha has no
+    facility to render for another engine's dialect; any value, the
+    database's own engine included, raises ``DqlError`` before anything is
+    mounted.
+
     Usage::
 
         with Database("my.db") as db:
             cols, rows = db.execute("users(*)")
+
+        with Database("lake.duckdb", adapter_dir=delightql_duckdb.adapter_dir()) as db:
+            cols, rows = db.execute("orders(*) |> #(id)")
     """
 
-    def __init__(self, path: str) -> None:
+    def __init__(
+        self,
+        path: str,
+        *,
+        dialect: Optional[str] = None,
+        adapter_dir: Optional[str] = None,
+    ) -> None:
+        # The option strings must outlive the call: keep them in names.
+        db = path.encode("utf-8")
+        dialect_b = None if dialect is None else dialect.encode("utf-8")
+        adapter_b = None if adapter_dir is None else os.fsencode(adapter_dir)
+        options = _DqlOpenOptions(
+            size=ctypes.sizeof(_DqlOpenOptions),
+            db=db,
+            dialect=dialect_b,
+            adapter_dir=adapter_b,
+        )
         error_out = (c_void_p * 1)()
-        self._handle = _lib.dql_open(path.encode("utf-8"), error_out)
+        self._handle = _lib.dql_open_with(ctypes.byref(options), error_out)
         _check_error(error_out)
         if not self._handle:
-            raise DqlError("dql_open returned NULL without setting an error")
+            raise DqlError("dql_open_with returned NULL without setting an error")
 
     # -- context manager ----------------------------------------------------
 

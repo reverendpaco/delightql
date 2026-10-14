@@ -196,24 +196,20 @@ impl<P: Phase> InnerRelationPattern<P> {
 /// What an authored ground read SAYS about the relation it reads: how the
 /// author addressed it, and the marks written on the mention itself.
 ///
-/// `!!` and the passthrough slash live here rather than on the relation
-/// because both are written ON the mention and both are read exactly where
-/// the mention resolves — the first onto the occurrence's mutation evidence,
-/// the second into the choice of lookup road. Neither survives that, so
-/// neither is a property of the resolved relation.
+/// `!!` lives here rather than on the relation because it is written ON the
+/// mention and read exactly where the mention resolves, onto the
+/// occurrence's mutation evidence. It does not survive that, so it is no
+/// property of the resolved relation.
 #[derive(Debug, Clone, PartialEq, ToLispy)]
 pub enum GroundMention {
-    /// `users(*)`, `ns::orders(id, total)`, `ns/raw_table(*)` — a spelling
-    /// resolution has to look up.
+    /// `users(*)`, `ns::orders(id, total)` — a spelling resolution has to
+    /// look up.
     #[lispy("mention:named")]
     Named {
         identifier: QualifiedName,
         alias: Option<SqlIdentifier>,
         /// DML mutation target marker: `!!` on source relation
         mutation_target: bool,
-        /// Passthrough: skip entity catalog, use schema introspector directly.
-        /// Syntax: `ns/raw_table(*)` — slash separates namespace from raw backend table name.
-        passthrough: bool,
     },
     /// A scratch row the plan allocated, read by the receipt of that
     /// allocation. Its heading is published before the read resolves and
@@ -249,13 +245,12 @@ impl GroundMention {
     /// A written name with no alias and no marks — what a compiler-built
     /// read of a user-visible relation says. The marks it fixes are not
     /// overridable defaults, they are the shape: only the parser can mark a
-    /// mention, because only an author can write `!!` or the slash.
+    /// mention, because only an author can write `!!`.
     pub fn named(identifier: QualifiedName) -> Self {
         GroundMention::Named {
             identifier,
             alias: None,
             mutation_target: false,
-            passthrough: false,
         }
     }
 
@@ -265,7 +260,6 @@ impl GroundMention {
             identifier,
             alias,
             mutation_target: false,
-            passthrough: false,
         }
     }
 

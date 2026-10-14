@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! `mount!` is attach-only (EFFECT-ALGEBRA §6).
+//! `mount!` is attach-only.
 //!
 //! `mount!(path, ns)` attaches an EXISTING, valid SQLite database and rejects
 //! a missing, empty (0-byte / `/dev/null`), or non-SQLite target. Create
-//! intent is `mount_new!`'s; the CLI's `--make-new-db-if-missing` routes a
+//! intent is `mount_new!`'s; the CLI's `--create-db` routes a
 //! missing/empty `--db` target through `mount_new!` so a VALID empty database
 //! is materialized before the session's primary mount.
 //!
@@ -13,12 +13,6 @@
 //! the create path is a CROSS-INVOCATION property — a first `dql` provisions
 //! a fresh db and a SECOND `dql` reopens the same file. A ball runs inside one
 //! session and cannot observe either.
-//!
-//! RED-BEFORE (pre-change binary, lenient `bytes_read > 0 &&` guard):
-//! `mount_of_an_empty_file_errors` and `mount_of_dev_null_errors` FAIL — the
-//! empty/`/dev/null` mount SUCCEEDED (asserted `!ok`, got `ok`). Verified by
-//! reverting the system.rs guard, rebuilding `--bin dql`, and running this
-//! file (both go RED); restoring the guard turns them GREEN.
 
 use std::io::Write;
 use std::path::Path;
@@ -29,7 +23,7 @@ fn dql_bin() -> &'static str {
 }
 
 /// Run `dql query` with `stdin = query`, cwd = `dir`, against `db`.
-/// `make_new` toggles `--make-new-db-if-missing`.
+/// `make_new` toggles `--create-db`.
 fn run_dql(dir: &Path, db: &str, query: &str, make_new: bool) -> (bool, String, String) {
     let mut cmd = Command::new(dql_bin());
     cmd.arg("query")
@@ -42,7 +36,7 @@ fn run_dql(dir: &Path, db: &str, query: &str, make_new: bool) -> (bool, String, 
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if make_new {
-        cmd.arg("--make-new-db-if-missing");
+        cmd.arg("--create-db");
     }
     let mut child = cmd.spawn().expect("spawn dql");
     child
@@ -116,7 +110,7 @@ const INVALID_SUBSTR: &str = "is not a valid SQLite database";
 fn mount_of_an_empty_file_errors() {
     let dir = tempfile::tempdir().unwrap();
     let host = host_db(dir.path());
-    // A 0-byte stub — the exact idiom mount! used to accept.
+    // A 0-byte stub.
     std::fs::write(dir.path().join("empty.db"), b"").unwrap();
 
     let (ok, stdout, stderr) = run_dql(
@@ -136,7 +130,7 @@ fn mount_of_an_empty_file_errors() {
     );
 }
 
-/// `/dev/null` reads as 0 bytes — the sharp bugs/nullmount repro.
+/// `/dev/null` reads as 0 bytes.
 #[test]
 fn mount_of_dev_null_errors() {
     let dir = tempfile::tempdir().unwrap();
@@ -179,6 +173,44 @@ fn mount_of_a_nonexistent_path_errors() {
     );
 }
 
+/// The missing-path refusal names a remedy that exists, and following it as
+/// written works: the same arguments under `mount_new!` create the database,
+/// and a later `mount!` of the same spelling attaches it.
+#[test]
+fn the_missing_mount_remedy_can_be_followed_as_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_db(dir.path());
+    let host = host.to_str().unwrap();
+
+    let (ok, stdout, stderr) = run_dql(dir.path(), host, r#"mount!("fresh.db", "x")(*)"#, false);
+    assert!(
+        !ok,
+        "mount! of a missing path must refuse.\nstdout:\n{stdout}"
+    );
+    assert!(
+        stderr.contains("use mount_new!() with the same arguments"),
+        "the refusal names mount_new!.\nstderr:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("create!()"),
+        "no remedy that does not exist.\nstderr:\n{stderr}"
+    );
+
+    let (ok, stdout, stderr) =
+        run_dql(dir.path(), host, r#"mount_new!("fresh.db", "x")(*)"#, false);
+    assert!(
+        ok,
+        "the advised mount_new! succeeds.\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(is_valid_sqlite(&dir.path().join("fresh.db")));
+
+    let (ok, stdout, stderr) = run_dql(dir.path(), host, r#"mount!("fresh.db", "x")(*)"#, false);
+    assert!(
+        ok,
+        "the created database then mounts.\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}
+
 /// CONTROL: a real, valid SQLite database still mounts.
 #[test]
 fn mount_of_a_valid_file_succeeds() {
@@ -203,12 +235,12 @@ fn mount_of_a_valid_file_succeeds() {
     );
 }
 
-/// The CREATE path: `--make-new-db-if-missing` provisions a fresh VALID
+/// The CREATE path: `--create-db` provisions a fresh VALID
 /// database for a missing `--db` target (routing the primary mount through
 /// mount_new!), the session writes a durable table, and a SECOND invocation
 /// reopens the same file and reads it back.
 #[test]
-fn make_new_db_if_missing_creates_and_works() {
+fn create_db_creates_and_works() {
     let dir = tempfile::tempdir().unwrap();
     let new_db = dir.path().join("fresh.db");
     assert!(!new_db.exists(), "fresh.db must start missing");
@@ -222,7 +254,7 @@ fn make_new_db_if_missing_creates_and_works() {
     );
     assert!(
         ok,
-        "--make-new-db-if-missing create path must succeed.\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        "--create-db create path must succeed.\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
         stdout.contains("table!"),
@@ -265,8 +297,6 @@ fn make_new_db_if_missing_creates_and_works() {
 /// Why an integration test and not a ball: the primary database is the
 /// session's, established by the CLI before any query runs, so only a `dql`
 /// invocation can put the same file on both sides.
-///
-/// RED-BEFORE: with the reuse removed, this fails on "database is locked".
 #[test]
 fn mounting_the_session_database_again_does_not_open_it_twice() {
     let dir = tempfile::tempdir().unwrap();
@@ -305,9 +335,6 @@ fn mounting_the_session_database_again_does_not_open_it_twice() {
 /// anyone is still using it — two questions, and neither answers the other.
 /// A borrowed schema may be SQLite's own `main`, which cannot be detached at
 /// all; the law is ownership, never the spelling of the alias.
-///
-/// RED-BEFORE: the binding's alias reached physical cleanup with no record of
-/// who opened it, so the last name to go detached a schema it never attached.
 #[test]
 fn unmounting_a_borrowed_schema_leaves_it_attached() {
     let dir = tempfile::tempdir().unwrap();

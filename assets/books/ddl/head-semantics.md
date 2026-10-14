@@ -87,7 +87,7 @@ place(city, country) :- customer(*)
 place(city, country) :- employee(*)
 ```
 
-```{.delightql .am .bad}
+```{.delightql .am .bad error=semantic/ddl/head/mixed_forms}
 // ERROR: mixed head forms
 place(*) :- customer(*) |> (city, country)
 place(city, country) :- employee(*)
@@ -126,7 +126,7 @@ bracket(title, last_name, first_name)
   :- employee(*)
 ```
 
-```{.delightql .am .bad}
+```{.delightql .am .bad error=semantic/ddl/head/name_conflict}
 // ERROR: position 1 named title in one clause, city in another
 bracket("old", last_name, first_name)
   :- employee(*), birth_date < "1960-01-01"

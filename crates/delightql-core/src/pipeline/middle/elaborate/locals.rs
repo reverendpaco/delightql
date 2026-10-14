@@ -226,6 +226,12 @@ impl Elaborator<'_, '_> {
     /// One clause: its body read at its horizon and projected through its
     /// head, both in the block's declaration environment.
     pub(super) fn clause(&mut self, block: usize, binding: &CteBinding) -> Result<RelId, Refusal> {
+        let subject = binding
+            .subject()
+            .authored_name()
+            .map(|n| n.to_string())
+            .ok_or_else(|| refuse::elaboration_contract("a query-local clause whose subject no author named"))?;
+        Self::head_reaches(&subject, &binding.authority().head.items, binding.body())?;
         let frames = self.blocks[block].frames;
         let horizon = binding.authority().horizon;
         let saved = std::mem::replace(&mut self.blocks[block].horizon, horizon);
@@ -235,6 +241,16 @@ impl Elaborator<'_, '_> {
         });
         self.blocks[block].horizon = saved;
         body
+    }
+
+    /// THE REFERENCE-ONLY LAW, judged wherever a head is spent and before its
+    /// body is read: a listed head naming a position over a written body
+    /// that answers to no name refuses (`facade::head_reaches_body`).
+    pub(super) fn head_reaches(subject: &str, items: &HeadItems, body: &facade::Chain) -> Result<(), Refusal> {
+        match items.listed() {
+            Some(items) => facade::head_reaches_body(subject, items, facade::chain_publishes_names(body)),
+            None => Ok(()),
+        }
     }
 
     /// A head is an ordered projection of its body's heading; a glob head

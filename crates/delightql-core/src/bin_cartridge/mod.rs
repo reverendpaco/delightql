@@ -18,7 +18,6 @@
 //! BinCartridge (trait)
 //!   └── provides metadata + entities
 //!       ├── PreludeCartridge (pseudo-predicates)
-//!       ├── StdStringCartridge (string functions)
 //!       └── ... (other stdlib cartridges)
 //!
 //! BinEntity (trait)
@@ -46,8 +45,6 @@
 //!     }
 //! }
 //! ```
-//!
-//! See: documentation/design/pseudo_predicates/BIN-CARTRIDGE-SPI.md
 
 pub mod predicates;
 pub mod prelude;
@@ -212,9 +209,12 @@ pub trait BinEntity: Send + Sync {
 /// Result from executing an entity
 pub enum EntityResult {
     /// Entity returned a relation: the chain HEAD it answers with — a
-    /// written-out table for most receipts, a named form where the entity
-    /// builds one.
+    /// written-out table, or a named form where the entity builds one.
     Relation(GroundForm),
+    /// A directive's act returned its receipt row, which the caller reads
+    /// as it needs: the prompt as a relation, a consulted file's ledger
+    /// whole.
+    Receipt(crate::system::DirectiveReceipt),
 }
 
 /// What executing an entity does to the world it runs against.
@@ -260,17 +260,16 @@ pub trait EffectExecutable: BinEntity {
         system: &mut crate::system::DelightQLSystem,
     ) -> Result<EntityResult>;
 
-    /// D3b (M2 — set-at-a-time application): the entity receives the
-    /// LIFTED argument relation WHOLE and executes ONCE with ONE receipt.
+    /// Set-at-a-time application: the entity receives the LIFTED
+    /// argument relation WHOLE and executes ONCE with ONE receipt.
     /// A piped relation is one demand of the argumentative functor
-    /// (EFFECT-ALGEBRA; higher-order.md's scalar lifting) — never N
-    /// separate calls.
+    /// (scalar lifting) — never N separate calls.
     ///
     /// The default delegates a one-row lift to `execute`; EVERY other
     /// shape — empty included — refuses with the same not-yet (pipe is
     /// application: an empty relation reaches the callee once, never a
     /// silent no-op) until the entity opts into true setwise semantics
-    /// by overriding. `doc!` is the first override.
+    /// by overriding. `doc!` and `compile` override it.
     fn execute_lifted(
         &self,
         rows: &[Vec<DomainExpression>],

@@ -71,10 +71,10 @@ impl EffectExecutable for ImprintPredicate {
     fn execute(
         &self,
         arguments: &[DomainExpression],
-        alias: Option<String>,
+        _alias: Option<String>,
         system: &mut crate::system::DelightQLSystem,
     ) -> Result<EntityResult> {
-        run_imprint(arguments, alias, system, false, "imprint!")
+        run_imprint(arguments, system, false, "imprint!")
     }
 }
 
@@ -126,17 +126,16 @@ impl EffectExecutable for ImprintReplacePredicate {
     fn execute(
         &self,
         arguments: &[DomainExpression],
-        alias: Option<String>,
+        _alias: Option<String>,
         system: &mut crate::system::DelightQLSystem,
     ) -> Result<EntityResult> {
-        run_imprint(arguments, alias, system, true, "imprint_replace!")
+        run_imprint(arguments, system, true, "imprint_replace!")
     }
 }
 
 /// Shared runner for `imprint!` / `imprint_replace!` (differ only in `replace`).
 fn run_imprint(
     arguments: &[DomainExpression],
-    alias: Option<String>,
     system: &mut crate::system::DelightQLSystem,
     replace: bool,
     verb: &str,
@@ -155,20 +154,17 @@ fn run_imprint(
     let target_ns = extract_string_literal(&arguments[1], "target_ns")?;
     let results = imprint_act(system, &source_ns, &target_ns, replace, verb)?;
 
-    // The manifest enumeration is the receipt's `returned` payload
-    // (EFFECT-ALGEBRA §3): one
-    // interior row per materialized entity, cardinality back to
-    // zero-or-one. An empty manifest is the empty `[]`.
+    // The manifest enumeration is the receipt's `returned` payload: one
+    // interior row per materialized entity; an empty manifest is `[]`.
     let returned_rows: Vec<Vec<Option<String>>> = results
         .iter()
         .map(|(entity_name, status, _sql)| vec![Some(entity_name.clone()), Some(status.clone())])
         .collect();
-    Ok(EntityResult::Relation(super::descriptor_tree_receipt(
+    Ok(EntityResult::Receipt(super::descriptor_tree_receipt(
         verb.trim_end_matches('!'),
         &[Some(source_ns.clone()), Some(target_ns.clone())],
         &["entity", "status"],
         &returned_rows,
-        alias,
     )))
 }
 

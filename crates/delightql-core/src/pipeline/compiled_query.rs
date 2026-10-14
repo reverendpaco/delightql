@@ -13,13 +13,6 @@
 //! degenerate plan (see `From<CompiledQuery> for CompiledPlan`); the
 //! middle produces multi-entry plans.
 
-/// What the compiled SQL is: a query, which returns a result set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SqlKind {
-    /// SELECT or similar — returns a result set.
-    Query,
-}
-
 /// Everything the core produces after compilation, before execution.
 ///
 /// The host receives this and decides how to execute each piece:
@@ -42,10 +35,6 @@ pub struct CompiledObligation {
 pub struct CompiledQuery {
     /// The primary SQL query.
     pub primary_sql: String,
-    /// Whether this is a query or a DML statement. Read where a caller must
-    /// know that what it is about to run cannot write — a consulted file's
-    /// read-only goal is the one such caller today.
-    pub kind: SqlKind,
     /// What the primary statement may not run without.
     pub obligations: Vec<CompiledObligation>,
     /// Statements that run, in order, before the obligations and the
@@ -64,6 +53,10 @@ pub struct CompiledQuery {
     pub cleanup_sqls: Vec<String>,
     /// Connection ID for routing (which backend to execute on).
     pub connection_id: Option<i64>,
+    /// The dialect the SQL was written for: the settled target's. Dispatch
+    /// asserts that the connection it runs on speaks it and never selects
+    /// another; `None` for text the relay writes itself.
+    pub compiled_for: Option<crate::pipeline::generator::SqlDialect>,
     /// Whether each column of the primary statement's result is authored
     /// or minted, in position order; `None` when it returns no result.
     pub naming: Option<Vec<delightql_protocol::Naming>>,
@@ -81,8 +74,7 @@ pub struct CompiledQuery {
 /// Carries exactly what the pump consumes per statement
 /// (relay `execute_sql_routed(&sql, connection_id)`), plus an optional
 /// comment used only by `CompiledPlan::render_sql` — the planner writes
-/// the arm/step annotations there, in the TORTURE-TEST-NORMAL.sql
-/// banner style.
+/// the arm/step annotations there, as the entry's banner.
 #[derive(Debug, Clone)]
 pub struct PlanStatement {
     /// The SQL text, exactly as the generator spelled it.
@@ -197,7 +189,7 @@ pub struct Requirement {
     pub reason: &'static str,
 }
 
-/// What a scheduled step's action IS — the ruled sum type: illegal
+/// What a scheduled step's action IS — the sum type: illegal
 /// combinations such as "DDL carrying a shipped host statement" are
 /// structurally inexpressible; only Host and Return can ship. Each
 /// SQL-bearing variant owns its LOWERED statement stream in emission
@@ -268,7 +260,8 @@ pub enum EffectAction {
     /// run's first step when they are transaction-lifetime (PG, ON COMMIT
     /// DROP).
     Setup(Vec<PlanStatement>),
-    /// Trailing scratch cleanup (skipped after a taken exit!).
+    /// Trailing scratch cleanup: the plan's ending runs it, however the
+    /// walk ended (an abort, a failure and a taken exit! included).
     Cleanup(Vec<PlanStatement>),
     /// A session act: the runtime performs `directive` once for each row
     /// `arguments` reads, each row the directive's arguments in order.
@@ -406,7 +399,7 @@ pub struct EffectStep {
 }
 
 impl EffectStepKind {
-    /// The ruled step_kind / action_kind projection vocabulary:
+    /// The step_kind / action_kind projection vocabulary:
     /// step_kind ∈ effect|return|control, action_kind ∈ dml|ddl|sql|host.
     pub fn projection_kinds(self) -> (&'static str, &'static str) {
         match self {
@@ -481,9 +474,14 @@ pub struct TypedEffectPlan {
     /// single run's own (transaction-lifetime).
     pub setup: Option<EffectStep>,
     pub runs: Vec<EffectRun>,
-    /// Trailing plan-scratch cleanup after the last run commits.
+    /// Trailing plan-scratch cleanup, run at the plan's ending however the
+    /// walk ends.
     pub cleanup: Option<EffectStep>,
     pub guards: Vec<GuardDefinition>,
+    /// The dialect every statement of the plan was written for: the
+    /// program's settled target's. The pump asserts each run's connection
+    /// speaks it; `None` for a hand-built plan.
+    pub compiled_for: Option<crate::pipeline::generator::SqlDialect>,
 }
 
 /// One position of the plan's program order: a step, or an edge of the
@@ -649,10 +647,6 @@ impl TypedEffectPlan {
 pub struct CompiledPlan {
     /// The ordered entries. The pump executes them first to last.
     pub entries: Vec<PlanEntry>,
-    /// Complete scalar SQL probe for the exit latch. The planner owns every
-    /// identifier and dialect spelling; the pump executes this text verbatim
-    /// before COMMIT to decide whether the post-COMMIT tail runs.
-    pub exit_probe_sql: Option<String>,
     /// The typed plan this entry list was derived FROM
     /// (`TypedEffectPlan::flatten`). `None` for degenerate plans
     /// (`From<CompiledQuery>`) and hand-built test plans — those take the
@@ -806,7 +800,6 @@ impl From<CompiledQuery> for CompiledPlan {
         }
         CompiledPlan {
             entries,
-            exit_probe_sql: None,
             // Degenerate plans carry no typed layer: nothing here is
             // an effect occurrence.
             typed: None,
@@ -816,8 +809,7 @@ impl From<CompiledQuery> for CompiledPlan {
 // see dead_code note on PlanStatement
 impl CompiledPlan {
     /// Render the plan as a readable, commented, `;`-terminated statement
-    /// list — the TORTURE-TEST-NORMAL.sql format (that file IS the target
-    /// output for how a plan prints under `--to sql`).
+    /// list — how a plan prints under `--to sql`.
     ///
     /// Format, pinned by the `render_*` tests below:
     /// - entries are separated by one blank line;
@@ -915,11 +907,11 @@ mod tests {
     fn plain_query(primary: &str, connection_id: Option<i64>) -> CompiledQuery {
         CompiledQuery {
             primary_sql: primary.to_string(),
-            kind: SqlKind::Query,
             obligations: vec![],
             prepare_sqls: vec![],
             cleanup_sqls: vec![],
             connection_id,
+            compiled_for: None,
             naming: None,
             trailing: crate::pipeline::inline_ddl::Trailing::after(Vec::new()),
         }
@@ -932,7 +924,6 @@ mod tests {
     #[test]
     fn degenerate_plain_query_is_one_shipped_entry() {
         let plan: CompiledPlan = plain_query("SELECT 1 AS a", Some(3)).into();
-        assert!(plan.exit_probe_sql.is_none());
         assert_eq!(plan.entries.len(), 1);
         match &plan.entries[0] {
             PlanEntry::ShippedStatement(st) => {
@@ -949,17 +940,17 @@ mod tests {
         // Relay handle_query order: compiler obligations, then primary.
         let q = CompiledQuery {
             primary_sql: "SELECT * FROM t".to_string(),
-            kind: SqlKind::Query,
             obligations: vec![CompiledObligation {
                 sql: "SELECT count(*) > 0 FROM t".to_string(),
-                refusal: crate::diagnostic::Runtime::Precondition {
-                    message: "rows required".to_string(),
+                refusal: crate::diagnostic::Runtime::Obligation {
+                    sql: "SELECT count(*) > 0 FROM t".to_string(),
                 }
                 .into(),
             }],
             prepare_sqls: vec![],
             cleanup_sqls: vec![],
             connection_id: Some(7),
+            compiled_for: None,
             naming: None,
             trailing: crate::pipeline::inline_ddl::Trailing::after(Vec::new()),
         };
@@ -971,7 +962,7 @@ mod tests {
                 assert_eq!(statement.connection_id, Some(7));
                 assert_eq!(
                     refusal.as_ref().map(|refusal| refusal.error_uri()),
-                    Some("delightql-error://runtime/precondition".to_string())
+                    Some("delightql-error://runtime/obligation".to_string())
                 );
             }
             other => panic!("entry 0: expected Check, got {:?}", other),
@@ -986,7 +977,7 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // Rendering: the statement-list format (TORTURE-TEST-NORMAL style).
+    // Rendering: the statement-list format.
     // ------------------------------------------------------------------
 
     #[test]
@@ -995,7 +986,6 @@ mod tests {
             entries: vec![PlanEntry::Statement(PlanStatement::bare(
                 "CREATE TEMP TABLE __r_s (success INTEGER, name TEXT)",
             ))],
-            exit_probe_sql: None,
             typed: None,
         };
         assert_eq!(
@@ -1008,7 +998,6 @@ mod tests {
     fn render_does_not_double_semicolon() {
         let plan = CompiledPlan {
             entries: vec![PlanEntry::Statement(PlanStatement::bare("SELECT 1;"))],
-            exit_probe_sql: None,
             typed: None,
         };
         assert_eq!(plan.render_sql(), "SELECT 1;");
@@ -1048,7 +1037,6 @@ mod tests {
                     naming: None,
                 }),
             ],
-            exit_probe_sql: Some("SELECT count(*) FROM temp.__exit".to_string()),
             typed: None,
         };
         let expected = "\
@@ -1088,7 +1076,6 @@ INSERT INTO __r_s SELECT 1, 'staged';";
                     comment: None,
                 },
             ],
-            exit_probe_sql: Some("SELECT count(*) FROM temp.__exit".to_string()),
             typed: None,
         };
         let expected = "\
@@ -1117,7 +1104,6 @@ COMMIT;";
                     naming: None,
                 }),
             ],
-            exit_probe_sql: None,
             typed: None,
         };
         let expected = "\
@@ -1140,7 +1126,6 @@ SELECT * FROM t;";
                 ),
                 naming: None,
             })],
-            exit_probe_sql: None,
             typed: None,
         };
         let expected = "\

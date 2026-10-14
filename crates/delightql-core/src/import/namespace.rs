@@ -13,15 +13,10 @@ use crate::namespace::NamespaceKind;
 /// Namespace definition for batch creation
 #[derive(Debug, Clone)]
 pub struct NamespaceSpec {
-    /// Namespace ID (for deterministic ordering)
     pub id: i32,
-    /// Namespace segment name (e.g., "sys", "cartridges")
     pub name: String,
-    /// Parent namespace ID (None for root)
     pub pid: Option<i32>,
-    /// Fully-qualified name (e.g., "sys::cartridges")
     pub fq_name: String,
-    /// The producer's kind for the namespace
     pub kind: NamespaceKind,
     /// How the namespace was created: bootstrap, file, uri, scratch, ground
     pub provenance: Option<String>,
@@ -34,17 +29,6 @@ pub struct NamespaceSpec {
 /// Create a single namespace
 ///
 /// Creates a namespace with a given name and parent.
-///
-/// # Arguments
-/// * `conn` - Connection to _bootstrap database
-/// * `id` - Namespace ID (for deterministic IDs)
-/// * `name` - Namespace segment name
-/// * `pid` - Parent namespace ID (None for root)
-/// * `fq_name` - Fully-qualified namespace path
-/// * `kind` - The producer's kind for the namespace
-/// * `provenance` - How it was created (bootstrap, file, uri, scratch, ground)
-/// * `source_path` - Original file path or URI
-/// * `writable` - Whether the namespace can accept new definitions
 pub fn create_namespace(
     conn: &Connection,
     id: i32,
@@ -270,8 +254,8 @@ pub fn create_bootstrap_namespaces(conn: &Connection) -> Result<()> {
             source_path: None,
             writable: false,
         },
-        // id 14 is intentionally skipped: reserved for `sys::session`
-        // (assertions/danger/errors). Those tables stay bare in `sys`.
+        // id 14 is unassigned: the system namespaces' ids are fixed, so it
+        // is not reused.
         NamespaceSpec {
             id: 15,
             name: "ho".into(),
@@ -294,11 +278,11 @@ pub fn create_bootstrap_namespaces(conn: &Connection) -> Result<()> {
         },
         // `home` — the user's scratch container.
         // Parented to the root `_` (id=1), like `main`/`sys`/`std`. It is the
-        // enlisted destination for in-session authored definitions. Ships typed
-        // as `lib` from day one (the source text you just typed is its truth),
+        // enlisted destination for in-session authored definitions. Typed
+        // `lib` (the source text you just typed is its truth),
         // and is the only writable bootstrap namespace: scratch DDL lands here.
-        // id 14 is reserved for a future `sys::session`, so home takes 17 (the
-        // next genuinely free id); dynamic namespaces autoincrement above it.
+        // id 14 is unassigned; home takes 17; dynamic namespaces autoincrement
+        // above it.
         NamespaceSpec {
             id: 17,
             name: "home".into(),
@@ -568,7 +552,7 @@ mod tests {
             "home is a bootstrap namespace"
         );
         assert_eq!(writable, 1, "home is user territory — writable");
-        // id 14 is reserved for sys::session; home takes the next free id.
-        assert_eq!(id, 17, "home takes id 17 (14 reserved for sys::session)");
+        // id 14 is unassigned; home takes 17.
+        assert_eq!(id, 17, "home takes id 17 (14 is unassigned)");
     }
 }

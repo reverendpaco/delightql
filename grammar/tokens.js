@@ -39,7 +39,7 @@ module.exports = {
   // `#( … )`, where no name can stand, so it is lexed contextually there
   // and the same spelling is an ordinary identifier everywhere else. As a
   // keyword, `asc`/`ascending` share the alias keyword's prefix `as`, and
-  // admitting them as identifiers made the generator drop the argument-list
+  // admitted as identifiers they make the generator drop the argument-list
   // reading of `f(q.a, q.b)(*)`.
   asc_keyword: $ => token(prec(1, /asc(ending)?/)),
   desc_keyword: $ => token(prec(1, /desc(ending)?/)),
@@ -58,9 +58,10 @@ module.exports = {
   window_sigil: $ => '<~',
 
   // ---- the overloaded sigils ---------------------------------------------
-  // '*' has four homes: qualify (postfix), rename head, reposition head, glob.
-  // '%' has four: operator head, inner-distinct prefix, fixpoint badge, and
-  // the DDL unique key. The token after the sigil decides, never content.
+  // '*' has five homes: qualify (postfix), rename head, reposition head,
+  // glob, and the positional heading `x|*|`. '%' has five: operator head,
+  // window partition, inner-distinct prefix, fixpoint badge, and the DDL
+  // unique key. The token after the sigil decides, never content.
   percent_sigil: $ => '%',
   double_percent_sigil: $ => '%%',
   star_sigil: $ => '*',
@@ -90,8 +91,8 @@ module.exports = {
   // ---- polarity and bounds ------------------------------------------------
   // polarity is DATA, one carrier — never a variant pair.
   polarity: $ => choice('+', token(seq('\\', '+'))),
-  // The pair is one carrier; the lexical layer has always let whitespace
-  // stand between the '#' and its direction, so the token is not glued.
+  // The pair is one carrier; whitespace may stand between the '#' and its
+  // direction, so the token is not glued.
   bound_op: $ => seq('#', choice('<', '>')),
   // The literal 1 of a bound-to-one. A String token, so where both it and
   // `number` are admitted the lexer prefers this one; where only `number` is

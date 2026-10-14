@@ -32,13 +32,8 @@ same query.
 
 ## Session Baseline {.dqlh}
 
-The CLI can shift the baseline for a session:
-
-```bash
-dql query --config generation/rule/inlining/view=ON --db test.db "..."
-```
-
-Per-query annotations override the session baseline.
+Every option starts at its default. Only an annotation in the source text
+changes one, for its query; no command-line flag shifts the baseline.
 
 ## Known Options {.dqlh}
 

@@ -188,12 +188,12 @@ impl AsRef<str> for SqlIdentifier {
     }
 }
 
-// NOTE: `impl Borrow<str>` was REMOVED — it is unsound: Borrow requires
+// No `impl Borrow<str>`: it is unsound because Borrow requires
 // hash(k) == hash(k.borrow()), but this type's Hash folds case (or honors
 // stroppedness) while str::hash hashes raw bytes, so any HashMap<SqlIdentifier,_>
 // lookup via &str already missed. Construct a key (SqlIdentifier::from(s)) instead.
 
-// From conversions (unstropped — all existing call sites keep exact behavior).
+// From conversions (unstropped).
 impl From<String> for SqlIdentifier {
     fn from(s: String) -> Self {
         SqlIdentifier::new(s)
@@ -214,9 +214,9 @@ impl From<SqlIdentifier> for String {
 
 // An identifier serializes as ONE string, never as a struct: unstropped is
 // the plain text, stropped is the text wrapped in backticks, and deserialize
-// reads the backticks back as the stropping bit. Backticks are not admitted
-// inside an identifier's text, so the delimiter cannot be confused with
-// content.
+// reads the backticks back as the stropping bit. Callers must not build an
+// identifier whose text contains a backtick (the constructors do not check),
+// so the delimiter cannot be confused with content.
 impl Serialize for SqlIdentifier {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if self.stropped {
@@ -365,7 +365,7 @@ mod tests {
         assert_eq!(c, "hello");
     }
 
-    // --- Canonical-form matrix (the 3a ruling encoded) ---
+    // --- Canonical-form matrix ---
 
     #[test]
     fn test_stropped_is_case_sensitive() {

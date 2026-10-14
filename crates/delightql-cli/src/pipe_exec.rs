@@ -4,30 +4,8 @@
 //!
 //! Provides a bridge between the CLI execution engine and pipe-based backends.
 
-use delightql_backends::QueryResults;
 use delightql_cli_siso::PipeConnectionManager;
 use std::sync::Arc;
-
-/// Execute SQL through a pipe connection manager and return QueryResults.
-///
-/// Uses the manager's shared coprocess — no additional process is spawned.
-pub(crate) fn execute_sql_with_pipe(
-    sql: &str,
-    mgr: &Arc<PipeConnectionManager>,
-) -> std::result::Result<QueryResults, delightql_core::error::DelightQLError> {
-    let (columns, rows) = mgr.execute_query_raw(sql).map_err(|e| {
-        delightql_core::error::DelightQLError::from(delightql_types::diagnostic::Siso::Query {
-            message: format!("Pipe query failed: {}", e),
-        })
-    })?;
-
-    let row_count = rows.len();
-    Ok(QueryResults {
-        columns,
-        rows,
-        row_count,
-    })
-}
 
 /// Create an introspector for a Pipe connection.
 pub(crate) fn create_pipe_introspector(

@@ -197,7 +197,7 @@ fn a_restriction_stops_the_run_from_reaching_the_read() {
 fn direct_and_piped_receipts_reach_one_carrier() {
     // `doc!` declares its arguments, so both spellings are lawful: the
     // direct one writes them, the piped one adds a relation beside them.
-    // (`stdout!` takes no message argument — EFFECT-ALGEBRA — so its two
+    // (`stdout!` takes no message argument, so its two
     // spellings could not be compared here.)
     let direct = chain("doc!(\"main.users\", \"d\")(*)");
     let piped = chain("users(*) |> doc!(\"main.users\", \"d\")(*)");

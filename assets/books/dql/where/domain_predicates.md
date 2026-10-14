@@ -25,8 +25,8 @@ select * from invoice
 
 **Scope restricts commutativity**. Predicates can only reference columns already in scope. This is invalid:
 
-```{.delightql .bad}
-// WONT WORK because Total is not yet in scope
+```{.delightql .bad error=semantic/resolution/column}
+// WONT WORK because total is not yet in scope
   customer(*),
     total > 10,
     trim:(lower:(billing_country))="usa",

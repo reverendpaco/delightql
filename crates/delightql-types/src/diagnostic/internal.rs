@@ -20,15 +20,6 @@ pub enum Internal {
         location: Option<String>,
     },
 
-    /// Every error a session reports should carry a delightql-error://
-    /// identity. One that reaches the client with none is recorded under
-    /// this identity in sys::diagnostics.finding so the hole is visible in
-    /// the log rather than invisible in the message text. The message is
-    /// the error's own; the missing badge is dql's omission, not yours.
-    #[leaf("unbadged", class = Connection, summary = "An error crossed the session boundary without an identity.")]
-    #[error("{message}")]
-    Unbadged { message: String },
-
     /// The compiler reached a state its own laws say cannot be reached: a
     /// phase received a node the previous phase should have refused, a
     /// lowering met a shape resolution should have settled, the generator

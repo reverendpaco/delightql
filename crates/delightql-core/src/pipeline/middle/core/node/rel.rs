@@ -146,7 +146,6 @@ impl Builder {
         name: Name,
         args: Vec<ExprId>,
         columns: Vec<super::CatalogColumn>,
-        physical: super::Physical,
         access: AccessSpec,
         switches: &Switches,
     ) -> Result<RelId, Refusal> {
@@ -160,12 +159,7 @@ impl Builder {
         let (access, heading) = read_access(self, &source, access, switches)?;
         Ok(self.push_relation(
             RelKind::Read {
-                source: ReadSource::Function {
-                    name,
-                    args,
-                    columns,
-                    physical,
-                },
+                source: ReadSource::Function { name, args, columns },
                 access,
             },
             heading,
@@ -173,8 +167,8 @@ impl Builder {
     }
 
     /// A read of a stored table marked as a mutation's source (`!!`): the
-    /// read, and its row locator born with it as hidden positions (W5 #13,
-    /// A5), holding the table's row identity decided here from `identity`.
+    /// read, and its row locator born with it as hidden positions (A5),
+    /// holding the table's row identity decided here from `identity`.
     /// The locator is a passenger no reference names; the forms that keep
     /// their operand's rows carry it, and every other form drops it.
     #[allow(clippy::too_many_arguments)]
@@ -348,7 +342,7 @@ impl Builder {
     }
 
     /// A pipe stage over a closed run. A reduction's items are judged
-    /// here: each stands for its group (W5 #11). A grouping key and a
+    /// here: each stands for its group. A grouping key and a
     /// distinct item are compared by their bytes.
     pub(crate) fn pipe(&mut self, input: RelId, op: PipeOp) -> Result<RelId, Refusal> {
         match &op {
@@ -480,6 +474,7 @@ impl Builder {
         left: RelId,
         right: RelId,
         op: SetOpKind,
+        arms: super::Arms,
         written: Option<Vec<super::setop::Atom>>,
         gate: decide::setop::Gate,
     ) -> Result<RelId, Refusal> {
@@ -498,6 +493,7 @@ impl Builder {
                 left,
                 right,
                 op,
+                arms,
                 alignment,
                 correlation,
             },
@@ -577,7 +573,7 @@ pub(crate) fn judge_family(name: &str, family: &str, clauses: &[ClauseHeading<'_
         (_, None) => {}
         (false, Some(k)) => return Err(refuse::unnamed_ground_position(name, k + 1)),
         // A fact-only family's position nobody names publishes the
-        // canonical fact name `f|N|` (RULINGS 2026-08-05).
+        // canonical fact name `f|N|`.
         (true, Some(_)) => heading = form::fact_named(&heading, family),
     }
     Ok(heading)
@@ -838,6 +834,7 @@ pub(crate) fn referenced_position(arena: &impl Judging, expr: ExprId) -> Option<
         | ExprKind::Call { .. }
         | ExprKind::Window { .. }
         | ExprKind::Infix(..)
+        | ExprKind::Negate(_)
         | ExprKind::Case { .. }
         | ExprKind::Crossed(_)
         | ExprKind::Scalar { .. }
@@ -1149,6 +1146,7 @@ pub(crate) fn structure_of(arena: &impl Judging, input: Option<RelId>, expr: Exp
         | ExprKind::Call { .. }
         | ExprKind::Window { .. }
         | ExprKind::Infix(..)
+        | ExprKind::Negate(_)
         | ExprKind::Passenger(_) => Ok(Interior::flat()),
     }
 }
@@ -1557,7 +1555,7 @@ impl Builder {
         ))
     }
 
-    /// Close a definition family (W5 #15; heads-law CLAUSE AGREEMENT;
+    /// Close a definition family (heads-law CLAUSE AGREEMENT;
     /// recursion-contract-law). Every clause wears one badge; a badge
     /// claims a self-reference; the clauses publish one heading. One
     /// unguarded clause that does not read the frontier is the family's
@@ -1956,7 +1954,7 @@ pub(crate) fn unnest_heading(interior: &Interior, name: &str) -> Result<Heading,
 
 impl Builder {
     /// Birth a passenger: a configured value's captured term over its
-    /// construction row (W5 #13).
+    /// construction row.
     pub(crate) fn passenger(
         &mut self,
         value: ExprId,

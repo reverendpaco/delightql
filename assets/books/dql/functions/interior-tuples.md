@@ -33,7 +33,8 @@ JSON1.]{.sidenote} But the concept is not about JSON per se but about nested
 structure.
 
 > The compound data types introduced here provide groundwork for pivots, melts,
-> and tree grouping (covered later). Programmers needing arbitrary JSON
+> and tree grouping (see [Pivot and Melt](#pivot-and-melt) and
+> [Tree Groups](#tree-groups)). Programmers needing arbitrary JSON
 > manipulation can call SQL's JSON functions directly:
 >
 >    `json_array:(last_name, first_name)`.

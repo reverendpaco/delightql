@@ -70,9 +70,8 @@ pub enum Client {
     #[error("{message}")]
     Config { message: String },
 
-    /// The Ctrl-C handler could not be installed, a line could not be read,
-    /// or the multi-pane TUI failed. Not a query error: the client's own
-    /// terminal handling.
+    /// The Ctrl-C handler could not be installed, or a line could not be
+    /// read. Not a query error: the client's own terminal handling.
     #[leaf("terminal", class = Connection, summary = "A terminal-side failure in the interactive client.")]
     #[error("{message}")]
     Terminal { message: String },

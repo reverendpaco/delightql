@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! B3, B4: a comma run's rows. The members join in the order their stored
+//! A comma run's rows. The members join in the order their stored
 //! roles give (the required core, then each attached member once the
 //! members it reads are present; or the written-order fold), each relation
 //! as the condition of the join its stored placement names, each merged key
 //! read by its stored rule. A member whose rows exist per row of the members
-//! before it is realized over them (R1–R6). A bound closes the run so far as
+//! before it is realized over them. A bound closes the run so far as
 //! a stage.
 
 use super::frame::{Enclosing, Env, Frame, Key};
@@ -403,8 +403,8 @@ impl Realizer<'_, '_> {
     /// the member's own realization applies before any padding. A relation
     /// whose rows exist per row of the rows it joins (a population the core
     /// stores as such, or one reading the carrier's binders) is realized
-    /// over them and ends its run with them (R1–R6); any other is joined on
-    /// them (B3). On both halves the member binds the merged keys it
+    /// over them and ends its run with them; any other is joined on
+    /// them. On both halves the member binds the merged keys it
     /// completes (`bind_merges` over the members joined with it) once its
     /// columns are bound and before any of its conditions is applied, since
     /// a condition on its join may read them.
@@ -535,7 +535,7 @@ impl Realizer<'_, '_> {
     }
 
     /// Join one member whose relation reads nothing to its left onto the
-    /// rows (B3), on its match conditions: the `ON` of its join, which an
+    /// rows, on its match conditions: the `ON` of its join, which an
     /// outer join evaluates before it pads.
     #[allow(clippy::too_many_arguments)]
     fn join_member(
@@ -689,7 +689,7 @@ impl Realizer<'_, '_> {
         ))
     }
 
-    /// B7 over a run so far: its rows, ordered by the ordering in force,
+    /// A bound over a run so far: its rows, ordered by the ordering in force,
     /// cut to the bound, as one stage.
     pub(super) fn bounded(&mut self, rows: Rows, ordering: &[(Key, SqlDirection)], bound: &Bound) -> Result<Frame> {
         // DECISION(bound): a bound in a run no dependent member owns is a
@@ -746,6 +746,7 @@ pub(super) fn simple(graph: &crate::pipeline::middle::core::graph::Graph, e: cra
     match graph.expr(e).kind() {
         ExprKind::Col(..) | ExprKind::Merged(_) | ExprKind::Const(_) | ExprKind::Passenger(_) => true,
         ExprKind::Infix(_, l, r) => simple(graph, *l) && simple(graph, *r),
+        ExprKind::Negate(e) => simple(graph, *e),
         _ => false,
     }
 }

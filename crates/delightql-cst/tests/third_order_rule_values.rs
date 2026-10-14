@@ -27,8 +27,8 @@ mod support;
 use delightql_cst::cst::*;
 use support::{admits, admits_file, count, refuses};
 
-/// The ruling's own signature: three inbound members of three different
-/// orders, and a body that applies the order-2 one.
+/// Three inbound members of three different orders, and a body that applies
+/// the order-2 one.
 #[test]
 fn the_inbound_row_admits_one_order_two_member() {
     let tree = admits_file("verify(I(*), P(... T(*))(*), label)(*) :- I(*) |> P(*)");

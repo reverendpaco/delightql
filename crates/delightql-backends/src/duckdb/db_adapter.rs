@@ -5,59 +5,21 @@
 // This module adapts duckdb to work with DelightQL's DatabaseConnection trait.
 
 use delightql_types::diagnostic::{DelightQLError, DuckDb, Runtime};
-use delightql_types::{DatabaseConnection, DbValue, Result as DelightQLResult, Row};
+use delightql_types::{DatabaseConnection, DbValue, Result as DelightQLResult};
 use duckdb::{Connection, Error as DuckDBError};
 use std::sync::{Arc, Mutex};
 
-/// Wrapper for duckdb Row that implements DelightQL's Row trait
-struct DuckDBRow<'stmt> {
-    row: &'stmt duckdb::Row<'stmt>,
-}
-
-impl<'stmt> Row for DuckDBRow<'stmt> {
-    fn get_value(&self, idx: usize) -> DelightQLResult<DbValue> {
-        let value = self.row.get_ref(idx).map_err(|e| {
-            DelightQLError::from(DuckDb::Engine {
-                message: format!("Failed to get column value: {e}"),
-            })
-        })?;
-
-        Ok(duckdb_value_to_db_value(value))
-    }
-
-    fn get_value_by_name(&self, name: &str) -> DelightQLResult<DbValue> {
-        let value = self.row.get_ref(name).map_err(|e| {
-            DelightQLError::from(DuckDb::Engine {
-                message: format!("Failed to get column '{}': {}", name, e),
-            })
-        })?;
-
-        Ok(duckdb_value_to_db_value(value))
-    }
-
-    fn column_count(&self) -> usize {
-        self.row.as_ref().column_count()
-    }
-
-    fn column_name(&self, idx: usize) -> DelightQLResult<&str> {
-        match self.row.as_ref().column_name(idx) {
-            Ok(name) => Ok(name),
-            Err(e) => Err(DelightQLError::from(DuckDb::Engine {
-                message: format!("Invalid column index: {e}"),
-            })),
-        }
-    }
-}
-
-/// Convert duckdb ValueRef to DbValue.
+/// Convert duckdb ValueRef to DbValue: the one reading of a DuckDB cell,
+/// shared by this connection and the executor the adapter serves from.
 ///
+/// SQL NULL is `DbValue::Null` and nothing else; no text stands in for it.
 /// Every number reaches `DbValue` without narrowing. DuckDB carries wider
 /// integers than `DbValue::Integer` (HUGEINT is 128 bits, UBIGINT is
 /// unsigned 64) and an exact DECIMAL that no `f64` can hold; `DbValue::whole`
 /// and `DbValue::exact_numeric` say what becomes of each. There is no `as`
 /// on a value here, and no numeric default anywhere: a conversion that
 /// cannot be made faithfully is not made.
-fn duckdb_value_to_db_value(value: duckdb::types::ValueRef<'_>) -> DbValue {
+pub(crate) fn duckdb_value_to_db_value(value: duckdb::types::ValueRef<'_>) -> DbValue {
     use duckdb::types::ValueRef;
 
     match value {
@@ -82,11 +44,12 @@ fn duckdb_value_to_db_value(value: duckdb::types::ValueRef<'_>) -> DbValue {
         ValueRef::Date32(_) => DbValue::Text(format!("{:?}", value)),
         ValueRef::Time64(_, _) => DbValue::Text(format!("{:?}", value)),
         ValueRef::Interval { .. } => DbValue::Text(format!("{:?}", value)),
-        // An enum's ordinal is a `usize`; on a hypothetical platform where
-        // that is wider than i128 the spelling still stands in for it.
-        ValueRef::Enum(_, v) => match i128::try_from(v) {
-            Ok(ordinal) => DbValue::whole(ordinal),
-            Err(_) => DbValue::Text(v.to_string()),
+        // An enum's value is its label. The `usize` beside the dictionary
+        // is the row's position in the engine's vector, not the label's
+        // ordinal: read as a number it answers a different value per row.
+        ValueRef::Enum(..) => match duckdb::types::Value::from(value) {
+            duckdb::types::Value::Enum(label) => DbValue::Text(label),
+            other => DbValue::Text(format!("{:?}", other)),
         },
         ValueRef::List(_, _) => DbValue::Text(format!("{:?}", value)),
         ValueRef::Struct(_, _) => DbValue::Text(format!("{:?}", value)),
@@ -358,9 +321,8 @@ mod tests {
     }
 
     /// A DECIMAL keeps its own exact spelling. Through an `f64` the first
-    /// of these comes back `1234567890.1234567`, and the old code did that
-    /// silently; a DECIMAL the conversion could not make at all became
-    /// `0.0`, which is why no `f64` step remains.
+    /// of these would come back `1234567890.1234567`; keep the engine's
+    /// exact spelling.
     #[test]
     fn a_decimal_keeps_its_exact_spelling() {
         assert_eq!(
@@ -383,5 +345,25 @@ mod tests {
             wire("SELECT '\\x00\\x01\\xFF'::BLOB"),
             vec![0x00, 0x01, 0xff]
         );
+    }
+
+    /// An enum cell is its label, whatever row it sits on. Two rows whose
+    /// labels run against their positions: a reading by position answers
+    /// `0` and `1`, a reading by ordinal `1` and `0`.
+    #[test]
+    fn an_enum_reads_as_its_label() {
+        let manager = DuckDBConnectionManager::new_memory().expect("in-memory duckdb");
+        let connection = DuckDBConnection::new(manager.get_connection_arc());
+        let (_columns, rows) = connection
+            .query_all_rows(
+                "SELECT CAST(v AS ENUM('a', 'b')) FROM (VALUES ('b', 1), ('a', 2)) AS t(v, n) ORDER BY n",
+                &[],
+            )
+            .expect("the engine answers");
+        let labels: Vec<Option<Vec<u8>>> = rows
+            .into_iter()
+            .map(|mut row| row.swap_remove(0).into_wire_bytes())
+            .collect();
+        assert_eq!(labels, vec![Some(b"b".to_vec()), Some(b"a".to_vec())]);
     }
 }

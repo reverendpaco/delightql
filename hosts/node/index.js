@@ -9,20 +9,37 @@ const koffi = require('koffi');
 // Library loading
 // ---------------------------------------------------------------------------
 
-const libName = process.platform === 'darwin'
-    ? 'libdelightql_cabi.dylib'
-    : 'libdelightql_cabi.so';
+// The C library is DELIGHTQL_LIB_PATH when that is set, else the one in the
+// installed package for this platform (@delightql/lib-<platform>, an optional
+// dependency npm installs only where it runs). Nothing else is searched: a
+// search across build directories would load a stale library over a fresh
+// one without a word.
+function platformName() {
+    if (process.platform === 'linux') {
+        const glibc = process.report?.getReport().header.glibcVersionRuntime;
+        return `linux-${process.arch}-${glibc ? 'gnu' : 'musl'}`;
+    }
+    return `${process.platform}-${process.arch}`;
+}
 
-const fs = require('fs');
+function libraryPath() {
+    if (process.env.DELIGHTQL_LIB_PATH) return process.env.DELIGHTQL_LIB_PATH;
+    const platform = platformName();
+    const pkg = `@delightql/lib-${platform}`;
+    let dir;
+    try {
+        dir = path.dirname(require.resolve(`${pkg}/package.json`));
+    } catch {
+        throw new Error(
+            `no DelightQL C library for ${platform}: install ${pkg}, or set ` +
+            "DELIGHTQL_LIB_PATH (the repository's `make cabi` builds one)");
+    }
+    const file = { win32: 'delightql_cabi.dll', darwin: 'libdelightql_cabi.dylib' }[process.platform]
+        || 'libdelightql_cabi.so';
+    return path.join(dir, file);
+}
 
-const libPath = process.env.DELIGHTQL_LIB_PATH
-    || [
-        path.join(__dirname, '..', '..', 'target', 'release', libName),
-        path.join(__dirname, '..', '..', 'target', 'debug', libName),
-    ].find(p => fs.existsSync(p))
-    || path.join(__dirname, '..', '..', 'target', 'release', libName);
-
-const lib = koffi.load(libPath);
+const lib = koffi.load(libraryPath());
 
 // ---------------------------------------------------------------------------
 // Struct definitions (mirrors crates/delightql-cabi/src/types.rs)
@@ -54,6 +71,13 @@ const DqlFetchResult = koffi.struct('DqlFetchResult', {
     _backing: 'void *',
 });
 
+const DqlOpenOptions = koffi.struct('DqlOpenOptions', {
+    size: 'size_t',
+    db: 'const char *',
+    dialect: 'const char *',
+    adapter_dir: 'const char *',
+});
+
 const DqlSplitResult = koffi.struct('DqlSplitResult', {
     queries: 'void *',
     num_queries: 'uintptr_t',
@@ -63,7 +87,7 @@ const DqlSplitResult = koffi.struct('DqlSplitResult', {
 // Function declarations
 // ---------------------------------------------------------------------------
 
-const dql_open = lib.func('void *dql_open(const char *path, _Out_ void **err)');
+const dql_open_with = lib.func('void *dql_open_with(const DqlOpenOptions *options, _Out_ void **err)');
 const dql_query = lib.func('DqlQueryResult dql_query(void *h, const char *dql, _Out_ void **err)');
 const dql_fetch = lib.func('DqlFetchResult dql_fetch(void *h, uint64_t qid, uint64_t count, _Out_ void **err)');
 const dql_close_query = lib.func('int32_t dql_close_query(void *h, uint64_t qid, _Out_ void **err)');
@@ -104,13 +128,38 @@ function checkError(errBuf) {
 // Database class
 // ---------------------------------------------------------------------------
 
+// A handle on one database, mounted as `main`: a SQLite file, opened in
+// this process; a DuckDB file or a postgres:// URL, served by its adapter
+// (dql-fatboy-duckdb, dql-fatboy-postgres), a separate process the handle
+// starts on first use and ends when it closes. Options:
+//   adapterDir  the one directory the adapters are looked for in (the
+//               delightql-duckdb package provides one); without it the
+//               library looks in DQL_FATBOY_DIR when set, else next to the
+//               running executable, in the adapter store, then on PATH
+//   dialect     retired: a statement compiles and runs in the dialect of the
+//               connection its reads reach, and alpha has no facility to
+//               render for another engine's dialect; any value, the
+//               database's own engine included, throws DqlError before
+//               anything is mounted
+// A missing file, or an adapterDir that is not a directory, throws DqlError
+// before anything is mounted.
 class Database {
-    constructor(dbPath) {
+    constructor(dbPath, options = {}) {
+        const { dialect = null, adapterDir = null, ...rest } = options;
+        const unknown = Object.keys(rest);
+        if (unknown.length) {
+            throw new DqlError(`unknown Database options: ${unknown.join(', ')} (known: dialect, adapterDir)`);
+        }
         const errBuf = [null];
-        this._handle = dql_open(dbPath, errBuf);
+        this._handle = dql_open_with({
+            size: koffi.sizeof(DqlOpenOptions),
+            db: dbPath,
+            dialect,
+            adapter_dir: adapterDir,
+        }, errBuf);
         checkError(errBuf);
         if (!this._handle) {
-            throw new DqlError('dql_open returned NULL without setting an error');
+            throw new DqlError('dql_open_with returned NULL without setting an error');
         }
     }
 

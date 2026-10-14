@@ -16,12 +16,6 @@ use rusqlite::{params, Connection};
 /// This function is called during system initialization (after schema creation)
 /// to register bin cartridges and their entities in the bootstrap metadata.
 ///
-/// For each cartridge:
-/// 1. Insert cartridge record (source_type=4 for Bin)
-/// 2. Create namespace hierarchy
-/// 3. Register each entity
-/// 4. Activate entities in the namespace
-///
 /// # Arguments
 ///
 /// * `conn` - Connection to the _bootstrap database

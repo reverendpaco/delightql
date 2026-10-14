@@ -15,8 +15,7 @@ fn db_err(msg: impl std::fmt::Display) -> crate::DelightQLError {
 
 /// Build a `CreateTableDef` from manifest data.
 ///
-/// Mirrors `assemble_create_table_def()` but reads parameters directly
-/// instead of querying companion sys tables.
+/// Reads parameters directly instead of querying companion sys tables.
 pub fn assemble_from_manifest(
     table_name: &str,
     temp: bool,

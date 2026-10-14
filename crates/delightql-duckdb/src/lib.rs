@@ -6,31 +6,28 @@
 //! fatboy, proving `dql-fatboy-<target>` is a pattern and not a
 //! one-off. Differences from postgres, all deliberate:
 //!
-//! - **Rendering parity with the in-process path**: values render
-//!   through the SAME `delightql-backends` DuckDB executor that native
-//!   `--db file.duckdb` uses, so fatboy hashes equal in-proc hashes by
-//!   construction. That executor renders NULL as the text `NULL`, so every
-//!   cell this party sends is present: a digest of its result cannot tell
-//!   SQL NULL from the text NULL.
+//! - **Cells are the engine's values**: the `delightql-backends` DuckDB
+//!   executor reads each cell as a `DbValue`, and the party sends it as
+//!   `DbValue::into_wire_bytes` spells it — SQL NULL an absent cell, never
+//!   the text `NULL` (`result-observation-law: THE WIRE CELL IS THE
+//!   DIGEST'S EVIDENCE`), a blob its bytes, a number its exact digits.
 //! - **No server**: DuckDB is a file database. `connect` is fail-closed
 //!   (a DuckParty whose database doesn't exist never exists) but LAZY:
 //!   the file is not opened until the first Query. dql spawns two
 //!   children per session on the same file (the idle spare from
-//!   make_connection plus the mount's worker — REPORT-T-P2 §C), and a
-//!   writable open takes DuckDB's exclusive lock (P3 §C: it excludes
+//!   make_connection plus the mount's worker), and a
+//!   writable open takes DuckDB's exclusive lock (it excludes
 //!   ALL other opens, even read-only) — an eager open would deadlock
 //!   the pair. Lazy, only the party that actually speaks takes the
 //!   lock; pinned by `connect_does_not_take_the_file_lock`.
-//! - **Writable by default** (E-T3b). `connect_readonly`
-//!   preserves the read-only posture — concurrent read-only opens across
-//!   processes, every write refused by the engine; the binary's
-//!   `--readonly` flag reaches it (pinned by tests/readonly_flag.rs).
-//! - **Descriptors are empty** (v1): the backends executor abstracts
-//!   the statement away. Foreign descriptors were postgres's question
-//!   to answer; here they're a noted gap, not a goal.
-//! - **No load path** (v1): Prepare/Offer answer unimplemented, like
-//!   SqlParty. DuckDB bulk loading wants the Appender API; that's a
-//!   later slice if a workload asks.
+//! - **Writable by default**. `connect_readonly` opens read-only —
+//!   concurrent read-only opens across processes, every write refused
+//!   by the engine; the binary's `--readonly` flag reaches it (pinned by
+//!   tests/readonly_flag.rs).
+//! - **Descriptors are empty**: the backends executor abstracts
+//!   the statement away.
+//! - **No load path**: Prepare/Offer answer unimplemented, like
+//!   SqlParty. DuckDB bulk loading wants the Appender API.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
@@ -42,6 +39,7 @@ use delightql_protocol::{
     Projection, ServerTerm, WireError,
 };
 use delightql_types::diagnostic::DuckDb;
+use delightql_types::DbValue;
 
 struct ResultState {
     columns: Vec<String>,
@@ -51,7 +49,7 @@ struct ResultState {
 
 /// The database behind the party: verified at connect, opened at first
 /// use. Lazy because dql runs TWO fatboy children on one file per
-/// session (the idle spare + the mount's worker, REPORT-T-P2 §C) and a
+/// session (the idle spare + the mount's worker) and a
 /// writable open takes DuckDB's exclusive lock — eager opens would make
 /// the spare starve the worker. Pinned by
 /// `connect_does_not_take_the_file_lock`.
@@ -75,10 +73,9 @@ impl DuckParty {
         Self::connect_mode(db_path, false)
     }
 
-    /// Connect READ-ONLY: the pre-write-mode posture, kept as an
-    /// explicit opt-in. Read-only opens can share one file across
-    /// processes (all openers must be read-only — P3 §C); the engine
-    /// refuses every write. Pinned by
+    /// Connect READ-ONLY, an explicit opt-in. Read-only opens can share
+    /// one file across processes (all openers must be read-only); the
+    /// engine refuses every write. Pinned by
     /// `connect_readonly_still_refuses_writes`.
     pub fn connect_readonly(db_path: &str) -> Result<Self, String> {
         Self::connect_mode(db_path, true)
@@ -150,7 +147,7 @@ impl DuckParty {
         let exec_ms = started.elapsed().as_millis() as u64;
 
         // DML/DDL with no result columns: the spec-appendix relation.
-        let (columns, rows) = match shape_result(result) {
+        let (columns, cells) = match shape_result(result) {
             Ok(cr) => cr,
             Err(message) => return error(DuckDb::Engine { message }),
         };
@@ -170,16 +167,11 @@ impl DuckParty {
             })
             .collect();
 
-        let cells: VecDeque<Vec<Cell>> = rows
-            .into_iter()
-            .map(|row| row.into_iter().map(|v| Some(v.into_bytes())).collect())
-            .collect();
-
         self.handles.insert(
             handle.clone(),
             ResultState {
                 columns,
-                rows: cells,
+                rows: cells.into(),
                 exec_ms,
             },
         );
@@ -236,21 +228,24 @@ impl DuckParty {
     }
 }
 
-/// Shape an executor result into the relay's (columns, rows) relation.
+/// Shape an executor result into the relay's (columns, cells) relation.
 ///
-/// A result WITH columns passes through unchanged. A result with NO
-/// columns is a DML/DDL outcome and becomes the spec-appendix
-/// `affected_rows` relation — from the executor's count. Note that
+/// A result WITH columns passes through, each value as its wire cell. A
+/// result with NO columns is a DML/DDL outcome and becomes the
+/// spec-appendix `affected_rows` relation — from the executor's count. Note that
 /// today's DuckDB `execute_query` surfaces DML counts as a `Count`
 /// column (so DML takes the pass-through arm) and NEVER populates
 /// `affected_rows`; if the no-columns arm is reached without a count,
 /// that is a LOUD error — fabricating 0 would let the receipts
 /// feature read a YES as a NO and silently skip downstream work.
 /// Pinned by `missing_affected_count_is_a_loud_error`.
-fn shape_result(result: QueryResult) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
+fn shape_result(result: QueryResult) -> Result<(Vec<String>, Vec<Vec<Cell>>), String> {
     if result.columns.is_empty() {
         match result.affected_rows {
-            Some(n) => Ok((vec!["affected_rows".to_string()], vec![vec![n.to_string()]])),
+            Some(n) => Ok((
+                vec!["affected_rows".to_string()],
+                vec![vec![Some(n.to_string().into_bytes())]],
+            )),
             None => Err(
                 "executor returned no result columns and no affected-rows count; \
                  refusing to fabricate affected_rows = 0"
@@ -258,7 +253,12 @@ fn shape_result(result: QueryResult) -> Result<(Vec<String>, Vec<Vec<String>>), 
             ),
         }
     } else {
-        Ok((result.columns, result.rows))
+        let cells = result
+            .rows
+            .into_iter()
+            .map(|row| row.into_iter().map(DbValue::into_wire_bytes).collect())
+            .collect();
+        Ok((result.columns, cells))
     }
 }
 
@@ -422,7 +422,7 @@ mod tests {
         let populated = QueryResult::new(vec![], vec![]).with_affected_rows(3);
         let (columns, rows) = shape_result(populated).expect("populated count must shape");
         assert_eq!(columns, vec!["affected_rows".to_string()]);
-        assert_eq!(rows, vec![vec!["3".to_string()]]);
+        assert_eq!(rows, vec![vec![Some(b("3"))]]);
     }
 
     /// DuckDB surfaces DML counts as a `Count` column through
@@ -443,7 +443,150 @@ mod tests {
         );
         let (columns, rows) = shape_result(result).expect("Count relation passes through");
         assert_eq!(columns, vec!["Count".to_string()]);
-        assert_eq!(rows, vec![vec!["1".to_string()]]);
+        assert_eq!(rows, vec![vec![Some(b("1"))]]);
+    }
+
+    /// Every cell of `sql`'s result, after `setup` ran on the same
+    /// in-memory party, as the wire carries it.
+    fn wire_cells(setup: &[&str], sql: &str) -> Vec<Vec<Cell>> {
+        fn drain<T: delightql_protocol::Transport>(
+            session: &mut delightql_protocol::Session<T>,
+            rows_o: delightql_protocol::AgreedOrientation,
+            statement: &str,
+        ) -> Vec<Vec<Cell>> {
+            let QueryResponse::Header { handle, .. } = session.query(b(statement)).unwrap() else {
+                panic!("{statement} must answer")
+            };
+            let mut rows = Vec::new();
+            loop {
+                match session
+                    .fetch(&handle, Projection::All, 100, rows_o)
+                    .unwrap()
+                {
+                    FetchResponse::Data { cells } => rows.extend(cells),
+                    FetchResponse::End => break,
+                    other => panic!("{statement}: expected Data or End, got {:?}", other),
+                }
+            }
+            session.close(handle).unwrap();
+            rows
+        }
+        let party = DuckParty::connect(":memory:").unwrap();
+        let client = RelayClient::new(DirectTransport::new(party));
+        let VersionResult::Accepted(mut session) = client
+            .version(
+                1_000_000,
+                delightql_protocol::PROTOCOL_VERSION.to_vec(),
+                300_000,
+                vec![Orientation::Rows],
+            )
+            .unwrap()
+        else {
+            panic!("handshake should succeed")
+        };
+        let rows_o = session.agreed_orientation(Orientation::Rows).unwrap();
+        for statement in setup {
+            drain(&mut session, rows_o, statement);
+        }
+        drain(&mut session, rows_o, sql)
+    }
+
+    /// The kinds the core relay's own routes carry, in the same order:
+    /// absent, the text that spells absence, empty text, an integer, a
+    /// real, a blob whose bytes read as text, and a blob that is not text.
+    /// Absence is the one spelling of SQL NULL on the wire.
+    #[test]
+    fn every_value_kind_reaches_the_wire_as_itself() {
+        let cells = wire_cells(
+            &[],
+            "SELECT NULL AS absent, 'NULL' AS text_null, '' AS empty, 7 AS whole, \
+             CAST(0.5 AS DOUBLE) AS fractional, CAST('NULL' AS BLOB) AS blob_text, \
+             '\\x00\\x01\\xFF'::BLOB AS blob_bytes",
+        );
+        assert_eq!(
+            cells,
+            vec![vec![
+                None,
+                Some(b("NULL")),
+                Some(Vec::new()),
+                Some(b("7")),
+                Some(b("0.5")),
+                Some(b("NULL")),
+                Some(vec![0x00, 0x01, 0xff]),
+            ]]
+        );
+    }
+
+    /// The row the CLI's compile-stage inspection reads, in both of its
+    /// shapes: a compilation leaves `error` and `error_message` absent, a
+    /// refusal leaves `representation` absent. A present `NULL` text in
+    /// either absent field reads as the other shape.
+    #[test]
+    fn the_inspection_rows_keep_their_absent_fields_absent() {
+        assert_eq!(
+            wire_cells(
+                &[],
+                "SELECT 'SELECT 1 AS x' AS representation, NULL AS error, NULL AS error_message"
+            ),
+            vec![vec![Some(b("SELECT 1 AS x")), None, None]]
+        );
+        assert_eq!(
+            wire_cells(
+                &[],
+                "SELECT NULL AS representation, 'delightql-error://semantic/resolution/table' AS error, \
+                 'Table not found: nosuch' AS error_message"
+            ),
+            vec![vec![
+                None,
+                Some(b("delightql-error://semantic/resolution/table")),
+                Some(b("Table not found: nosuch")),
+            ]]
+        );
+    }
+
+    /// Stored values keep the same distinctions, in a typed column: a
+    /// NULL, the text `NULL`, empty text and ordinary text are four
+    /// different cells.
+    #[test]
+    fn stored_null_text_null_and_empty_text_stay_distinct() {
+        let cells = wire_cells(
+            &[
+                "CREATE TABLE t (n INTEGER, v VARCHAR)",
+                "INSERT INTO t VALUES (1, NULL), (2, 'NULL'), (3, ''), (4, 'x')",
+            ],
+            "SELECT v FROM t ORDER BY n",
+        );
+        assert_eq!(
+            cells,
+            vec![
+                vec![None],
+                vec![Some(b("NULL"))],
+                vec![Some(Vec::new())],
+                vec![Some(b("x"))]
+            ]
+        );
+    }
+
+    /// Numbers wider than 64 bits, exact decimals and enums reach the wire
+    /// as the engine's values: the digits of the number, the decimal's own
+    /// spelling with its scale, the enum's label.
+    #[test]
+    fn wide_numbers_decimals_and_enums_keep_the_engines_values() {
+        let cells = wire_cells(
+            &[],
+            "SELECT CAST('9223372036854775808' AS HUGEINT), CAST('18446744073709551615' AS UBIGINT), \
+             CAST('2' AS DECIMAL(4,2)), 1.5, CAST('b' AS ENUM('a', 'b'))",
+        );
+        assert_eq!(
+            cells,
+            vec![vec![
+                Some(b("9223372036854775808")),
+                Some(b("18446744073709551615")),
+                Some(b("2.00")),
+                Some(b("1.5")),
+                Some(b("b")),
+            ]]
+        );
     }
 
     #[test]
@@ -479,11 +622,10 @@ mod tests {
         let mgr = DuckDBConnectionManager::new_file_readonly(path.to_str().unwrap()).unwrap();
         let mut ex = DuckDBExecutorImpl::new(&mgr);
         let result = ex.execute_query(sql).unwrap();
-        result.rows[0][0].clone()
+        result.rows[0][0].as_wire_text().expect("a present value")
     }
 
-    /// E-T3b RED: DuckDB is ruled WRITABLE (EFFECTS-ON-TARGETS-PLAN §1
-    /// finding 2). A plain INSERT through the party against a FILE
+    /// DuckDB is WRITABLE: a plain INSERT through the party against a FILE
     /// connection must succeed and persist across a reopen.
     #[test]
     fn file_insert_persists_across_reopen() {
@@ -496,8 +638,8 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// E-T3b RED companion: CREATE TABLE (durable DDL) through the party
-    /// persists across a reopen.
+    /// CREATE TABLE (durable DDL) through the party persists across a
+    /// reopen.
     #[test]
     fn file_create_table_persists_across_reopen() {
         let path = temp_db();
@@ -528,8 +670,8 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// E-T3b: the explicit read-only opt-in keeps the old posture —
-    /// the engine refuses the write; reads still work.
+    /// The explicit read-only opt-in: the engine refuses the write;
+    /// reads still work.
     #[test]
     fn connect_readonly_still_refuses_writes() {
         let path = temp_db();
@@ -547,10 +689,10 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// E-T3b, the double-spawn constraint: one dql session spawns TWO
+    /// The double-spawn constraint: one dql session spawns TWO
     /// fatboy children on the same file (the idle spare from
-    /// make_connection plus the mount's worker — REPORT-T-P2 §C), and a
-    /// writable open takes DuckDB's EXCLUSIVE lock (P3 §C). So `connect`
+    /// make_connection plus the mount's worker), and a
+    /// writable open takes DuckDB's EXCLUSIVE lock. So `connect`
     /// must NOT open the file; the first Query does. Pin: two live
     /// parties on one file, and the one that actually speaks can write.
     #[test]

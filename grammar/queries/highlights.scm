@@ -75,6 +75,7 @@
 (separator) @punctuation.special
 (singleton_sigil) @punctuation.special
 (binary_op) @operator
+(unary_negation "-" @operator)
 (cmp_op) @operator
 
 ; ---- anaphors ---------------------------------------------------------------

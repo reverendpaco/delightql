@@ -16,8 +16,7 @@ answers YES -- at least one row was affected; the empty relation answers
 NO. There is no `success = false` row, and failure aborts rather than
 encoding itself as data. DML receipts declare no `returned` payload, so
 unwrapping one (`!>` or `.returned(*)`) is a category error -- the receipt
-continues through `|>`. The full receipt algebra is normative in
-`SEMANTICS/effect-algebra-law.md` §3.
+continues through `|>`.
 
 ```delightql
 employee!!(*)

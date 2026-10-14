@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-// SqlParty — Back-End Seam (Epoch 6)
+// SqlParty — Back-End Seam
 //
 // Receives raw SQL, executes it against rusqlite with a live cursor,
 // and streams results in batches through protocol terms. No full
@@ -29,15 +29,6 @@ mod tests;
 
 const BATCH_SIZE: usize = 1024;
 
-/// Undeclared-column descriptor election window. An undeclared column
-/// (expression, aggregate, CTE result — sqlite reports no decl_type) elects
-/// its storage class from its FIRST NON-NULL value; we buffer/scan at most
-/// this many leading rows looking for one. A column with no non-NULL value
-/// inside the window declares nothing (stays strings downstream). Bounding
-/// the peek is what preserves streaming — a full scan (Change 6 option (c))
-/// was rejected for exactly that reason.
-const DESCRIPTOR_PEEK_ROWS: usize = 64;
-
 // --- StreamBatch ---
 
 enum StreamBatch {
@@ -64,6 +55,7 @@ pub struct SqlParty {
 }
 
 use delightql_backends::sqlite::error::engine_refusal as engine_error;
+use delightql_backends::sqlite::result;
 
 /// Append the DQL-side remedy to an engine message that has one, keeping
 /// the identity the engine's code determined.
@@ -92,18 +84,6 @@ fn error_term(diagnostic: DelightQLError) -> ServerTerm {
     ServerTerm::Error(WireError::of(&diagnostic))
 }
 
-/// Convert a sqlite value to a wire cell plus the engine's storage class
-/// ("" for NULL — a null declares nothing about its column).
-fn value_to_cell(val: rusqlite::types::Value) -> (Cell, &'static str) {
-    match val {
-        rusqlite::types::Value::Null => (None, ""),
-        rusqlite::types::Value::Integer(n) => (Some(n.to_string().into_bytes()), "INTEGER"),
-        rusqlite::types::Value::Real(f) => (Some(f.to_string().into_bytes()), "REAL"),
-        rusqlite::types::Value::Text(s) => (Some(s.into_bytes()), "TEXT"),
-        rusqlite::types::Value::Blob(b) => (Some(b), "BLOB"),
-    }
-}
-
 impl SqlParty {
     pub fn new(connection: Arc<Mutex<rusqlite::Connection>>) -> Self {
         SqlParty {
@@ -126,7 +106,6 @@ impl SqlParty {
             }
         };
 
-        // Bounded channel: 2 batches of backpressure
         let (tx, rx) = mpsc::sync_channel::<StreamBatch>(2);
         // Oneshot for column metadata (sync handshake)
         let (col_tx, col_rx) =
@@ -171,16 +150,7 @@ impl SqlParty {
             }
 
             // Query: extract column names and declared types, then stream rows.
-            let columns: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
-            let mut declared_types: Vec<String> = (0..stmt.column_count())
-                .map(|i| {
-                    stmt.columns()
-                        .get(i)
-                        .and_then(|c| c.decl_type())
-                        .unwrap_or("")
-                        .to_string()
-                })
-                .collect();
+            let (columns, declared_types) = result::heading(&stmt);
 
             let mut rows = match stmt.query([]) {
                 Ok(r) => r,
@@ -190,48 +160,23 @@ impl SqlParty {
                 }
             };
 
-            // decl_type only exists for real table columns; expressions,
-            // aggregates, and anonymous tables (SELECT 1 AS x) report
-            // none, which downstream renders as stringly JSON. For those
-            // columns each elects its descriptor from its FIRST NON-NULL
-            // value — the engine's own storage class for that value, not a
-            // parsing heuristic. NULL declares nothing, so a NULL-leading
-            // column does not inherit "" from row 0. Electing on row 0
-            // regardless would make `_(x @ 5; null)` and `_(x @ null; 5)`
-            // type differently — the same relation, typed by row order.
-            //
-            // Election is bounded: buffer at most DESCRIPTOR_PEEK_ROWS rows
-            // looking for each undeclared column's first non-NULL; a column
-            // with none in that window declares nothing (stays strings).
-            // Per-column-independent — column A may elect on row 1 while B
-            // elects on row 7 — and we stop the moment the last undeclared
-            // column elects (early exit: the all-non-NULL common case buffers
-            // exactly one row, as before). Streaming is preserved: after the
-            // window closes the buffered rows flush and the rest flows through.
-            // A genuinely mixed column stays order-dependent; the CLI's
-            // round-trip guard still demotes any per-value mismatch to a string.
-            let mut needs_election: Vec<bool> =
-                declared_types.iter().map(|d| d.is_empty()).collect();
-            let mut unelected = needs_election.iter().filter(|&&b| b).count();
-
+            // An undeclared column elects its descriptor over the leading
+            // rows (`result::Election`); those rows are held back until the
+            // election settles, then flush ahead of the rest. The window
+            // bounds what is held: the all-non-NULL common case holds one
+            // row, and streaming is kept.
+            let mut election = result::Election::new(declared_types);
             let mut buffer: VecDeque<Vec<Cell>> = VecDeque::new();
             let mut stream_done = false;
-            while unelected > 0 && buffer.len() < DESCRIPTOR_PEEK_ROWS {
-                match rows.next() {
-                    Ok(Some(row)) => {
-                        let ncols = row.as_ref().column_count();
-                        let mut cells: Vec<Cell> = Vec::with_capacity(ncols);
-                        for i in 0..ncols {
-                            let val: rusqlite::types::Value = row.get_unwrap(i);
-                            let (cell, storage_class) = value_to_cell(val);
-                            if needs_election[i] && !storage_class.is_empty() {
-                                declared_types[i] = storage_class.to_string();
-                                needs_election[i] = false;
-                                unelected -= 1;
-                            }
-                            cells.push(cell);
-                        }
-                        buffer.push_back(cells);
+            let mut refused = None;
+            while !election.settled() {
+                match rows
+                    .next()
+                    .and_then(|row| row.map(result::row_cells).transpose())
+                {
+                    Ok(Some(read)) => {
+                        election.observe(&read);
+                        buffer.push_back(read.into_iter().map(|(cell, _)| cell).collect());
                     }
                     Ok(None) => {
                         stream_done = true;
@@ -239,17 +184,18 @@ impl SqlParty {
                     }
                     Err(e) => {
                         // First-step failure: headers go out, then the error —
-                        // same shape a mid-stream step failure has always had.
-                        if col_tx.send(Ok((columns, declared_types))).is_err() {
-                            return;
-                        }
-                        let _ = tx.send(StreamBatch::Error(engine_error(e)));
-                        return;
+                        // same shape as a mid-stream step failure.
+                        refused = Some(e);
+                        break;
                     }
                 }
             }
-            if col_tx.send(Ok((columns, declared_types))).is_err() {
+            if col_tx.send(Ok((columns, election.descriptors()))).is_err() {
                 return; // receiver dropped
+            }
+            if let Some(e) = refused {
+                let _ = tx.send(StreamBatch::Error(engine_error(e)));
+                return;
             }
 
             loop {
@@ -262,15 +208,12 @@ impl SqlParty {
                     }
                 }
                 while !stream_done && batch.len() < BATCH_SIZE {
-                    match rows.next() {
-                        Ok(Some(row)) => {
-                            let ncols = row.as_ref().column_count();
-                            let mut cells: Vec<Cell> = Vec::with_capacity(ncols);
-                            for i in 0..ncols {
-                                let val: rusqlite::types::Value = row.get_unwrap(i);
-                                cells.push(value_to_cell(val).0);
-                            }
-                            batch.push(cells);
+                    match rows
+                        .next()
+                        .and_then(|row| row.map(result::row_cells).transpose())
+                    {
+                        Ok(Some(read)) => {
+                            batch.push(read.into_iter().map(|(cell, _)| cell).collect());
                         }
                         Ok(None) => stream_done = true,
                         Err(e) => {
@@ -310,7 +253,6 @@ impl SqlParty {
             }
         };
 
-        // Create handle
         let handle_id = self.next_handle_id;
         self.next_handle_id += 1;
         let handle: Handle = format!("sql{}", handle_id).into_bytes();
@@ -386,7 +328,6 @@ impl SqlParty {
             }
         }
 
-        // Drain up to count rows from buffer
         let n = std::cmp::min(count, state.buffer.len());
         if n == 0 {
             return ServerTerm::End;

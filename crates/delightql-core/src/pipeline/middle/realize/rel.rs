@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! The base rules over relation nodes: reads (B1, B12), anonymous tables
-//! (B2), row stages and reductions (B5, B6), orderings and bounds (B7), set
-//! operations (B8), reflection (B9) and applications (B15). Each realizes
-//! one node as one FROM item whose columns follow the node's heading.
+//! The base rules over relation nodes: reads, anonymous tables, row stages
+//! and reductions, orderings and bounds, set operations, reflection and
+//! applications. Each realizes one node as one FROM item whose columns
+//! follow the node's heading.
 
 use super::frame::{Enclosing, Env, Key, Private, Table};
 use super::run::Rows;
@@ -126,7 +126,7 @@ impl Realizer<'_, '_> {
         }
     }
 
-    /// B1, B12: a read of a catalog relation or of a relation built in the
+    /// A read of a catalog relation or of a relation built in the
     /// statement, under the access its parens ask for.
     fn read(
         &mut self,
@@ -414,14 +414,22 @@ impl Realizer<'_, '_> {
         })
     }
 
-    /// B2: an anonymous table, one SELECT per row; a repeated header binder
+    /// An anonymous table, one SELECT per row; a repeated header binder
     /// filters its cell against the first by its stored class, and a
     /// disregarded cell is written and published by nothing.
     fn lit(&mut self, header: &[HeaderSlot], rows: &[Vec<ExprId>], outer: &Enclosing, lift: bool) -> Result<(Table, Vec<Lifted>)> {
         // DECISION(literal): one SELECT per row, unioned.
         let at = self.out.scope(None);
         let cells: Vec<ColId> = header.iter().map(|_| self.out.column(at, None)).collect();
-        let union = self.bounded_union(at, &cells, rows.len(), |this, scope, publish, ri| {
+        // No row: the columns, under a condition no row satisfies.
+        let union = if rows.is_empty() {
+            let items = cells
+                .iter()
+                .map(|c| SelectItem::expression_with_alias(SqlExpr::Literal(crate::pipeline::middle::facade::LiteralValue::Null), *c))
+                .collect();
+            self.select_at(at, items, Vec::new(), vec![impossible()], None, Vec::new(), None, false)?
+        } else {
+            self.bounded_union(at, &cells, rows.len(), |this, scope, publish, ri| {
             let row = &rows[ri];
             // A literal row is a row: a value its cells may not hold where
             // they stand is computed beneath that row alone.
@@ -437,7 +445,8 @@ impl Realizer<'_, '_> {
                 });
             }
             this.select_at(scope, items, staged.frame.from.into_iter().collect(), staged.filter, None, Vec::new(), None, false)
-        })?;
+            })?
+        };
         let table = Table {
             from: TableExpression::subquery(union, at),
             cols: cells.clone(),
@@ -525,7 +534,7 @@ impl Realizer<'_, '_> {
         })
     }
 
-    /// B5, B6: one stage per pipe over the run it consumes.
+    /// One stage per pipe over the run it consumes.
     fn pipe(&mut self, input: RelId, op: &PipeOp, outer: &Enclosing) -> Result<Table> {
         let (rows, values, group, distinct) = self.pipe_values(input, op, outer)?;
         self.publish(rows, values, group, distinct, Vec::new(), None)
@@ -726,7 +735,7 @@ impl Realizer<'_, '_> {
         Ok(out)
     }
 
-    /// B7: an ordering, with the bound that consumes it. The ordering's
+    /// An ordering, with the bound that consumes it. The ordering's
     /// keys travel past the heading, for the consumer that reads them.
     fn order(&mut self, r: RelId, input: RelId, keys: &[OrderKey], bound: Option<&Bound>, outer: &Enclosing) -> Result<Table> {
         let graph = self.graph;
@@ -778,7 +787,7 @@ impl Realizer<'_, '_> {
         Ok(table)
     }
 
-    /// B8: a bag union of the two arms, each projected to the stored
+    /// A bag union of the two arms, each projected to the stored
     /// alignment, a missing side NULL. A correlated step keeps, of each arm,
     /// the rows the stored correlation matches in the other arm (`EXISTS`
     /// over the stored pairs in the stored class), each with its
@@ -934,7 +943,7 @@ impl Realizer<'_, '_> {
         }
     }
 
-    /// B8: minus as the anti-semijoin: each left row whose matched pairs no
+    /// Minus as the anti-semijoin: each left row whose matched pairs no
     /// right row matches in the stored class, its multiplicity kept, the
     /// left arm's whole heading published; never `EXCEPT` or `EXCEPT ALL`.
     /// A pair whose sides are stored apart matches only where both are
@@ -1116,7 +1125,7 @@ impl Realizer<'_, '_> {
         })
     }
 
-    /// B9: one row per displayed position of the input heading: the scope
+    /// One row per displayed position of the input heading: the scope
     /// of the member it comes from, its published name (a drawn one when it
     /// answers to none), and its ordinal.
     fn meta(&mut self, input: RelId) -> Result<Table> {
@@ -1257,9 +1266,9 @@ impl Realizer<'_, '_> {
 
     /// THE STAGING CONTRACT of a step: what must be computed below the
     /// stage that realizes it, whichever road realizes it (an ordinary
-    /// stage, B5–B7, or a dependent member's, R3): each value no clause of
+    /// stage, or a dependent member's): each value no clause of
     /// that stage may hold (`needs_row`), and the nested levels of each
-    /// collection a reduction makes (G3b). Every road meets it here and
+    /// collection a reduction makes. Every road meets it here and
     /// stages nothing else for the step's values.
     pub(super) fn staged_for(&mut self, rows: Rows, step: Step<'_>, outer: &Enclosing) -> Result<Rows> {
         let (windows, values) = step.values(self.graph);
@@ -1565,7 +1574,7 @@ impl Realizer<'_, '_> {
 /// nested relation, added to `out` once.
 fn group_values(graph: &crate::pipeline::middle::core::graph::Graph, e: ExprId, late: &[ExprId], out: &mut Vec<ExprId>) {
     use crate::pipeline::middle::core::node::walk::{of_expr, Child};
-    if late.contains(&e) || (reduces(graph, e) && !matches!(graph.expr(e).kind(), ExprKind::Infix(..) | ExprKind::Case { .. } | ExprKind::Argument { .. } | ExprKind::Crossed(_) | ExprKind::Construct { .. } | ExprKind::Path { .. } | ExprKind::Across(_)))
+    if late.contains(&e) || (reduces(graph, e) && !matches!(graph.expr(e).kind(), ExprKind::Infix(..) | ExprKind::Negate(_) | ExprKind::Case { .. } | ExprKind::Argument { .. } | ExprKind::Crossed(_) | ExprKind::Construct { .. } | ExprKind::Path { .. } | ExprKind::Across(_)))
     {
         if !out.contains(&e) {
             out.push(e);

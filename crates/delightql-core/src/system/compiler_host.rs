@@ -43,43 +43,12 @@ impl crate::host::CompilerHost for DelightQLSystem {
         self.capabilities
     }
 
-    fn stated_dialect(&self) -> Result<Option<crate::pipeline::generator::SqlDialect>> {
-        let conn = self.lock_bootstrap("Failed to acquire bootstrap lock to read the dialect")?;
-        crate::settings::stated_dialect(&conn)
-    }
-
-    fn connection_dialects(&self) -> Result<Vec<crate::pipeline::generator::SqlDialect>> {
-        // The ids are read under the lock and released before each is
-        // judged: the per-connection judgment takes the lock itself.
-        let ids: Vec<i64> = {
-            let conn =
-                self.lock_bootstrap("Failed to acquire bootstrap lock to list connections")?;
-            let mut statement = conn
-                .prepare("SELECT id FROM connection ORDER BY id")
-                .map_err(|e| Runtime::catalog("list connections", e.to_string()))?;
-            let ids = statement
-                .query_map([], |row| row.get(0))
-                .and_then(|rows| rows.collect::<rusqlite::Result<Vec<i64>>>())
-                .map_err(|e| Runtime::catalog("list connections", e.to_string()))?;
-            ids
-        };
-        let mut dialects = vec![DelightQLSystem::dialect_for_connection(self, None)];
-        for id in ids {
-            let dialect = DelightQLSystem::dialect_for_connection(self, Some(id));
-            if !dialects.contains(&dialect) {
-                dialects.push(dialect);
-            }
-        }
-        Ok(dialects)
-    }
-
     fn aggregate_catalog(
         &self,
     ) -> Result<Arc<crate::pipeline::aggregate_catalog::AggregateCatalog>> {
         use crate::pipeline::aggregate_catalog::{select_rows, AggregateCatalog, AggregateRow};
         let rows = {
-            let conn =
-                self.lock_bootstrap("Failed to acquire bootstrap lock for the aggregate catalog")?;
+            let conn = &self.bootstrap_connection;
             let mut statement = conn
                 .prepare_cached(&select_rows("aggregates"))
                 .map_err(|e| Runtime::catalog("read the aggregate catalog", e.to_string()))?;
@@ -103,8 +72,7 @@ impl crate::host::CompilerHost for DelightQLSystem {
     fn type_classes(&self) -> Result<Arc<crate::pipeline::type_classes::TypeClasses>> {
         use crate::pipeline::type_classes::{select_rows, TypeClassRow, TypeClasses};
         let rows = {
-            let conn =
-                self.lock_bootstrap("Failed to acquire bootstrap lock for the type classes")?;
+            let conn = &self.bootstrap_connection;
             let mut statement = conn
                 .prepare_cached(&select_rows("type_classes"))
                 .map_err(|e| Runtime::catalog("read the type classes", e.to_string()))?;
@@ -125,7 +93,7 @@ impl crate::host::CompilerHost for DelightQLSystem {
     }
 
     fn dialect_pack(&self) -> Result<Arc<crate::pipeline::dialect_pack::DialectPack>> {
-        let conn = self.lock_bootstrap("Failed to acquire bootstrap lock for dialect pack")?;
+        let conn = &self.bootstrap_connection;
         let pack = crate::pipeline::dialect_pack::DialectPack::load(&conn).map_err(|error| {
             Runtime::catalog(
                 format!("Failed to load dialect pack: {error}"),
@@ -137,16 +105,13 @@ impl crate::host::CompilerHost for DelightQLSystem {
 
     fn definition_catalog(
         &self,
-        operation: &str,
-    ) -> Result<Box<dyn crate::definition_catalog::DefinitionCatalog + '_>> {
-        let guard = self.lock_bootstrap(operation)?;
-        Ok(Box::new(
-            crate::definition_catalog::LockedDefinitionCatalog::new(guard),
-        ))
+        _operation: &str,
+    ) -> Result<&dyn crate::definition_catalog::DefinitionCatalog> {
+        Ok(&self.bootstrap_connection)
     }
 
     fn namespace_kind(&self, namespace: &str) -> Result<Option<crate::namespace::NamespaceKind>> {
-        let conn = self.lock_bootstrap("Failed to acquire bootstrap lock")?;
+        let conn = &self.bootstrap_connection;
         let kind: Option<Option<String>> = conn
             .query_row(
                 "SELECT kind FROM namespace WHERE fq_name = ?1",
@@ -162,7 +127,7 @@ impl crate::host::CompilerHost for DelightQLSystem {
     }
 
     fn query_session_catalog(&self, sql: &str) -> Result<crate::host::HostQueryResult> {
-        let conn = self.lock_bootstrap("Bootstrap lock")?;
+        let conn = &self.bootstrap_connection;
         let mut statement = conn
             .prepare(sql)
             .map_err(|error| session_catalog_engine_error("Bootstrap prepare", error))?;

@@ -12,11 +12,11 @@ use crate::pipeline::middle::core::heading::Name;
 use crate::pipeline::middle::core::ids::RelId;
 use crate::pipeline::middle::core::instance::Actual;
 use crate::pipeline::middle::core::node::effect::{
-    CreatedSpec, EffectSpec, ReceiptCell, RowMode, Terminal, Verdict, WriteSpec,
+    CreatedSpec, EffectSpec, ReceiptCell, RowMode, Standing, Terminal, Verdict, WriteSpec,
 };
 use crate::pipeline::middle::core::node::rel::{AccessSpec, HeaderSpec, SlotSpec};
 use crate::pipeline::middle::core::node::run::{MemberSpec, MergeRequest, OpenRun};
-use crate::pipeline::middle::core::node::{Item, Naming, PipeOp, Route, SetOpKind};
+use crate::pipeline::middle::core::node::{Arms, Item, Naming, PipeOp, Route, SetOpKind};
 use crate::pipeline::middle::core::refuse::{self, Refusal};
 use crate::pipeline::middle::select::{BareChoice, Made, Referent};
 use crate::pipeline::middle::facade::{
@@ -52,7 +52,7 @@ impl Elaborator<'_, '_> {
                 let physical = self.physical(&served)?;
                 let columns = self.catalog_columns(&served, &physical)?;
                 let identity = self.input.row_identity(&served, physical.connection, physical.schema.as_deref())?;
-                let typed = self.typed(&served, &physical);
+                let typed = self.typed(&served, &physical)?;
                 let access = self.access_spec(access, columns.len())?;
                 self.b.marked_catalog_read(
                     served.name().clone(),
@@ -423,11 +423,13 @@ impl Elaborator<'_, '_> {
         let creates = matches!(write, WriteSpec::Object(_));
         let rel = self.b.effect(EffectSpec {
             operation: operation.clone(),
+            standing: Standing::Directive {
+                transacts: directive.transacts,
+            },
             source,
             write,
             verdict,
             prints,
-            inputs: Vec::new(),
             receipt,
         })?;
         if creates {
@@ -532,6 +534,9 @@ impl Elaborator<'_, '_> {
         }
         self.b.effect(EffectSpec {
             operation: operation.clone(),
+            standing: Standing::Directive {
+                transacts: directive.transacts,
+            },
             source: Some(args),
             write: WriteSpec::Session {
                 directive: operation.trim_end_matches('!').to_string(),
@@ -539,7 +544,6 @@ impl Elaborator<'_, '_> {
             },
             verdict: Verdict::Reached,
             prints: false,
-            inputs: Vec::new(),
             receipt,
         })
     }
@@ -625,7 +629,14 @@ impl Elaborator<'_, '_> {
                 let width = self.displayed_width(rel);
                 if width < required || width > declared {
                     if !crate::pipeline::middle::core::decide::effect::acts(&self.b, rel).is_empty() {
-                        return Err(refuse::receipt_shape(operation, width, declared));
+                        let returned = !crate::pipeline::middle::core::heading::correspondence::answers_to(
+                            self.b.rel(rel).heading(),
+                            &Name::new("returned".to_string()),
+                        )
+                        .is_empty();
+                        let takes: Vec<&str> =
+                            facts.params.iter().filter(|p| !p.optional).map(|p| p.name.as_str()).collect();
+                        return Err(refuse::receipt_shape(operation, width, declared, returned, &takes));
                     }
                     return Err(refuse::session_arity(operation, width, required, declared));
                 }
@@ -700,6 +711,9 @@ impl Elaborator<'_, '_> {
         }
         self.b.effect(EffectSpec {
             operation: operation.clone(),
+            standing: Standing::Directive {
+                transacts: directive.transacts,
+            },
             source: Some(args),
             write: WriteSpec::Session {
                 directive: operation.trim_end_matches('!').to_string(),
@@ -707,7 +721,6 @@ impl Elaborator<'_, '_> {
             },
             verdict: Verdict::Reached,
             prints: false,
-            inputs: Vec::new(),
             receipt,
         })
     }
@@ -1040,11 +1053,11 @@ impl Elaborator<'_, '_> {
         receipt.push((Name::new("returned"), ReceiptCell::Interior(ledger)));
         self.b.effect(EffectSpec {
             operation: operation.to_string(),
+            standing: Standing::Invocation { inputs },
             source: None,
             write: WriteSpec::None,
             verdict: Verdict::Any(ledger),
             prints: false,
-            inputs,
             receipt,
         })
     }
@@ -1117,7 +1130,7 @@ impl Elaborator<'_, '_> {
         let mut bodies = bodies.into_iter();
         let mut ledger = bodies.next().ok_or_else(|| refuse::outside("an effect rule with no clause"))?;
         for body in bodies {
-            ledger = self.b.set_op(ledger, body, SetOpKind::Corresponding, None, crate::pipeline::middle::core::decide::setop::Gate::Closed)?;
+            ledger = self.b.set_op(ledger, body, SetOpKind::Corresponding, Arms::Clauses, None, crate::pipeline::middle::core::decide::setop::Gate::Closed)?;
         }
         let inputs = actuals
             .iter()
@@ -1243,7 +1256,7 @@ impl Elaborator<'_, '_> {
         let mut bodies = bodies.into_iter();
         let mut label = bodies.next().ok_or_else(|| refuse::elaboration_contract("an effect CTE with no clause"))?;
         for body in bodies {
-            label = self.b.set_op(label, body, SetOpKind::Corresponding, None, crate::pipeline::middle::core::decide::setop::Gate::Closed)?;
+            label = self.b.set_op(label, body, SetOpKind::Corresponding, Arms::Clauses, None, crate::pipeline::middle::core::decide::setop::Gate::Closed)?;
         }
         Ok(label)
     }
@@ -1266,7 +1279,7 @@ pub(super) enum Ending {
     Unruled(&'static str),
 }
 
-/// THE ENDING LAW, the new middle's one statement of it, judged on the
+/// THE ENDING LAW, the middle's one statement of it, judged on the
 /// written body where the rule is declared. A witness over the receipt
 /// (`(+)`, `(\+)`) is a structural step after it, so the body does not end
 /// in the receipt.
@@ -1321,7 +1334,7 @@ pub(super) fn judge_ending(rule: &str, chain: &Chain) -> Result<(), Refusal> {
     }
 }
 
-/// THE BODY LAWS ARE JUDGED WHERE THE RULE IS DECLARED, the new middle's one
+/// THE BODY LAWS ARE JUDGED WHERE THE RULE IS DECLARED, the middle's one
 /// statement of them for both necks: a consulted family when it is
 /// consulted, a query-local family at the statement that declares it,
 /// whether or not anything demands it. An effect family's clauses end in a

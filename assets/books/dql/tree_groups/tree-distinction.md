@@ -13,19 +13,9 @@ invoice(*)
 ```
 
 
-**Restriction:** Columns referenced in nested tree groups cannot also appear as
-explicit grouping columns:
-
-```{.delightql .bad}
-// INVALID: invoice_date appears in tree group and as grouping column
-invoice(*)
-  |> %( { billing_country, "invoices": ~> {invoice_id, invoice_date}, billing_city } as tree,
-        invoice_date
-          ~>
-        sum:(total) )
-```
-
-Columns not referenced in the tree may be added:
+Other grouping columns may stand beside the tree. Each one splits the groups
+further, so every tree holds only its own group's rows -- here, one tree per
+country, city and customer:
 ```delightql
 invoice(*)
   |> %( { billing_country, "invoices": ~> {invoice_id, invoice_date}, billing_city } as tree,

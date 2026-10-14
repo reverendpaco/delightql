@@ -153,12 +153,12 @@ impl Realizer<'_, '_> {
         if !matches!(join, JoinType::Inner | JoinType::Left) {
             return Err(self.uncovered("a table function member preserved by its join"));
         }
-        let (name, args, columns, access) = (name.clone(), args.clone(), columns.clone(), access.clone());
+        let (name, args, columns) = (name.clone(), args.clone(), columns.clone());
         let (rows, function, cols) = self.function_beside(rows, &name, &args, &columns, outer)?;
         let Rows { frame, filter } = rows;
         let mut env = frame.env;
         let b = m.binder();
-        let (bound, required) = self.function_access(m.rel(), &cols, &access, &env, outer)?;
+        let (bound, required) = self.function_access(m.rel(), &cols, access, &env, outer)?;
         for (i, value) in bound.into_iter().enumerate() {
             env.bind(Key::Col(b, i as u16), value);
         }

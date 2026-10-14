@@ -66,18 +66,8 @@ fn load_pages() -> Result<Vec<Page>> {
     Ok(pages)
 }
 
-pub fn handle_man(name_tokens: &[String], dump: Option<&std::path::Path>) -> Result<()> {
+pub fn handle_man(name_tokens: &[String]) -> Result<()> {
     let pages = load_pages()?;
-
-    if let Some(dir) = dump {
-        std::fs::create_dir_all(dir)?;
-        for p in &pages {
-            let path = dir.join(format!("{}.{}", p.name, p.section));
-            std::fs::write(&path, &p.troff)?;
-            println!("{}", path.display());
-        }
-        return Ok(());
-    }
 
     // Grammar: leading numeric token = section (no page is named with
     // digits); remaining tokens hyphen-join; empty = dql itself.
@@ -118,7 +108,7 @@ pub fn handle_man(name_tokens: &[String], dump: Option<&std::path::Path>) -> Res
     render(page)
 }
 
-/// The ruled fallback chain: man <path> → groff -man -Tutf8 <path> →
+/// The fallback chain: man <path> → groff -man -Tutf8 <path> →
 /// plain text derived from burned troff. A temp file rather than stdin so
 /// BSD/macOS man works
 /// (no -l, no stdin), and so the pager keeps the terminal on stdin. A

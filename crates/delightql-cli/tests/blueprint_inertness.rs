@@ -9,10 +9,6 @@
 //! sequence at its first error, so the corpus pins the refusal; these
 //! tests drive the real `dql` binary against persisted files and inspect
 //! the files afterwards, the only way to see what the refusal left behind.
-//!
-//! Companion pins: blind_deep_20260907 cells 11/12 (the refusals),
-//! companion_linear--78/--80 (a source, and a target, nested inside the
-//! archive), --79/--81 (positive controls).
 
 use std::io::Write;
 use std::path::Path;
@@ -119,10 +115,6 @@ fn assert_main_intact(db: &Path) {
 /// inertness badge and leave the fresh target empty. A fresh target is
 /// the discriminating input: against `main` a table-exists clash would
 /// refuse for the wrong reason.
-///
-/// RED-BEFORE: the source admission excluded data/system/container kinds
-/// and never asked the inertness authority, so the archive root (kind
-/// `blueprint`) materialized `items` with rows 1,2,3 into the fresh file.
 #[test]
 fn refused_reimprint_leaves_the_fresh_target_empty() {
     let tmp = tempfile::tempdir().unwrap();
@@ -160,10 +152,6 @@ fn refused_reimprint_leaves_the_fresh_target_empty() {
 /// `imprint_replace!` from the archive back into its own target must refuse
 /// without dropping or recreating anything: the lawfully imprinted table
 /// keeps its rows, and the marker survives.
-///
-/// RED-BEFORE: replace-mode admitted the archive as a source, dropped
-/// `items`, recreated it from the archived rule, and re-archived the
-/// archive as `main::_1_blueprint`.
 #[test]
 fn refused_replace_leaves_the_target_data_untouched() {
     let tmp = tempfile::tempdir().unwrap();
@@ -190,10 +178,6 @@ fn refused_replace_leaves_the_target_data_untouched() {
 /// relocated into the archive with it and keeps its own `lib` kind. It is
 /// inert by ancestry, and imprinting it into a fresh target must refuse
 /// and create nothing there.
-///
-/// RED-BEFORE: the child passed the kind check, materialized `subs` with
-/// rows 7,8 into the fresh file, and was moved out of the archive under a
-/// blueprint of the fresh target.
 #[test]
 fn refused_nested_source_leaves_the_fresh_target_empty() {
     let tmp = tempfile::tempdir().unwrap();

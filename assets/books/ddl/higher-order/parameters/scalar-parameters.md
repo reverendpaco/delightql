@@ -46,7 +46,7 @@ used when some clause reads it as `$.name`, or when some clause grounds it
 with a constant in its head. Otherwise the definition refuses where it is
 declared (`semantic/ddl/head/unused_scalar`):
 
-```{.delightql .am .bad}
+```{.delightql .am .bad error=semantic/ddl/head/unused_scalar}
 h(total, T(*))(*) :- T(*), total > 20      // refused: `Total` here is a column, and
                                            // the parameter `Total` is read by no clause
 ```

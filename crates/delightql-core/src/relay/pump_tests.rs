@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! Pump integration tests (plan §3.2 acceptance): hand-constructed
-//! `CompiledPlan`s — the 2.3 pattern, no effect transformer needed — played
+//! Pump integration tests: hand-constructed
+//! `CompiledPlan`s — no effect transformer needed — played
 //! by `RelayParty::handle_plan` against a REAL in-memory SQLite backend, so
 //! transaction rollback is verified on actual data, not on a mock's call
 //! log. The backend is a minimal eager protocol `Handler` over rusqlite
@@ -16,7 +16,7 @@ use delightql_protocol::{
     Projection, ServerTerm, Session, VersionResult, WireError,
 };
 
-use crate::diagnostic::{DelightQLError, Runtime};
+use crate::diagnostic::{DelightQLError, DmlShape, Runtime};
 
 use super::RelayParty;
 use crate::external_effects::CreatedObjectCatalog;
@@ -42,7 +42,7 @@ pub(super) struct EagerSqliteHandler {
     buffers: HashMap<Vec<u8>, (Vec<Dimension>, Vec<Vec<Cell>>, usize)>,
     next_handle: u64,
     /// Every SQL text this backend was asked to run, in order — the
-    /// E-T5 exit-peek-window pins read it (peeks are otherwise
+    /// exit-peek-window pins read it (peeks are otherwise
     /// invisible: their errors are swallowed by design).
     sql_log: Arc<Mutex<Vec<String>>>,
 }
@@ -374,7 +374,6 @@ fn ship(sql: &str) -> PlanEntry {
 pub(super) fn plan(entries: Vec<PlanEntry>) -> CompiledPlan {
     CompiledPlan {
         entries,
-        exit_probe_sql: None,
         typed: None,
     }
 }
@@ -406,6 +405,7 @@ fn created_object(
 fn creating_plan(created: crate::pipeline::compiled_query::PlanCreatedObject) -> CompiledPlan {
     use crate::pipeline::compiled_query::{EffectAction, EffectRun, EffectStep, TypedEffectPlan};
     let typed = TypedEffectPlan {
+        compiled_for: None,
         setup: None,
         runs: vec![EffectRun {
             connection_id: None,
@@ -427,7 +427,6 @@ fn creating_plan(created: crate::pipeline::compiled_query::PlanCreatedObject) ->
     };
     CompiledPlan {
         entries: typed.flatten(),
-        exit_probe_sql: None,
         typed: Some(typed),
     }
 }
@@ -500,7 +499,7 @@ fn count_rows(conn: &Arc<Mutex<rusqlite::Connection>>, table: &str) -> i64 {
 }
 
 // ---------------------------------------------------------------------
-// The acceptance tests (plan §3.2).
+// The acceptance tests.
 // ---------------------------------------------------------------------
 
 /// Entries execute first to last; the final shipped statement's result set
@@ -589,7 +588,7 @@ fn routes_entries_per_connection() {
 }
 
 // ---------------------------------------------------------------------
-// D3a — the typed walk: requirement edges sampled at the dependent;
+// The typed walk: requirement edges sampled at the dependent;
 // exit is an ordinary Absent edge; the peek window is retired (one
 // pre-COMMIT latch read decides the post-COMMIT tail).
 // ---------------------------------------------------------------------
@@ -624,20 +623,19 @@ fn req(guard_id: usize, polarity: GuardPolarity) -> Requirement {
 fn bracketed_typed_plan(
     body_steps: Vec<EffectStep>,
     guards: Vec<GuardDefinition>,
-    exit_probe_sql: Option<&str>,
     cleanup: Vec<PlanStatement>,
 ) -> CompiledPlan {
-    runs_typed_plan(vec![body_steps], guards, exit_probe_sql, cleanup)
+    runs_typed_plan(vec![body_steps], guards, cleanup)
 }
 
 /// One typed plan of several runs, each its own bracket, in order.
 fn runs_typed_plan(
     runs: Vec<Vec<EffectStep>>,
     guards: Vec<GuardDefinition>,
-    exit_probe_sql: Option<&str>,
     cleanup: Vec<PlanStatement>,
 ) -> CompiledPlan {
     let typed = TypedEffectPlan {
+        compiled_for: None,
         setup: None,
         runs: runs
             .into_iter()
@@ -654,17 +652,17 @@ fn runs_typed_plan(
     };
     CompiledPlan {
         entries: typed.flatten(),
-        exit_probe_sql: exit_probe_sql.map(str::to_string),
         typed: Some(typed),
     }
 }
 
-/// exit as an Absent edge (Q-D7): once the latch is written, every later
+/// exit as an Absent edge: once the latch is written, every later
 /// step's edge samples closed — data steps, non-final ships, and the
-/// final ship alike. The run answers the empty header, and the
-/// post-COMMIT tail is skipped by the pre-COMMIT latch read.
+/// final ship alike. The run answers the empty header, and the cleanup
+/// still runs: a graceful exit is an ending, and every ending retires the
+/// statement's staging.
 #[test]
-fn exit_absent_edges_skip_later_steps_and_the_tail() {
+fn exit_absent_edges_skip_later_steps_not_the_cleanup() {
     let conn = shared_sqlite();
     conn.lock()
         .unwrap()
@@ -729,7 +727,6 @@ fn exit_absent_edges_skip_later_steps_and_the_tail() {
             ),
         ],
         guards,
-        Some("SELECT count(*) FROM __exit"),
         stmts(&["INSERT INTO cleanup_probe VALUES ('tail')"]),
     );
     let resp = relay.handle_plan(&p);
@@ -748,8 +745,76 @@ fn exit_absent_edges_skip_later_steps_and_the_tail() {
     );
     assert_eq!(
         count_rows(&conn, "cleanup_probe"),
-        0,
-        "the post-COMMIT tail is skipped by the pre-COMMIT latch read"
+        1,
+        "the exit's ending retires the staging"
+    );
+}
+
+/// Every ending retires the statement's staging: the cleanup runs after an
+/// abort in a later run, after a failed statement, and after the ordinary
+/// ending, and a run that committed before the ending stays committed.
+#[test]
+fn every_ending_retires_the_staging() {
+    let conn = shared_sqlite();
+    conn.lock()
+        .unwrap()
+        .execute_batch("CREATE TABLE t (v TEXT); CREATE TABLE cleanup_probe (ending TEXT);")
+        .unwrap();
+    let mut system = fresh_system();
+    let mut relay = relay_over(&mut system, Arc::clone(&conn));
+    let write = |value: &str| {
+        step(
+            EffectAction::Stage(stmts(&[&format!("INSERT INTO t VALUES ('{value}')")])),
+            "write",
+            vec![],
+        )
+    };
+    let retire = |ending: &str| stmts(&[&format!("INSERT INTO cleanup_probe VALUES ('{ending}')")]);
+    let abort = step(
+        EffectAction::Terminal(TerminalAction::Abort {
+            provenance: AbortProvenance::Authored {
+                label: "stop".to_string(),
+            },
+            statements: Vec::new(),
+            probe: PlanStatement::bare("SELECT 1"),
+        }),
+        "abort",
+        vec![],
+    );
+    let aborted = relay.play(&runs_typed_plan(
+        vec![vec![write("committed")], vec![write("rolled back"), abort]],
+        vec![],
+        retire("abort"),
+    ));
+    assert_eq!(aborted.committed_runs, 1);
+    assert_eq!(error_message(aborted.term).0, b"delightql-error://authored/abort".to_vec());
+    let failed = relay.play(&runs_typed_plan(
+        vec![vec![step(
+            EffectAction::Stage(stmts(&["INSERT INTO no_such_table VALUES (1)"])),
+            "fails",
+            vec![],
+        )]],
+        vec![],
+        retire("failure"),
+    ));
+    assert!(matches!(failed.term, ServerTerm::Error(_)));
+    let ordinary = relay.play(&runs_typed_plan(vec![vec![write("ordinary")]], vec![], retire("ordinary")));
+    assert!(!matches!(ordinary.term, ServerTerm::Error(_)));
+
+    let column = |sql: &str| -> Vec<String> {
+        conn.lock()
+            .unwrap()
+            .prepare(sql)
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(column("SELECT v FROM t ORDER BY rowid"), vec!["committed", "ordinary"]);
+    assert_eq!(
+        column("SELECT ending FROM cleanup_probe ORDER BY rowid"),
+        vec!["abort", "failure", "ordinary"]
     );
 }
 
@@ -802,7 +867,6 @@ fn typed_walk_declines_steps_with_closed_present_edges() {
             ),
         ],
         guards,
-        None,
         vec![],
     );
     let resp = relay.handle_plan(&p);
@@ -830,10 +894,11 @@ fn typed_walk_declines_steps_with_closed_present_edges() {
 
 /// Fault ATTRIBUTION across the whole typed program.
 /// A mid-step statement failure marks THAT step `error` (with the
-/// message), every completed step `done` (control steps included), and
-/// every unreached step `pending` — read back from the materialized
-/// effect_run, because these executor state transitions are hard to
-/// induce reliably through .dql.
+/// message), every completed step `done` (control steps included), every
+/// unreached step `pending`, and the cleanup `done`: the failure's ending
+/// retires the staging — read back from the materialized effect_run,
+/// because these executor state transitions are hard to induce reliably
+/// through .dql.
 #[test]
 fn statement_failure_attributes_error_done_and_pending() {
     let conn = shared_sqlite();
@@ -866,8 +931,7 @@ fn statement_failure_attributes_error_done_and_pending() {
                 ),
             ],
             vec![],
-            None,
-            stmts(&["DROP TABLE IF EXISTS never_reached"]),
+            stmts(&["DROP TABLE IF EXISTS retired_at_the_ending"]),
         );
         let resp = relay.handle_plan(&p);
         assert!(matches!(resp, ServerTerm::Error { .. }), "the run aborts");
@@ -880,7 +944,7 @@ fn statement_failure_attributes_error_done_and_pending() {
     assert_eq!(outcomes[2].1, "error");
     assert_eq!(outcomes[3].1, "pending");
     assert_eq!(outcomes[4].1, "pending");
-    assert_eq!(outcomes[5].1, "pending");
+    assert_eq!(outcomes[5], (5, "done".to_string()));
 }
 
 /// A GUARD-SAMPLING failure is the dependent step's
@@ -902,7 +966,6 @@ fn guard_sampling_failure_attributes_to_the_dependent_step() {
                 vec![req(0, GuardPolarity::Present)],
             )],
             guards,
-            None,
             vec![],
         );
         let resp = relay.handle_plan(&p);
@@ -916,8 +979,7 @@ fn guard_sampling_failure_attributes_to_the_dependent_step() {
 }
 
 fn read_effect_run(system: &DelightQLSystem) -> Vec<(i64, String)> {
-    let conn = system.get_bootstrap_connection();
-    let guard = conn.lock().unwrap();
+    let guard = system.bootstrap_connection();
     let mut stmt = guard
         .prepare("SELECT step_id, status FROM effect_run ORDER BY step_id")
         .unwrap();
@@ -929,7 +991,7 @@ fn read_effect_run(system: &DelightQLSystem) -> Vec<(i64, String)> {
     rows
 }
 
-/// D3a contract: an UNTYPED plan (hand-built, degenerate) has no exit
+/// An UNTYPED plan (hand-built, degenerate) has no exit
 /// machinery and no edge sampling — every entry simply runs. A compiled
 /// program always attaches the typed layer; exit semantics live there.
 #[test]
@@ -948,7 +1010,6 @@ fn untyped_plans_have_no_exit_machinery() {
             bare("INSERT INTO t VALUES ('runs anyway')"),
             ship("SELECT count(*) AS n FROM t"),
         ],
-        exit_probe_sql: Some("SELECT count(*) FROM temp.__exit".to_string()),
         typed: None,
     };
     let resp = relay.handle_plan(&p);
@@ -1083,8 +1144,8 @@ fn compiler_check_failure_mid_plan_refuses_and_rolls_back() {
         },
         PlanEntry::Check {
             refusal: Some(
-                Runtime::Precondition {
-                    message: "precondition failed".to_string(),
+                DmlShape::UpdateAmbiguousSource {
+                    message: "the source offers two rows for one target row".to_string(),
                 }
                 .into(),
             ),
@@ -1099,8 +1160,14 @@ fn compiler_check_failure_mid_plan_refuses_and_rolls_back() {
     ]);
     let resp = relay.handle_plan(&p);
     let (identity, message) = error_message(resp);
-    assert_eq!(identity, b"delightql-error://runtime/precondition".to_vec());
-    assert_eq!(message, "precondition failed");
+    assert_eq!(
+        identity,
+        b"delightql-error://dml/shape/update_ambiguous_source".to_vec()
+    );
+    assert_eq!(
+        message,
+        "Validation error: the source offers two rows for one target row"
+    );
 
     let seen = verdicts.lock().unwrap();
     assert!(seen.is_empty(), "compiler checks are not assertion events");
@@ -1129,8 +1196,8 @@ fn compiler_check_refusal_skips_later_entries_without_bracket() {
         bare("INSERT INTO t VALUES ('a')"),
         PlanEntry::Check {
             refusal: Some(
-                Runtime::Precondition {
-                    message: "precondition failed".to_string(),
+                DmlShape::UpdateAmbiguousSource {
+                    message: "the source offers two rows for one target row".to_string(),
                 }
                 .into(),
             ),
@@ -1141,8 +1208,14 @@ fn compiler_check_refusal_skips_later_entries_without_bracket() {
     ]);
     let resp = relay.handle_plan(&p);
     let (identity, message) = error_message(resp);
-    assert_eq!(identity, b"delightql-error://runtime/precondition".to_vec());
-    assert_eq!(message, "precondition failed");
+    assert_eq!(
+        identity,
+        b"delightql-error://dml/shape/update_ambiguous_source".to_vec()
+    );
+    assert_eq!(
+        message,
+        "Validation error: the source offers two rows for one target row"
+    );
 
     let vals: Vec<String> = {
         let guard = conn.lock().unwrap();
@@ -1204,7 +1277,6 @@ fn assertion_abort_rolls_back_skips_the_tail_and_persists_its_verdict() {
             ),
         ],
         vec![],
-        None,
         vec![],
     );
     let (identity, message) = error_message(relay.handle_plan(&p));
@@ -1222,10 +1294,8 @@ fn assertion_abort_rolls_back_skips_the_tail_and_persists_its_verdict() {
     let recorded = relay
         .system
         .bootstrap_connection()
-        .lock()
-        .unwrap()
         .query_row(
-            "SELECT name, outcome FROM assertions ORDER BY id DESC LIMIT 1",
+            "SELECT name, outcome FROM assertion ORDER BY id DESC LIMIT 1",
             [],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
         )
@@ -1243,8 +1313,6 @@ fn assertion_observation_failure_is_typed_health_and_cannot_report_pass() {
     let mut system = fresh_system();
     system
         .bootstrap_connection()
-        .lock()
-        .unwrap()
         .execute_batch("PRAGMA query_only = ON")
         .unwrap();
     let mut relay = relay_over(&mut system, Arc::clone(&conn));
@@ -1268,7 +1336,6 @@ fn assertion_observation_failure_is_typed_health_and_cannot_report_pass() {
             ),
         ],
         vec![],
-        None,
         vec![],
     );
 
@@ -1291,8 +1358,6 @@ fn failed_assertion_keeps_primary_identity_when_observation_quarantines() {
     let mut system = fresh_system();
     system
         .bootstrap_connection()
-        .lock()
-        .unwrap()
         .execute_batch("PRAGMA query_only = ON")
         .unwrap();
     let mut relay = relay_over(&mut system, conn);
@@ -1309,7 +1374,6 @@ fn failed_assertion_keeps_primary_identity_when_observation_quarantines() {
             vec![],
         )],
         vec![],
-        None,
         vec![],
     );
 
@@ -1337,7 +1401,6 @@ fn committed_run_survives_abort_and_the_session_remains_usable() {
             vec![],
         )],
         vec![],
-        None,
         vec![],
     );
     assert!(!matches!(
@@ -1365,7 +1428,6 @@ fn committed_run_survives_abort_and_the_session_remains_usable() {
             ),
         ],
         vec![],
-        None,
         vec![],
     );
     let (identity, _) = error_message(relay.handle_plan(&aborted));
@@ -1416,7 +1478,6 @@ fn one_plan_commits_each_run_before_a_later_abort() {
             vec![write("never started")],
         ],
         vec![],
-        None,
         vec![],
     );
     let played = relay.play(&runs);
@@ -1458,7 +1519,6 @@ fn abort_probe_execution_error_keeps_the_runtime_execution_identity() {
             vec![],
         )],
         vec![],
-        None,
         vec![],
     );
     let (identity, message) = error_message(relay.handle_plan(&p));
@@ -1782,7 +1842,7 @@ fn plan_with_no_shipped_entry_returns_empty_header() {
 }
 
 // ---------------------------------------------------------------------
-// The REPL recovery boundary (R4.2.6): a prompt is never presented over a
+// The REPL recovery boundary: a prompt is never presented over a
 // quarantined session. These pins exercise the ACTUAL external-effect
 // quarantine road, the typed health report the host reads, and the one
 // reset authority that clears — or refuses to clear — the latch.
@@ -1819,7 +1879,7 @@ fn recovery_replaces_a_quarantined_session_and_the_next_query_succeeds() {
         );
     }
 
-    // 2. The TYPED report distinguishes the ruled incident — the host reads
+    // 2. The TYPED report distinguishes the incident — the host reads
     //    this, never error text.
     let (operation, message) = system
         .health_incident()
@@ -2128,4 +2188,116 @@ mod foreign_ingress {
             .iter()
             .any(|u| u == "delightql-error://target/sqlite/constraint/2067"));
     }
+}
+
+/// A stop between two steps of a run: the step after it never runs, the
+/// run's bracket is rolled back while the run before it stays committed,
+/// the staging is still retired, the answer is `runtime/interrupted`, and
+/// the connection takes the next submission.
+#[test]
+fn a_stop_between_steps_rolls_back_the_run_and_still_retires_the_staging() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let conn = shared_sqlite();
+    conn.lock()
+        .unwrap()
+        .execute_batch("CREATE TABLE t (v TEXT); CREATE TABLE cleanup_probe (ending TEXT);")
+        .unwrap();
+    // The host's interrupt, landing as the second row reaches `t`: after
+    // the first run committed, inside the second run, before its next step.
+    let stop = Arc::new(AtomicBool::new(false));
+    let rows = Arc::new(AtomicUsize::new(0));
+    {
+        let (stop, rows) = (Arc::clone(&stop), Arc::clone(&rows));
+        conn.lock().unwrap().update_hook(Some(
+            move |_: rusqlite::hooks::Action, _: &str, table: &str, _: i64| {
+                if table == "t" && rows.fetch_add(1, Ordering::SeqCst) == 1 {
+                    stop.store(true, Ordering::SeqCst);
+                }
+            },
+        ))
+        .expect("the update hook is installed");
+    }
+    let mut system = fresh_system();
+    let mut relay = relay_over(&mut system, Arc::clone(&conn));
+    relay.set_stop_signal(Arc::clone(&stop));
+    let write = |value: &str| {
+        step(
+            EffectAction::Stage(stmts(&[&format!("INSERT INTO t VALUES ('{value}')")])),
+            "write",
+            vec![],
+        )
+    };
+    let retire = |ending: &str| stmts(&[&format!("INSERT INTO cleanup_probe VALUES ('{ending}')")]);
+    let stopped = relay.play(&runs_typed_plan(
+        vec![
+            vec![write("committed")],
+            vec![write("rolled back"), write("never")],
+        ],
+        vec![],
+        retire("stopped"),
+    ));
+    assert_eq!(stopped.committed_runs, 1);
+    assert_eq!(
+        error_message(stopped.term).0,
+        b"delightql-error://runtime/interrupted".to_vec()
+    );
+    assert!(
+        conn.lock().unwrap().is_autocommit(),
+        "no transaction left open"
+    );
+
+    // The host clears its stop once the submission has returned.
+    stop.store(false, Ordering::SeqCst);
+    let next = relay.play(&runs_typed_plan(
+        vec![vec![write("next")]],
+        vec![],
+        retire("next"),
+    ));
+    assert!(!matches!(next.term, ServerTerm::Error(_)));
+
+    let column = |sql: &str| -> Vec<String> {
+        conn.lock()
+            .unwrap()
+            .prepare(sql)
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        column("SELECT v FROM t ORDER BY rowid"),
+        vec!["committed", "next"]
+    );
+    assert_eq!(
+        column("SELECT ending FROM cleanup_probe ORDER BY rowid"),
+        vec!["stopped", "next"]
+    );
+}
+
+/// A stop that stands before a plain plan is walked: no entry runs.
+#[test]
+fn a_stop_before_the_walk_runs_no_entry() {
+    let conn = shared_sqlite();
+    let mut system = fresh_system();
+    let mut relay = relay_over(&mut system, Arc::clone(&conn));
+    relay.set_stop_signal(Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    let resp = relay.handle_plan(&plan(vec![
+        bare("CREATE TABLE never (x)"),
+        ship("SELECT 1"),
+    ]));
+    assert_eq!(
+        error_message(resp).0,
+        b"delightql-error://runtime/interrupted".to_vec()
+    );
+    let tables: i64 = conn
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'never'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 0);
 }

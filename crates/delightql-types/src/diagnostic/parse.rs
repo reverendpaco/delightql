@@ -9,11 +9,25 @@ use super::Taxon;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Taxon)]
 #[taxon(lineage(super::DelightQLError::Parse))]
 pub enum Parse {
-    /// The grammar rejected the text and no more specific parse category
-    /// applied. The caret in the message marks the first unreadable token.
+    /// The text could not be read and no more specific parse category
+    /// applied. When the grammar itself rejected the text, the message gives
+    /// a line:column position and quotes the source near where reading
+    /// stopped; look there, and just before it, for an unbalanced delimiter
+    /// or an operator out of place. Otherwise the message names the
+    /// construct it refused.
     #[leaf("general", class = Syntax, summary = "Generic parse failure.")]
     #[error("Parse error: {message}")]
     General { message: String },
+
+    /// Bytes read as DelightQL source — a file, a stream, a query sent over
+    /// the relay, a companion cell — hold a sequence that is not UTF-8. The
+    /// input is refused whole before it is parsed, so none of it runs; the
+    /// message names the input and where its first malformed sequence
+    /// starts. A U+FFFD written in well-formed UTF-8 is an ordinary
+    /// character and never this error.
+    #[leaf("encoding", class = Syntax, summary = "Source bytes are not UTF-8.")]
+    #[error("Parse error: {message}")]
+    Encoding { message: String },
 
     /// The text of a definition — a consulted rules file, a view/rule body,
     /// or inline DDL — contains syntax the DDL grammar rejects. The message
@@ -95,14 +109,6 @@ pub enum Parse {
     #[error("Parse error: {message}")]
     NormalizeGap { message: String },
 
-    /// A function-shaped form — a value function, lambda, or window call —
-    /// was written in a shape the language does not admit: wrong argument
-    /// count for a fixed-arity form, a spelling that is not a function
-    /// application, or a call where a name must stand.
-    #[leaf("function", class = Syntax, summary = "A function form is ill-shaped.")]
-    #[error("Parse error: {message}")]
-    Function { message: String },
-
     /// The anonymous table literal `_(…)`: its header and rows must agree,
     /// and it must hold something.
     #[family("anon", summary = "An anonymous table literal is ill-shaped.")]
@@ -138,25 +144,19 @@ pub enum Parse {
     AnonSpace { message: String },
 
     /// There is no `--` line comment (and no `/* */` block comment): `--`
-    /// lexes as two `-` operators and breaks the parse. The line comment is
-    /// `//`, in both query mode and rules files. Inside a string literal
-    /// `--` is ordinary text. If subtraction of a negative was meant, group
-    /// it explicitly: `a - (-b)`. This diagnosis is recovered from the
-    /// failed parse's token stream.
+    /// lexes as two `-` signs. The line comment is `//`, in both query mode
+    /// and rules files. Inside a string literal `--` is ordinary text. A
+    /// subtraction whose `-` is glued to the sign of a negation (`a--b`,
+    /// `a -- note`) is refused at normalization; where a glued pair breaks
+    /// the parse instead (`--a`), this diagnosis is recovered from the
+    /// failed parse's token stream. A gap keeps the two apart (`a - -b`),
+    /// and a signed number is one token (`a--1`). If subtraction of a
+    /// negative was meant, group it explicitly: `a - (-b)`.
     #[leaf("comment", class = Syntax, summary = "SQL `--` comment used; DelightQL comments are `//`.")]
     #[error("Parse error: {message}")]
     Comment { message: String },
 
-    /// There is no `#(-col)` descending shorthand. Descending is spelled per
-    /// key with `desc`: `#(col desc)`, `#(a desc, b)` — in pipe sorts and
-    /// window specs alike. A unary minus meant as arithmetic needs explicit
-    /// grouping: `#((0 - col))`. This diagnosis is recovered from the failed
-    /// parse's token stream.
-    #[leaf("sort_minus", class = Syntax, summary = "Minus-prefix descending sort; the spelling is `col desc`.")]
-    #[error("Parse error: {message}")]
-    SortMinus { message: String },
-
-    /// `==` and `!==` are no longer DelightQL syntax. DelightQL equality is
+    /// `==` and `!==` are not DelightQL syntax. DelightQL equality is
     /// `=` and inequality `!=`, both null-safe. The target engine's own
     /// three-valued comparison — unknown on null, target coercions and
     /// collations — is the explicit prelude sigma predicate: `+sql_eq(l, r)`
@@ -179,8 +179,7 @@ pub enum Parse {
     SessionPosition { message: String },
 
     /// Define a pure property rule and demand assert!(property)(*) on the
-    /// relation being checked. Assertions are ordinary effects; the
-    /// annotation sidecar no longer exists.
+    /// relation being checked. Assertions are ordinary effects.
     #[leaf("assertion/retired", class = Syntax, summary = "The retired assertion annotation was written.")]
     #[error("Parse error: {message}")]
     AssertionRetired { message: String },

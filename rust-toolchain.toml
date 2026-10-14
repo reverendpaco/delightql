@@ -1,3 +1,4 @@
 [toolchain]
+# Only the toolchain is pinned here. Cross targets are added by the builds
+# that need them (make dist, the wasm build), so a clone downloads none.
 channel = "1.99.0"
-targets = ["wasm32-unknown-unknown"]

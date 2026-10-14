@@ -40,11 +40,14 @@ impl Mode {
     }
 }
 
-/// Which line-editing road the REPL took, decided by rustyline from the
-/// terminal it found. A transcript certifies its road with this.
+/// Which line-editing road the REPL's reads take, as the editor's own
+/// helper witnessed it on the first read: the editor decides the road from
+/// the terminal it found and exposes no predicate, so the record is what
+/// ran, not a prediction. A transcript certifies its road with this; a
+/// session whose first read never returned has none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditorRoad {
-    /// Raw mode, per-keystroke hooks, highlighting.
+    /// Raw mode, the editing keymap, the helper's hooks.
     Rich,
     /// Plain line reads: stdin is not a tty or TERM is unsupported.
     Plain,
@@ -66,35 +69,34 @@ impl EditorRoad {
 /// when this list and the source disagree in either direction. Sorted
 /// bytewise.
 pub const WORKSPACE_CONSULTED: &[&str] = &[
-    "ConEmuPID",
-    "DELIGHTQL_NO_HISTORY",
     "DQL_DIALECT",
     "DQL_FMT_DEBUG",
     "DQL_FORMAT",
-    "DQL_PROBE",
+    "DQL_REPLAY_TIMEOUT_MS",
+    "DQL_REPL_FRAME",
     "DQL_REPL_READY_FD",
     "DQL_STATE_DIR",
+    "DQL_TEST_EDITOR_HANG",
     "DQL_TEST_PANIC",
+    "DQL_TEST_QUERY_STALL",
     "DQL_TEST_WORKER_HANG",
     "DQL_TEST_WORKER_PANIC",
     "HOME",
     "LANG",
     "LC_ALL",
-    "LC_CTYPE",
     "NO_COLOR",
     "PATH",
     "PGPASSWORD",
     "RUST_BACKTRACE",
     "TERM",
-    "WT_SESSION",
 ];
 
 /// Variables consulted by dependencies, which the scan cannot see. Each
 /// names the dependency that reads it. Sorted bytewise.
 pub const DEPENDENCY_CONSULTED: &[(&str, &str)] = &[
-    ("COLORTERM", "crossterm"),
     ("RUST_LOG", "env_logger"),
     ("RUST_LOG_STYLE", "env_logger"),
+    ("TERM_PROGRAM", "rustyline"),
     ("XDG_BIN_HOME", "directories"),
     ("XDG_CACHE_HOME", "directories"),
     ("XDG_CONFIG_HOME", "directories"),

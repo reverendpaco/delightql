@@ -2,8 +2,8 @@
 // Copyright 2026 Daniel Eklund
 //! Dimension access — the one thing a mention asks of a relation.
 //!
-//! `Access` is DESIGN-CORE-AST §3's node, shaped for the phase-marker tree
-//! the compiler runs today: the same five alternatives, with slot payloads
+//! `Access` is the access node, shaped for the phase-marker tree
+//! the compiler runs today: five alternatives, with slot payloads
 //! still carrying `DomainExpression`. Exactly one access per mention — the
 //! variants are alternatives, not components.
 //!

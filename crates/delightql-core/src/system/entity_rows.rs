@@ -324,8 +324,6 @@ mod tests {
              INSERT INTO entity_attribute (entity_id, attribute_name, attribute_type, position)
                  VALUES ({entity}, 'p', 'output_column', 1);
              INSERT INTO referenced_entity (name, containing_entity_id) VALUES ('source', {entity});
-             INSERT INTO entity_resolution (entity_id, referenced_entity_id)
-                 VALUES ({entity}, last_insert_rowid());
              INSERT INTO ho_param (entity_id, param_name, position, kind) VALUES ({entity}, 'r', 0, 'glob');
              INSERT INTO ho_param_column (ho_param_id, column_name, column_position)
                  VALUES (last_insert_rowid(), 'c', 0);
@@ -357,11 +355,7 @@ mod tests {
         let conn = catalog();
         let owned = owned_tables(&conn);
         // The walk reaches through owned rows, not only direct children.
-        for transitive in [
-            "ho_param_column",
-            "interior_entity_attribute",
-            "entity_resolution",
-        ] {
+        for transitive in ["ho_param_column", "interior_entity_attribute"] {
             assert!(
                 owned.contains(transitive),
                 "{transitive} missing from {owned:?}"

@@ -35,6 +35,8 @@ pub(crate) struct DqlHandleImpl {
     /// session/relay created from this handle. Pre-validated by
     /// danger_gates::parse_cli_danger_spec.
     danger_overrides: Vec<crate::pipeline::ast_unresolved::DangerSpec>,
+    /// The stop every session and relay of this handle consults.
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Concrete session implementation. Not visible outside this crate.
@@ -131,13 +133,33 @@ impl api::DqlHandle for DqlHandleImpl {
         &mut self,
         hooks: api::SessionHooks,
     ) -> Result<Box<dyn api::DqlSession + '_>, String> {
-        self.open_session(crate::compiler_limits::Admission::Execute, hooks)
+        self.open_session(crate::compiler_limits::Admission::Execute, hooks, &[])
     }
 
     fn observation_session(&mut self) -> Result<Box<dyn api::DqlSession + '_>, String> {
         self.open_session(
             crate::compiler_limits::Admission::Observe,
             api::SessionHooks::default(),
+            &[],
+        )
+    }
+
+    fn session_stating(
+        &mut self,
+        hooks: api::SessionHooks,
+        settings: &[(&str, Option<&str>)],
+    ) -> Result<Box<dyn api::DqlSession + '_>, String> {
+        self.open_session(crate::compiler_limits::Admission::Execute, hooks, settings)
+    }
+
+    fn observation_session_stating(
+        &mut self,
+        settings: &[(&str, Option<&str>)],
+    ) -> Result<Box<dyn api::DqlSession + '_>, String> {
+        self.open_session(
+            crate::compiler_limits::Admission::Observe,
+            api::SessionHooks::default(),
+            settings,
         )
     }
 
@@ -155,7 +177,12 @@ impl api::DqlHandle for DqlHandleImpl {
             .map_err(|e| e.to_string())?;
         let mut relay = RelayParty::new(&mut self.system, backend_session);
         relay.set_danger_overrides(self.danger_overrides.clone());
+        relay.set_stop_signal(std::sync::Arc::clone(&self.stop));
         Ok(Box::new(relay))
+    }
+
+    fn stop_signal(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        Some(std::sync::Arc::clone(&self.stop))
     }
 
     fn selftest(&self) -> Vec<crate::diagnostics::DiagnosticFinding> {
@@ -207,7 +234,7 @@ impl api::DqlHandle for DqlHandleImpl {
                 .to_string(),
             lost: "session-local state: mounts, consulted definitions, enlisted \
                    namespaces, temporary objects, and the session's \
-                   assertions/danger/errors ledgers"
+                   assertion and finding ledgers"
                 .to_string(),
             retained: "the connected database itself — its tables and data are \
                        untouched"
@@ -225,6 +252,7 @@ impl DqlHandleImpl {
         &mut self,
         admission: crate::compiler_limits::Admission,
         hooks: api::SessionHooks,
+        settings: &[(&str, Option<&str>)],
     ) -> Result<Box<dyn api::DqlSession + '_>, String> {
         // Take the stored backend, or recreate from the SAME connection.
         // Using handler_factory (not factory.create) ensures the handler wraps
@@ -236,10 +264,16 @@ impl DqlHandleImpl {
 
         let backend_session = make_backend_session(backend)?;
 
-        // A session starts from the host's boot values.
+        // A session starts from the host's boot values, then takes the
+        // settings stated for it.
         self.system
             .clear_session_settings()
             .map_err(|e| e.to_string())?;
+        for (key, value) in settings {
+            self.system
+                .set_session_setting(key, *value)
+                .map_err(|e| e.to_string())?;
+        }
         let mut relay = match admission {
             crate::compiler_limits::Admission::Execute => {
                 RelayParty::new(&mut self.system, backend_session)
@@ -249,6 +283,7 @@ impl DqlHandleImpl {
             }
         };
         relay.set_danger_overrides(self.danger_overrides.clone());
+        relay.set_stop_signal(std::sync::Arc::clone(&self.stop));
         if hooks.on_ship.is_some() {
             relay.set_hooks(crate::relay::RelayHooks {
                 on_ship: hooks.on_ship,
@@ -325,5 +360,6 @@ pub fn open(
         handler_factory: created.handler_factory,
         initial_backend: Some(created.handler),
         danger_overrides: Vec::new(),
+        stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     }))
 }

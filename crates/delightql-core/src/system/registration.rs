@@ -67,8 +67,9 @@ pub(super) struct ConsultResult {
     pub definitions_loaded: usize,
     /// Entity names that were replaced (non-empty only for inline DDL drop-and-replace).
     pub replaced_entities: Vec<String>,
-    /// The relational families the load registered, by name.
-    pub relational_families: Vec<String>,
+    /// The families whose bodies the load's admission judges, by name and
+    /// kind.
+    pub declared_families: Vec<(String, crate::pipeline::asts::ddl::DefKind)>,
 }
 
 /// Validate value-function clause discipline for a multi-clause definition —
@@ -77,13 +78,13 @@ pub(super) struct ConsultResult {
 /// # The fork this function sits on
 ///
 /// A colon-functor `f:(…)` is a VALUE FUNCTION: the grammar parses it as
-/// `function_definition`/`constant_definition` → `DefKind::Function` → entity
+/// `function_rule`/`constant_rule` → `DefKind::Function` → entity
 /// type 1 (`DqlFunctionExpression`). Its clauses are ORDERED first-match
 /// alternatives, compiled to a CASE expression, BECAUSE a function is
 /// deterministic — it must return exactly one value per input.
 ///
 /// A plain-functor `f(…)` (with a boolean body) is a SIGMA PREDICATE: the
-/// grammar parses it as `sigma_definition` → `DefKind::Sigma` → entity
+/// grammar parses it as `sigma_rule` → `DefKind::Sigma` → entity
 /// type 9 (`DqlTemporarySigmaRule`). Its clauses OR together (the RELATIONAL
 /// algebra — independent truths about membership) and are never expanded
 /// here.
@@ -153,7 +154,7 @@ impl LoadedEffectRule {
     }
 }
 
-/// NO RECURSION ACROSS ONE LOAD (R6): the effect rules one consultation
+/// NO RECURSION ACROSS ONE LOAD: the effect rules one consultation
 /// registered form no cycle. A demand is keyed by the rule it names, never
 /// by its spelling: an unqualified user demand names this load's own rule
 /// of that name, and a qualified one names the rule its route selects from
@@ -313,9 +314,8 @@ impl DelightQLSystem {
                     // ONE CONSULTED SOURCE OWNS ONE NAMESPACE. A second
                     // source landing in a namespace that already holds
                     // authored definitions is cross-source append, whatever
-                    // entrance reached here — the surface directive died
-                    // with consult_concat_into_ns!, and the registration
-                    // writer refuses the capability itself. The lawful
+                    // entrance reached here — the registration writer
+                    // refuses cross-source append itself. The lawful
                     // arrivals at an existing namespace row are its FIRST
                     // source (pre-created hierarchy and seeded module rows
                     // hold no definitions), the replacement window
@@ -491,7 +491,7 @@ impl DelightQLSystem {
             return Ok(ConsultResult {
                 definitions_loaded: 0,
                 replaced_entities,
-                relational_families: Vec::new(),
+                declared_families: Vec::new(),
             });
         }
 
@@ -532,7 +532,7 @@ impl DelightQLSystem {
         // once the whole load stands (the consult is one transaction — a
         // refusal rolls back every registration). See `judge_load_recursion`.
         let mut effect_rules: Vec<LoadedEffectRule> = Vec::new();
-        let mut relational_families: Vec<String> = Vec::new();
+        let mut declared_families: Vec<(String, crate::pipeline::asts::ddl::DefKind)> = Vec::new();
 
         for family in families {
             let subject = family.subject().catalog_name();
@@ -567,7 +567,7 @@ impl DelightQLSystem {
                     })
                 })?;
             // THE BODY LAWS, where a consulted family is declared, and where
-            // its bodies declare their own effect families: the new middle's
+            // its bodies declare their own effect families: the middle's
             // judgment, the one both necks meet.
             crate::pipeline::middle::api::judge_declared_family(
                 &ddl_group,
@@ -578,8 +578,10 @@ impl DelightQLSystem {
                 crate::pipeline::asts::ddl::DefKind::View
                     | crate::pipeline::asts::ddl::DefKind::HoView
                     | crate::pipeline::asts::ddl::DefKind::Fact
+                    | crate::pipeline::asts::ddl::DefKind::Function
+                    | crate::pipeline::asts::ddl::DefKind::Sigma
             ) {
-                relational_families.push(ddl_group.name().to_string());
+                declared_families.push((ddl_group.name().to_string(), ddl_group.kind()));
             }
 
             // foo/foo! name collision: a namespace may not hold both a
@@ -661,15 +663,14 @@ impl DelightQLSystem {
             // program.
 
             // Value-function clause discipline: at most one unguarded clause
-            // (RULE 2, the fix for the all-unguarded defect that the old
-            // `has_any_guard` gate let slip through) and the unguarded clause
+            // (fires even when no clause is guarded) and the unguarded clause
             // must be last. Gated on DefKind::Function inside the helper, so
             // sigma predicates (the relational OR path) are untouched.
             validate_function_clause_discipline(&ddl_group)?;
 
             let group_name = ddl_group.name();
 
-            // F2: main! is its namespace's program — the rule `run!` and
+            // main! is its namespace's program — the rule `run!` and
             // `run_namespace!` demand — so a namespace has at most one. A
             // second file consulted into the same namespace must not smuggle
             // in another main!.
@@ -687,7 +688,7 @@ impl DelightQLSystem {
                     return Err(DelightQLError::from(EffectMain::Duplicate {
                         message: format!(
                             "namespace '{}' already has a main! — at most one main! \
-                             per namespace (EFFECT-ALGEBRA F2).",
+                             per namespace (receipt-algebra-law: CLAUSES ARE ARMS).",
                             namespace
                         ),
                     }));
@@ -778,8 +779,8 @@ impl DelightQLSystem {
             }
 
             // A relational rule with a declared head and no parameter row
-            // publishes the head's names as its columns (FN.2: the catalog
-            // answers as data), as the new middle decides the family's
+            // publishes the head's names as its columns, as the middle
+            // decides the family's
             // heading from its heads. A head column is not a stored table's
             // output column, which table resolution reads. A parameterized
             // rule's attribute rows are its parameters, by position; its
@@ -956,7 +957,7 @@ impl DelightQLSystem {
         Ok(ConsultResult {
             definitions_loaded: count,
             replaced_entities,
-            relational_families,
+            declared_families,
         })
     }
 
@@ -972,12 +973,7 @@ impl DelightQLSystem {
         // writes only while this window is open.
         let _catalog_window = self.bootstrap_guard.catalog_window();
         let display = format!("{namespace}.{name}");
-        let conn = self.bootstrap_connection.lock().map_err(|e| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap lock for retract",
-                format!("Connection was poisoned: {}", e),
-            )
-        })?;
+        let conn = &self.bootstrap_connection;
         let found: Option<(i64, i32, String, bool)> = conn
             .query_row(
                 "SELECT e.cartridge_id, e.type, c.source_uri, n.writable
@@ -1163,7 +1159,9 @@ impl DelightQLSystem {
     }
 
     /// Set the `doc` string on a catalog entity, addressed by its
-    /// fully-qualified name (e.g. `"sys::identifiers.identifier"`).
+    /// fully-qualified name (e.g. `"sys::identifiers.identifier"`), against
+    /// the provided connection: the deferred liminal doc!s apply INSIDE the
+    /// consult transaction.
     ///
     /// The fq name is `<namespace fq_name>.<entity name>`, so it is matched
     /// against `n.fq_name || '.' || e.name` over activated entities — the same
@@ -1173,9 +1171,6 @@ impl DelightQLSystem {
     /// cartridges) it is reported as ambiguous.
     ///
     /// Session-scoped: writes the in-memory bootstrap catalog for this session.
-    /// Conn-level doc write: the deferred
-    /// liminal doc!s apply INSIDE the consult transaction. Same candidate
-    /// resolution as `set_entity_doc`, against the provided connection.
     pub(super) fn set_entity_doc_on(
         conn: &rusqlite::Connection,
         target: &str,
@@ -1231,12 +1226,7 @@ impl DelightQLSystem {
         entries: &[(String, String)],
     ) -> Result<Vec<(String, String)>> {
         let _catalog_window = self.bootstrap_guard.catalog_window();
-        let bootstrap_conn = self.bootstrap_connection.lock().map_err(|error| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap lock for doc! batch",
-                format!("Connection was poisoned: {error}"),
-            )
-        })?;
+        let bootstrap_conn = &self.bootstrap_connection;
         bootstrap_conn
             .execute_batch("BEGIN")
             .map_err(|error| Runtime::catalog("doc! batch BEGIN", error.to_string()))?;
@@ -1501,7 +1491,7 @@ mod function_clause_discipline_tests {
 
     #[test]
     fn unguarded_not_last_refuses_on_position() {
-        // Rule 4 still fires (currently parse/general; RULE 3 will rebadge it).
+        // Rule 4 still fires.
         let err = discipline(
             "fizzbuzz:(n) :- n\n\
              fizzbuzz:(n | (n % 3) = 0) :- \"fizz\"",
@@ -1521,23 +1511,16 @@ mod function_clause_discipline_tests {
 }
 
 // =============================================================================
-// The live W9 tree-group registration walker is structurally
-// incomplete (system.rs `walk_relational_for_
-// tree_groups`). It inspects ONLY `Group::Reduce.reductions`, so a tree group
-// (a named record) in `keys` — a legal, surface-constructible
+// A tree group (a named record) in `keys` — a legal, surface-constructible
 // position (`%({region, "kids": ~> {order_id}} as grp ~> count:(*))`,
-// TreeGroupLocation::InKeys) — is never registered, leaving absent
-// interior_entity metadata and later drill-down failures.
-//
-// The keys tree group IS constructible (verified
-// against the parser), so this is a real hole, not a fabricated shape. RED
-// today — the walker skips keys.
+// TreeGroupLocation::InKeys) — registers its interior schema like one in a
+// reduction.
 // =============================================================================
 #[cfg(test)]
 mod red5_w9_tree_group_tests {
     use rusqlite::Connection;
 
-    /// A minimal bootstrap: just the two interior-schema tables the W9 walker
+    /// A minimal bootstrap: just the two interior-schema tables the registrar
     /// writes into (FKs are unenforced by default, so no `entity` row needed).
     fn interior_schema_conn() -> Connection {
         let conn = Connection::open_in_memory().expect("in-memory conn");
@@ -1579,7 +1562,7 @@ mod red5_w9_tree_group_tests {
             .collect()
     }
 
-    /// Control: a tree group in `reductions` DOES register today — proves the
+    /// Control: a tree group in `reductions` registers — proves the
     /// harness (parse → register → interior_entity read) works end to end.
     #[test]
     fn reducing_on_tree_group_registers_control() {
@@ -1593,10 +1576,7 @@ mod red5_w9_tree_group_tests {
         );
     }
 
-    /// A tree group in `keys` must ALSO register its interior
-    /// schema — the W9 walker skips it today (it only descends reductions), so
-    /// its drill-down metadata is silently lost. RED until W9 is migrated onto
-    /// the shared `AstVisit` walk or its input boundary enforced.
+    /// A tree group in `keys` registers its interior schema.
     #[test]
     fn reducing_by_tree_group_registers_interior_schema() {
         let conn = interior_schema_conn();
@@ -1606,9 +1586,7 @@ mod red5_w9_tree_group_tests {
         let names = interior_column_names(&conn);
         assert!(
             names.iter().any(|c| c == "grp"),
-            "keys tree group `grp` was NOT registered — W9 \
-             (walk_relational_for_tree_groups) inspects only reductions, dropping \
-             keys tree groups and their interior_entity metadata; reached: {:?}",
+            "keys tree group `grp` was NOT registered; reached: {:?}",
             names
         );
     }

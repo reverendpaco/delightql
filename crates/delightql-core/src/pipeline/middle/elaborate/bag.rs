@@ -31,7 +31,7 @@ use crate::pipeline::middle::core::ids::{BinderId, RelId, TruthId};
 use crate::pipeline::middle::core::node::rel::AccessSpec;
 use crate::pipeline::middle::core::node::run::{Born, MergeRequest, OpenRun};
 use crate::pipeline::middle::core::node::setop::{Atom, Side};
-use crate::pipeline::middle::core::node::{Consumer, Occurrence, Route, SetOpKind};
+use crate::pipeline::middle::core::node::{Arms, Consumer, Occurrence, Route, SetOpKind};
 use crate::pipeline::middle::core::refuse::{self, Refusal};
 use crate::pipeline::middle::facade::{
     self, Chain, CmpOp, Continuation, DomainExpression, Reference, SetOperator, TruthExpression, WholeHeading,
@@ -367,9 +367,9 @@ impl Elaborator<'_, '_> {
             let read = self.b.local_read(arm.rel, AccessSpec::All, &self.switches)?;
             result = Some(match (result, arm.operator) {
                 (None, _) => read,
-                (Some(left), Some(SetOperator::UnionAllPositional)) => self.b.set_op(left, read, SetOpKind::Positional, None, Gate::Closed)?,
-                (Some(left), Some(SetOperator::UnionCorresponding)) => self.b.set_op(left, read, SetOpKind::Corresponding, None, Gate::Closed)?,
-                (Some(left), Some(SetOperator::SmartUnionAll)) => self.b.set_op(left, read, SetOpKind::Smart, None, Gate::Closed)?,
+                (Some(left), Some(SetOperator::UnionAllPositional)) => self.b.set_op(left, read, SetOpKind::Positional, Arms::Written, None, Gate::Closed)?,
+                (Some(left), Some(SetOperator::UnionCorresponding)) => self.b.set_op(left, read, SetOpKind::Corresponding, Arms::Written, None, Gate::Closed)?,
+                (Some(left), Some(SetOperator::SmartUnionAll)) => self.b.set_op(left, read, SetOpKind::Smart, Arms::Written, None, Gate::Closed)?,
                 (Some(left), Some(SetOperator::MinusCorresponding)) => self.b.minus(left, read)?,
                 (Some(_), None) => return Err(refuse::contract("a later arm with no step")),
             });

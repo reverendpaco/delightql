@@ -1,33 +1,24 @@
-REPO_ROOT := $(abspath ../..)
+# The wheel packs the C library it is given and compiles nothing:
+#   make DELIGHTQL_LIB_PATH=PATH [DELIGHTQL_WHEEL_PLATFORM=TAG] [OUT=DIR]
+# names the library (an absolute path, or relative to this directory; the
+# repository's `make cabi` builds one) and the platform it was built for
+# (default: this machine's). The wheel lands in OUT, dist/ by default. The
+# repository's LICENSE is copied beside pyproject.toml first: license-files
+# reaches only inside this directory.
 
-# Platform-specific shared library name
-UNAME_S := $(shell uname -s)
-ifeq ($(UNAME_S),Darwin)
-  LIB := $(REPO_ROOT)/target/debug/libdelightql_cabi.dylib
-else
-  LIB := $(REPO_ROOT)/target/debug/libdelightql_cabi.so
-endif
-
-# All sources that can affect the shared library
-RUST_SRCS := $(shell find $(REPO_ROOT)/crates -name '*.rs' -o -name 'Cargo.toml') \
-             $(REPO_ROOT)/Cargo.toml \
-             $(REPO_ROOT)/Cargo.lock \
-             $(wildcard $(REPO_ROOT)/grammar/src/parser.c)
-
-# Stamp file — tracks last successful wheel build
-STAMP := dist/.wheel-stamp
+OUT ?= dist
+# The wheel's version: the release manifest's, which the repository's make
+# dist-wheels passes; a wheel built here on its own is a development one and
+# says so, claiming no release.
+export DELIGHTQL_VERSION ?= 0.0.0.dev0
 
 .PHONY: all clean
 
-all: $(STAMP)
-
-$(STAMP): $(LIB)
-	rm -rf delightql/_lib/
-	uv build --wheel
-	@touch $@
-
-$(LIB): $(RUST_SRCS)
-	cd $(REPO_ROOT) && cargo build -p delightql-cabi
+all:
+	@test -n "$(DELIGHTQL_LIB_PATH)" || { echo "set DELIGHTQL_LIB_PATH to the C library to pack (the repository's make cabi builds one)" >&2; exit 2; }
+	@cp ../../LICENSE LICENSE
+	DELIGHTQL_LIB_PATH="$(DELIGHTQL_LIB_PATH)" DELIGHTQL_WHEEL_PLATFORM="$(DELIGHTQL_WHEEL_PLATFORM)" \
+		uv build --wheel --out-dir $(OUT)
 
 clean:
-	rm -rf dist/*.whl delightql/_lib/ $(STAMP)
+	rm -rf dist delightql/_lib LICENSE

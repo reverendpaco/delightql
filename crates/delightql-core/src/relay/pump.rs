@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! The pump — plays a `CompiledPlan` entry list (receipt algebra, plan §3.2).
+//! The pump — plays a `CompiledPlan` entry list (receipt algebra).
 //!
-//! `handle_query` runs today's fixed assertions → emits → primary sequence
-//! for a `CompiledQuery`; the pump is that loop generalized to iterate an
-//! ordered `PlanEntry` list (IMPLEMENTATION-ARCHITECTURE §4, "relay
-//! handle_query → the pump"). It is a NEW path: nothing routes plain
-//! queries through it (pinned at corpus scale — the full suite is
-//! outcome-identical with the pump present). Its production callers are the
-//! effect-chain entry points (`relay/entry.rs`: `run!` / `run_namespace!` /
-//! query-position directives); also exercised by `relay/pump_tests.rs` over
-//! hand-constructed plans.
+//! `handle_query` compiles every goal. A `Route::Query` statement's
+//! `CompiledQuery` runs its assertions → emits → primary sequence through
+//! `execute_compiled`; a `Route::Program` statement's `CompiledPlan` is
+//! played by the pump (`play_plan` in `relay/entry.rs`), that loop
+//! generalized to iterate an ordered `PlanEntry` list. Also exercised by
+//! `relay/pump_tests.rs` over hand-constructed plans.
 //!
 //! Protocol shape: the run's return value is
 //! the ONE wire response — the FINAL `ShippedStatement`'s result set,
@@ -21,7 +18,7 @@
 
 use delightql_protocol::{QueryResponse, ServerTerm, Transport};
 
-use super::{error_term, BufferedResult, EagerBuffer, ExecutionFailure, RelayParty};
+use super::{error_term, stopped, BufferedResult, EagerBuffer, ExecutionFailure, RelayParty};
 use crate::diagnostic::{Authored, Runtime};
 use crate::pipeline::{
     compiled_query::{CompiledPlan, PlanEntry},
@@ -82,7 +79,7 @@ impl<'a, T: Transport> RelayParty<'a, T> {
         self.play(plan).term
     }
 
-    /// Play a `CompiledPlan` start to finish (the pump, plan §3.2).
+    /// Play a `CompiledPlan` start to finish (the pump).
     ///
     /// Behavior, each piece pinned by the named test in
     /// `relay/pump_tests.rs`:
@@ -90,49 +87,49 @@ impl<'a, T: Transport> RelayParty<'a, T> {
     /// - Entries execute first to last on their own routed connection
     ///   (`plays_entries_in_order_and_returns_final_ship`,
     ///   `routes_entries_per_connection`).
-    /// - The typed walk (D3a): a typed plan's steps partition the body;
+    /// - The typed walk: a typed plan's steps partition the body;
     ///   at each step's first entry the pump samples the step's
-    ///   requirement edges at the dependent (Q-D1) through a count(*)
+    ///   requirement edges at the dependent through a count(*)
     ///   wrapper, and DECLINES the whole statement stream when any edge
-    ///   is closed. exit! is an ordinary Absent edge (Q-D7), on later
-    ///   runs' steps too; the pre-COMMIT latch read decides whether the
-    ///   post-COMMIT tail (trailing cleanup) runs — bracket edges always
-    ///   run, so an exit-taken run still commits (graceful exit, not abort)
-    ///   (`exit_absent_edges_skip_later_steps_and_the_tail`,
+    ///   is closed. exit! is an ordinary Absent edge, on later
+    ///   runs' steps too; bracket edges always run, so an exit-taken run
+    ///   still commits (graceful exit, not abort)
+    ///   (`exit_absent_edges_skip_later_steps_not_the_cleanup`,
     ///   `typed_walk_declines_steps_with_closed_present_edges`,
     ///   `untyped_plans_have_no_exit_machinery`).
     /// - Transaction brackets: a typed plan's runs each open and commit
     ///   their own bracket on their routed connection, in authored order; an
     ///   untyped plan's `BeginTransaction` / `CommitTransaction` entries do
     ///   the same. A run that committed stays committed whatever a later run
-    ///   does (`one_plan_commits_each_run_before_a_later_abort`). R-T3
-    ///   discipline, UNIFORM on all engines: the FIRST
+    ///   does (`one_plan_commits_each_run_before_a_later_abort`).
+    ///   UNIFORM on all engines: the FIRST
     ///   statement error inside a plan is plan-abort — the pump issues
     ///   ROLLBACK on the open bracket's connection, stops executing
-    ///   entries, and surfaces the failing statement's TRUE error (E-T3a
-    ///   made PgParty unable to mask it as 25P02; post-first-failure
+    ///   entries, and surfaces the failing statement's TRUE error (PgParty
+    ///   does not mask it as 25P02; post-first-failure
     ///   statements WOULD legitimately answer 25P02 on PG and "transaction
     ///   is aborted" on DuckDB — abort-on-first-error is what prevents
-    ///   ever sending one). SQLite tolerates play-on; we don't
+    ///   ever sending one)
     ///   (`bracket_commits_on_success`,
     ///   `bracket_rolls_back_on_mid_bracket_statement_error`; live on PG
     ///   by `pg_aborting_plan_surfaces_the_true_error_and_rolls_back` in
     ///   crates/delightql-cli/tests/effects_on_targets.rs).
-    /// - DuckDB single-writable-attach (P3 H3): one DuckDB transaction may
-    ///   write only ONE attached catalog. UNREACHABLE through the pump
-    ///   today, verified E-T4: every DuckDB mount is its own direct-open
-    ///   fatboy child (fatboy_exec.rs: "No ATTACH semantics through the
+    /// - DuckDB single-writable-attach: one DuckDB transaction may
+    ///   write only ONE attached catalog. UNREACHABLE through the pump:
+    ///   every DuckDB mount is its own direct-open
+    ///   fatboy child (the fatboy relay's introspector: "No ATTACH semantics through the
     ///   fatboy"), and a plan spanning two connections already refuses at
     ///   compile (`effect/plan/cross_connection`). If ATTACH-mounts ever
     ///   arrive, a plan writing two attached catalogs must become a
     ///   compile refusal — capability-matrix territory, not a pump fix.
-    /// - Assertions abort the run on failure exactly as `handle_query` does
-    ///   today — same verdict hooks, same error identity and message shape
-    ///   (`assertion_failure_mid_plan_aborts_and_rolls_back`).
+    /// - Assertions abort the run on failure exactly as `execute_compiled`
+    ///   does — same verdict hooks, same error identity and message shape
+    ///   (`assertion_abort_rolls_back_skips_the_tail_and_persists_its_verdict`,
+    ///   `assertion_observation_failure_is_typed_health_and_cannot_report_pass`).
     /// - Shipped result sets: non-final
     ///   `ShippedStatement`s deliver live through `on_ship` in execution
     ///   order; the FINAL one is the run's return value. It streams through
-    ///   `sql_session` (today's primary-SQL path) when it is the plan's
+    ///   `sql_session` (the primary-SQL path) when it is the plan's
     ///   last entry on the default connection; otherwise it is buffered
     ///   eagerly so the entries after it still execute before the response
     ///   returns (`non_final_shipped_deliver_via_on_ship_in_order`,
@@ -141,23 +138,40 @@ impl<'a, T: Transport> RelayParty<'a, T> {
     /// - A plan with no shipped entry — or whose final ship was skipped by
     ///   the exit flag — answers with the empty header
     ///   (`plan_with_no_shipped_entry_returns_empty_header`).
+    /// - Every ending retires the statement's staging: the plan's cleanup
+    ///   runs once the walk stops, however it stopped
+    ///   (`every_ending_retires_the_staging`).
     ///
     /// The answer carries how many of the plan's runs committed before it
     /// answered — every run, when it succeeds; the runs before the failing
     /// one, when a run fails. An untyped plan has no runs.
     pub(super) fn play(&mut self, plan: &CompiledPlan) -> Played {
         // THE ONE TYPED PROGRAM: a typed plan is walked
-        // directly — setup, control, effect, return, and cleanup are all
-        // steps, so the D5 trace covers control failures too. The flat
+        // directly — setup, control, effect and return are all steps, so
+        // the trace covers control failures too; the cleanup is the
+        // ending's, never the walk's. The flat
         // entry list is only ever a projection; the pump never
         // reconstructs ranges from it. Untyped plans (degenerate
         // CompiledQuery conversions, hand-built tests) take the plain
         // entry loop with no gating and no exit machinery.
         match &plan.typed {
             Some(typed) => {
+                // THE ESTABLISHED TARGET: every run's connection speaks the
+                // dialect the plan was written for, checked before any
+                // bracket opens; the check never selects another.
+                if let Some(dialect) = typed.compiled_for {
+                    for run in &typed.runs {
+                        if let Err(term) = self.compiled_for_connection(run.connection_id, dialect) {
+                            return Played {
+                                term,
+                                committed_runs: 0,
+                            };
+                        }
+                    }
+                }
                 let run_id = format!("effect:{}", self.next_effect_run_id);
                 self.next_effect_run_id += 1;
-                // D5: per-position outcomes over the program order, tracked
+                // Per-position outcomes over the program order, tracked
                 // in memory and materialized once at the boundary —
                 // best-effort, because bookkeeping never outranks the run.
                 // The reconciliation is sound: execution is sequential and
@@ -167,14 +181,18 @@ impl<'a, T: Transport> RelayParty<'a, T> {
                 let mut trace: Vec<Option<(&'static str, Option<String>)>> =
                     vec![None; schedule.len()];
                 let mut committed_runs = 0;
+                // THE PROGRAM ORDER ends in the cleanup: the walk plays
+                // every position before it, and the ending retires it.
+                let walked = schedule.len() - usize::from(typed.cleanup.is_some());
+                let (walk_trace, ending_trace) = trace.split_at_mut(walked);
                 let term = self.play_typed(
-                    plan,
-                    &schedule,
+                    &schedule[..walked],
                     &typed.guards,
-                    &mut trace,
+                    walk_trace,
                     &run_id,
                     &mut committed_runs,
                 );
+                let term = self.retire_staging(typed.cleanup.as_ref(), ending_trace, term);
                 let is_error = matches!(term, ServerTerm::Error(_));
                 let err_msg = match &term {
                     ServerTerm::Error(error) => {
@@ -205,20 +223,19 @@ impl<'a, T: Transport> RelayParty<'a, T> {
     }
 
     /// Walk the typed program in its schedule: open each run's bracket,
-    /// sample each step's requirement edges at the dependent (Q-D1) and
+    /// sample each step's requirement edges at the dependent and
     /// decline the whole action when any edge is closed, execute the action
     /// otherwise, and commit the run. exit! is an ordinary Absent edge on
-    /// later steps (Q-D7), later runs' included; the latch is read before
-    /// each COMMIT, and once taken the Cleanup step does not run (graceful
-    /// exit: brackets always run; a later plan replaces any skipped-cleanup
-    /// residue before recreating its shell). The plan's return value is the
+    /// later steps, later runs' included, and the run it ends still
+    /// commits (graceful exit). The walk never plays the cleanup:
+    /// [`Self::retire_staging`] does, on every ending.
+    /// The plan's return value is the
     /// LAST ship in program order — the Return step's when present, else the
     /// body-ending stdout ship (body_ending_in_stdout_ships_once) — and is
     /// always buffered eagerly (a COMMIT follows every ship by
     /// construction).
     fn play_typed(
         &mut self,
-        plan: &CompiledPlan,
         schedule: &[crate::pipeline::compiled_query::Scheduled<'_>],
         guards: &[crate::pipeline::compiled_query::GuardDefinition],
         trace: &mut [Option<(&'static str, Option<String>)>],
@@ -230,21 +247,29 @@ impl<'a, T: Transport> RelayParty<'a, T> {
         };
         let mut open_bracket: Option<Option<i64>> = None;
         let mut final_response: Option<ServerTerm> = None;
-        let mut exited = false;
         let last_ship = schedule.iter().rposition(
             |scheduled| matches!(scheduled, Scheduled::Step(step) if step.action.ship().is_some()),
         );
 
         for (idx, scheduled) in schedule.iter().enumerate() {
+            // A stop starts no further step: the walk ends as a failed step
+            // ends — its open bracket rolled back here, its staging retired
+            // by the ending, which a stop does not gate.
+            if self.stop_requested() {
+                self.rollback_open_bracket(&mut open_bracket);
+                return stopped();
+            }
             let step = match scheduled {
                 Scheduled::Begin { connection_id } => {
                     trace[idx] = Some(("running", None));
-                    match self.execute_sql_routed(
-                        self.system
-                            .dialect_for_connection(*connection_id)
-                            .transaction_begin(),
-                        *connection_id,
-                    ) {
+                    let begin = match self.bracket_dialect(*connection_id) {
+                        Ok(dialect) => dialect.transaction_begin(),
+                        Err(failure) => {
+                            self.rollback_open_bracket(&mut open_bracket);
+                            return connection_error(failure);
+                        }
+                    };
+                    match self.execute_sql_routed(begin, *connection_id) {
                         Ok(_) => open_bracket = Some(*connection_id),
                         Err(failure) => {
                             self.rollback_open_bracket(&mut open_bracket);
@@ -256,16 +281,6 @@ impl<'a, T: Transport> RelayParty<'a, T> {
                 }
                 Scheduled::Commit { connection_id } => {
                     trace[idx] = Some(("running", None));
-                    // The pre-COMMIT latch read: the flag can only have
-                    // been written inside the bracket, and on PG a
-                    // single run's ON COMMIT DROP shells vanish at COMMIT —
-                    // so this is the one moment the tail decision can be
-                    // read.
-                    if !exited {
-                        if let Some(sql) = plan.exit_probe_sql.as_deref() {
-                            exited = self.exit_flag_set(sql, *connection_id);
-                        }
-                    }
                     match self.execute_sql_routed("COMMIT", *connection_id) {
                         Ok(_) => {
                             open_bracket = None;
@@ -422,7 +437,14 @@ impl<'a, T: Transport> RelayParty<'a, T> {
                     report,
                 } => {
                     let rows = match self.execute_sql_routed(&arguments.sql, arguments.connection_id) {
-                        Ok(result) => result.text_rows(),
+                        Ok(result) => match result.argument_rows(directive) {
+                            Ok(rows) => rows,
+                            Err(error) => {
+                                trace[idx] = Some(("error", Some(error.to_string())));
+                                self.rollback_open_bracket(&mut open_bracket);
+                                return error_term(&error);
+                            }
+                        },
                         Err(failure) => {
                             trace[idx] = Some(("error", Some(failure.to_string())));
                             self.rollback_open_bracket(&mut open_bracket);
@@ -478,20 +500,14 @@ impl<'a, T: Transport> RelayParty<'a, T> {
                         }
                     }
                 }
-                EffectAction::Cleanup(stmts) => {
-                    if exited {
-                        trace[idx] = Some((
-                            "skipped",
-                            Some("exit! taken: the next shell create replaces residue".to_string()),
-                        ));
-                        continue;
-                    }
-                    for st in stmts {
-                        if let Err(failure) = self.execute_sql_routed(&st.sql, st.connection_id) {
-                            self.rollback_open_bracket(&mut open_bracket);
-                            return connection_error(failure);
-                        }
-                    }
+                EffectAction::Cleanup(_) => {
+                    let error = crate::diagnostic::Internal::invariant(
+                        "relay::pump",
+                        "a cleanup inside the walked program: the ending retires the staging",
+                    );
+                    trace[idx] = Some(("error", Some(error.to_string())));
+                    self.rollback_open_bracket(&mut open_bracket);
+                    return error_term(&error);
                 }
                 action => {
                     for st in action.statements() {
@@ -542,14 +558,21 @@ impl<'a, T: Transport> RelayParty<'a, T> {
         let mut final_response: Option<ServerTerm> = None;
 
         for (idx, entry) in plan.entries.iter().enumerate() {
+            // As in the typed walk: a stop starts no further entry.
+            if self.stop_requested() {
+                self.rollback_open_bracket(&mut open_bracket);
+                return stopped();
+            }
             match entry {
                 PlanEntry::BeginTransaction { connection_id, .. } => {
-                    match self.execute_sql_routed(
-                        self.system
-                            .dialect_for_connection(*connection_id)
-                            .transaction_begin(),
-                        *connection_id,
-                    ) {
+                    let begin = match self.bracket_dialect(*connection_id) {
+                        Ok(dialect) => dialect.transaction_begin(),
+                        Err(failure) => {
+                            self.rollback_open_bracket(&mut open_bracket);
+                            return connection_error(failure);
+                        }
+                    };
+                    match self.execute_sql_routed(begin, *connection_id) {
                         Ok(_) => open_bracket = Some(*connection_id),
                         Err(failure) => {
                             self.rollback_open_bracket(&mut open_bracket);
@@ -581,7 +604,7 @@ impl<'a, T: Transport> RelayParty<'a, T> {
                     let is_final = Some(idx) == final_ship_idx;
                     if !is_final {
                         // stdout!-style set: deliver live through the hook
-                        // side channel (the protocol ruling).
+                        // side channel.
                         match self.execute_sql_routed(&st.sql, st.connection_id) {
                             Ok(result) => {
                                 if let Some(ref mut hook) = self.hooks.on_ship {
@@ -675,13 +698,13 @@ impl<'a, T: Transport> RelayParty<'a, T> {
         final_response.unwrap_or_else(|| self.empty_header_response())
     }
 
-    /// D3a: sample one step's requirement edges at the DEPENDENT (Q-D1).
-    /// Every sample reads through a `count(*)` wrapper for the same
-    /// reason `exit_flag_set` does: on the fatboy relay an empty
+    /// Sample one step's requirement edges at the DEPENDENT.
+    /// Every sample reads through a `count(*)` wrapper: on the fatboy relay
+    /// an empty
     /// mid-bracket SELECT is synthesized as a one-row `affected_rows`
     /// relation, which a presence read would false-interpret — count
     /// always yields a genuine row. Any closed edge declines the whole
-    /// step; a sampling error aborts like a statement error (R-T3) —
+    /// step; a sampling error aborts like a statement error —
     /// the plan's compiler guarantees every referenced shell exists.
     /// `Ok(None)` = every edge open; `Ok(Some(detail))` = the first
     /// closed edge, described for the D5 run trace.
@@ -711,29 +734,66 @@ impl<'a, T: Transport> RelayParty<'a, T> {
         Ok(None)
     }
 
-    /// Read the exit latch using the planner's complete scalar probe.
-    fn exit_flag_set(&mut self, sql: &str, connection_id: Option<i64>) -> bool {
-        // The peek asks for the exit table's CARDINALITY, not for a
-        // row's presence. `SELECT count(*)` ALWAYS returns exactly one
-        // row carrying a real integer, so the flag reads the same on
-        // every backend — including the fatboy relay, where an
-        // empty-result SELECT (0 rows, and mid-bracket no prepared
-        // column descriptors because E-T3a skips the prepare inside a
-        // transaction) is otherwise synthesized as a one-row
-        // `affected_rows` relation (delightql-postgres/src/lib.rs:357):
-        // a `SELECT 1 … LIMIT 1` peek would then read that synthetic row
-        // as presence and FALSE-LATCH exit on the empty table. Reading
-        // count(*) sidesteps the ambiguity — count always yields a
-        // genuine row description, never the DML synthesis. exit is
-        // latched iff the count is a positive integer. Pinned live by
-        // `pg_exit_taken_and_not_taken`
-        // (crates/delightql-cli/tests/effects_on_targets.rs); the
-        // in-process backend path by `exit_peek_skips_remaining_data_entries`.
-        match self.execute_sql_routed(sql, connection_id) {
-            Ok(result) => super::cell_count(result.first_row())
-                .map(|n| n > 0)
-                .unwrap_or(false),
-            Err(_) => false,
+    /// EVERY ENDING RETIRES THE STATEMENT'S STAGING: the plan's cleanup runs
+    /// once the walk stops, however it stopped — the ordinary ending, a
+    /// graceful `exit!`, an abort, a failed statement. The walk has rolled
+    /// back any bracket it left open, so the cleanup runs outside every
+    /// bracket and each run that committed stays committed. Every statement
+    /// of the cleanup runs; the first failure is the statement's answer only
+    /// when the statement otherwise succeeded.
+    fn retire_staging(
+        &mut self,
+        cleanup: Option<&crate::pipeline::compiled_query::EffectStep>,
+        trace: &mut [Option<(&'static str, Option<String>)>],
+        term: ServerTerm,
+    ) -> ServerTerm {
+        use crate::pipeline::compiled_query::EffectAction;
+        let (Some(step), [slot]) = (cleanup, trace) else {
+            return term;
+        };
+        let EffectAction::Cleanup(statements) = &step.action else {
+            let error = crate::diagnostic::Internal::invariant(
+                "relay::pump",
+                "a plan whose cleanup is another action",
+            );
+            *slot = Some(("error", Some(error.to_string())));
+            return error_term(&error);
+        };
+        let mut failed = None;
+        for st in statements {
+            if let Err(failure) = self.execute_sql_routed(&st.sql, st.connection_id) {
+                failed.get_or_insert(failure);
+            }
+        }
+        match failed {
+            None => {
+                *slot = Some(("done", None));
+                term
+            }
+            Some(failure) => {
+                *slot = Some(("error", Some(failure.to_string())));
+                // A cleanup failure answers only a walk that otherwise
+                // succeeded; a walk's own failure keeps its answer.
+                if matches!(term, ServerTerm::Error(_)) {
+                    term
+                } else {
+                    connection_error(failure)
+                }
+            }
+        }
+    }
+
+    /// The dialect a bracket opens in: the connection the plan routes the
+    /// bracket to, which is the primary when the entry names none (the
+    /// routing of every unnamed entry), so the default is selected here
+    /// as routing selects it and never substituted for a named connection.
+    fn bracket_dialect(
+        &self,
+        connection_id: Option<i64>,
+    ) -> Result<crate::pipeline::generator::SqlDialect, ExecutionFailure> {
+        match connection_id {
+            Some(id) => self.system.dialect_of_connection(id),
+            None => self.system.primary_dialect(),
         }
     }
 

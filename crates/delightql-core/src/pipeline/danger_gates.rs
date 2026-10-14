@@ -3,7 +3,7 @@
 // Danger Gate System
 //
 // Named safety boundaries that are OFF by default. Each gate is identified
-// by a badge-form URI (e.g. "delightql-danger://cardinality/cartesian")
+// by a badge-form URI (e.g. "delightql-danger://semantics/min_multiplicity")
 // and controls whether the compiler uses a safe or dangerous code path.
 // Annotations and flags carry the bare hierarchy (their sigil declares
 // the kind); canonical_danger_uri() normalizes.
@@ -18,16 +18,6 @@ use super::asts::core::{DangerSpec, DangerState};
 /// Guardrail dangers (execution policy) may be overridden from the CLI.
 const KNOWN_DANGERS: &[(&str, DangerState, bool)] = &[
     //                                          default           cli_overridable
-    (
-        "delightql-danger://cardinality/cartesian",
-        DangerState::Off,
-        true,
-    ),
-    (
-        "delightql-danger://termination/unbounded",
-        DangerState::Off,
-        true,
-    ),
     (
         "delightql-danger://semantics/min_multiplicity",
         DangerState::Off,
@@ -73,9 +63,7 @@ pub fn is_cli_overridable(uri: &str) -> bool {
 pub fn parse_cli_danger_spec(input: &str) -> crate::error::Result<DangerSpec> {
     let (hierarchy, state_text) = input.split_once('=').ok_or_else(|| {
         DelightQLError::from(Parse::DangerUnknown {
-            message: format!(
-                "--danger takes hierarchy=STATE (e.g. cardinality/cartesian=ON), got '{input}'"
-            ),
+            message: format!("a danger override takes hierarchy=STATE, got '{input}'"),
         })
     })?;
     let uri = canonical_danger_uri(hierarchy.trim());
@@ -126,11 +114,11 @@ pub fn parse_cli_danger_spec(input: &str) -> crate::error::Result<DangerSpec> {
 mod cli_danger_spec_tests {
     use super::*;
 
+    /// Every gate today changes what a query means, so none may be opened
+    /// from outside the query text.
     #[test]
-    fn overridable_gate_parses() {
-        let spec = parse_cli_danger_spec("cardinality/cartesian=ON").unwrap();
-        assert_eq!(spec.uri, "delightql-danger://cardinality/cartesian");
-        assert_eq!(spec.state, DangerState::On);
+    fn no_gate_is_cli_overridable() {
+        assert!(KNOWN_DANGERS.iter().all(|(_, _, cli)| !cli));
     }
 
     // The refusal must be LOUD — a silently ignored override spec is
@@ -153,18 +141,12 @@ mod cli_danger_spec_tests {
     fn unknown_gate_lists_known_hierarchies() {
         let err = parse_cli_danger_spec("cardinality/typo=ON").unwrap_err();
         let msg = err.to_string();
-        assert!(msg.contains("cardinality/cartesian"), "{msg}");
-    }
-
-    #[test]
-    fn bad_state_refuses() {
-        let err = parse_cli_danger_spec("cardinality/cartesian=MAYBE").unwrap_err();
-        assert!(err.to_string().contains("ON, OFF, ALLOW"), "{}", err);
+        assert!(msg.contains("semantics/min_multiplicity"), "{msg}");
     }
 
     #[test]
     fn missing_equals_refuses() {
-        assert!(parse_cli_danger_spec("cardinality/cartesian").is_err());
+        assert!(parse_cli_danger_spec("semantics/min_multiplicity").is_err());
     }
 }
 

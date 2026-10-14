@@ -24,6 +24,7 @@ employee(a, b,  c,  d,
         j,  k,   l, m,   n,  o )
 ```
 
-This makes argumentative access error-prone for wide tables. Prefer named access
-(covered later) when arity exceeds a handful of columns.
+This makes argumentative access error-prone for wide tables. When arity exceeds
+a handful of columns, prefer the glob `employee(*)` and use the columns by name
+(see [All Columns](#all-columns)).
 

@@ -46,27 +46,16 @@ pub trait DatabaseIntrospector: Send {
     fn introspect_entities_in_schema(&self, schema: &str) -> Result<Vec<DiscoveredEntity>>;
 
     /// Introspect one relation by name, including backend-owned relations
-    /// omitted from ordinary catalog enumeration.
+    /// omitted from ordinary catalog enumeration (a table function).
     ///
     /// The default is sufficient for backends whose complete relation set is
-    /// enumerable. Backends with addressable system catalogs override this to
-    /// ask for the named relation directly.
-    fn introspect_relation(
-        &self,
-        schema: Option<&str>,
-        relation_name: &str,
-    ) -> Result<Option<DiscoveredRelation>> {
-        let entities = match schema {
-            Some(schema) => self.introspect_entities_in_schema(schema)?,
-            None => self.introspect_entities()?,
-        };
-        Ok(entities
+    /// enumerable. Backends with relations they do not enumerate override
+    /// this to ask for the named relation directly.
+    fn introspect_relation(&self, relation_name: &str) -> Result<Option<DiscoveredEntity>> {
+        Ok(self
+            .introspect_entities()?
             .into_iter()
-            .find(|entity| entity.name.as_str() == relation_name)
-            .map(|entity| DiscoveredRelation {
-                entity,
-                backend_schema: schema.map(str::to_owned),
-            }))
+            .find(|entity| entity.name.as_str() == relation_name))
     }
 
     /// Whether a relation's storage guarantees its declared column types,
@@ -107,6 +96,42 @@ pub trait DatabaseIntrospector: Send {
     ) -> Result<Option<Vec<SqlIdentifier>>> {
         Ok(None)
     }
+
+    /// Every object the engine holds, in every schema it exposes (its main
+    /// schema, its temporary schema, each attached one), each with the kind
+    /// the engine names it by (`table`, `view`, `index`, `trigger`, …), in
+    /// the backend's own terms, its schemas in the order the engine searches
+    /// them for an unqualified name. `None` when the backend has no
+    /// realization of the question: the read refuses by name rather than
+    /// answer an empty catalog.
+    fn target_objects(&self) -> Result<Option<Vec<TargetObject>>> {
+        Ok(None)
+    }
+
+    /// The columns of every table and view [`Self::target_objects`] answers,
+    /// each at its 1-based position with the engine's declared type text,
+    /// or none where the engine records none. `None` as there.
+    fn target_columns(&self) -> Result<Option<Vec<TargetColumn>>> {
+        Ok(None)
+    }
+}
+
+/// One object a target engine holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetObject {
+    pub schema: String,
+    pub kind: String,
+    pub name: String,
+}
+
+/// One column of a table or view a target engine holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetColumn {
+    pub schema: String,
+    pub name: String,
+    pub column: String,
+    pub position: i64,
+    pub declared_type: Option<String>,
 }
 
 /// A stored table's row identity as its backend keeps it.
@@ -125,16 +150,6 @@ pub enum StoredRowIdentity {
         alias: Option<SqlIdentifier>,
         occupied: Vec<SqlIdentifier>,
     },
-}
-
-/// One directly addressable relation and the schema that must qualify its
-/// execution. A backend may answer a different schema than the one requested:
-/// connection-local catalogs, for example, are introspected from and executed
-/// in no persistent schema.
-#[derive(Debug, Clone)]
-pub struct DiscoveredRelation {
-    pub entity: DiscoveredEntity,
-    pub backend_schema: Option<String>,
 }
 
 /// Discovered entity from database introspection

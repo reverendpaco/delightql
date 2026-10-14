@@ -19,15 +19,62 @@ pub(crate) struct PhysicalRead {
     pub(crate) backend_schema: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct LiminalReceipt {
-    pub operation: String,
-    pub echoes: Vec<(String, Option<String>)>,
+/// A directive's receipt row as the act that produced it answers it:
+/// `success`, `operation`, then the declared additions
+/// — the flat echoes in their declared order, then each interior (`input`,
+/// `returned`) with its heading and rows. The one owner of a receipt's
+/// content: the prompt reads it as a relation, a consulted file's ledger as
+/// a JSON object ([`DirectiveReceipt::json`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DirectiveReceipt {
+    pub(crate) operation: String,
+    pub(crate) echoes: Vec<(String, Option<String>)>,
+    pub(crate) interiors: Vec<ReceiptInterior>,
+}
+
+/// One interior addition of a receipt: its column, its heading, its rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReceiptInterior {
+    pub(crate) column: String,
+    pub(crate) heading: Vec<String>,
+    pub(crate) rows: Vec<Vec<Option<String>>>,
+}
+
+impl DirectiveReceipt {
+    /// The row whole as a JSON object: `success`, `operation`, each flat
+    /// echo, then each interior as an array of row objects.
+    pub(crate) fn json(&self) -> String {
+        let value = |value: &Option<String>| {
+            value
+                .as_ref()
+                .map(|value| serde_json::to_string(value).expect("a receipt value serializes"))
+                .unwrap_or_else(|| "null".to_string())
+        };
+        let key = |name: &str| serde_json::to_string(name).expect("a receipt column serializes");
+        let mut members = vec![
+            format!("{}:1", key("success")),
+            format!("{}:{}", key("operation"), key(&self.operation)),
+        ];
+        members.extend(self.echoes.iter().map(|(name, v)| format!("{}:{}", key(name), value(v))));
+        members.extend(self.interiors.iter().map(|interior| {
+            let rows: Vec<String> = interior
+                .rows
+                .iter()
+                .map(|row| {
+                    let cells: Vec<String> =
+                        interior.heading.iter().zip(row).map(|(name, v)| format!("{}:{}", key(name), value(v))).collect();
+                    format!("{{{}}}", cells.join(","))
+                })
+                .collect();
+            format!("{}:[{}]", key(&interior.column), rows.join(","))
+        }));
+        format!("{{{}}}", members.join(","))
+    }
 }
 
 #[derive(Debug, Clone)]
 pub(crate) enum LiminalRow {
-    Directive(LiminalReceipt),
+    Directive(DirectiveReceipt),
     Define { entity: String },
     Goal { met: bool, goal: String },
 }
@@ -41,57 +88,42 @@ impl LiminalRow {
         }
     }
 
-    fn addition_names(&self) -> Vec<&str> {
+    /// Every recorded form succeeded: an aborted load leaves no ledger.
+    pub fn success(&self) -> i64 {
+        1
+    }
+
+    /// The witness row's `met`; NULL for any other form.
+    pub fn met(&self) -> Option<bool> {
         match self {
-            LiminalRow::Directive(receipt) => receipt
-                .echoes
-                .iter()
-                .map(|(name, _)| name.as_str())
-                .collect(),
-            LiminalRow::Define { .. } => vec!["entity"],
-            LiminalRow::Goal { .. } => vec!["met", "goal"],
+            LiminalRow::Goal { met, .. } => Some(*met),
+            LiminalRow::Directive(_) | LiminalRow::Define { .. } => None,
         }
     }
 
-    pub fn echoes_json(&self) -> String {
-        serde_json::to_string(&self.addition_names()).expect("addition names serialize")
+    /// The witness row's `goal`; NULL for any other form.
+    pub fn goal(&self) -> Option<&str> {
+        match self {
+            LiminalRow::Goal { goal, .. } => Some(goal),
+            LiminalRow::Directive(_) | LiminalRow::Define { .. } => None,
+        }
     }
 
-    pub fn receipt_json(&self) -> String {
-        let mut object = String::from("{\"success\":1,\"operation\":");
-        object.push_str(&serde_json::to_string(self.operation()).expect("operation serializes"));
-        let mut member = |name: &str, value: &str| {
-            object.push(',');
-            object.push_str(&serde_json::to_string(name).expect("addition name serializes"));
-            object.push(':');
-            object.push_str(value);
-        };
+    /// The defined entity's canonical spelling; NULL for any other form.
+    pub fn name(&self) -> Option<&str> {
         match self {
-            LiminalRow::Directive(receipt) => {
-                for (name, value) in &receipt.echoes {
-                    let value = value
-                        .as_ref()
-                        .map(|value| serde_json::to_string(value).expect("echo value serializes"))
-                        .unwrap_or_else(|| "null".to_string());
-                    member(name, &value);
-                }
-            }
-            LiminalRow::Define { entity } => {
-                member(
-                    "entity",
-                    &serde_json::to_string(entity).expect("entity serializes"),
-                );
-            }
-            LiminalRow::Goal { met, goal } => {
-                member("met", if *met { "1" } else { "0" });
-                member(
-                    "goal",
-                    &serde_json::to_string(goal).expect("goal serializes"),
-                );
-            }
+            LiminalRow::Define { entity } => Some(entity),
+            LiminalRow::Directive(_) | LiminalRow::Goal { .. } => None,
         }
-        object.push('}');
-        object
+    }
+
+    /// A directive's own receipt row, whole, as a JSON object; NULL for a
+    /// form, which has no receipt.
+    pub fn receipt_json(&self) -> Option<String> {
+        match self {
+            LiminalRow::Directive(receipt) => Some(receipt.json()),
+            LiminalRow::Define { .. } | LiminalRow::Goal { .. } => None,
+        }
     }
 }
 
@@ -99,6 +131,33 @@ impl LiminalRow {
 pub enum ImprintMode {
     Strict,
     Replace,
+}
+
+/// Which live session an external registration binds its namespace to.
+/// A registration opened a session of its own, or it binds another
+/// schema of a session an earlier registration opened — the one child
+/// `mount_tree!` opens for every schema of a database. Nothing else
+/// shares a session: a mount reaching a resource another live session
+/// already reaches is a second session, never that session's replacement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveSession {
+    /// The registration's components hold a session this host now routes
+    /// to under a connection id of its own.
+    Opened,
+    /// The components describe another schema of the session routed under
+    /// this connection id; the routing map is left as that registration
+    /// set it.
+    SharedWith(i64),
+}
+
+impl ImprintMode {
+    /// The directive this mode is the act of, as the user spells it.
+    pub fn verb(self) -> &'static str {
+        match self {
+            ImprintMode::Strict => "imprint!",
+            ImprintMode::Replace => "imprint_replace!",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,19 +226,6 @@ pub(crate) fn validate_user_namespace_target(fq: &str) -> Result<()> {
     let segments: Vec<&str> = fq.split("::").collect();
     let top = segments[0];
     let top_lc = top.to_ascii_lowercase();
-
-    for segment in &segments {
-        if segment.starts_with('_') {
-            return Err(DelightQLError::from(NamespaceName::Reserved {
-                message: format!(
-                    "cannot create namespace '{}': the segment '{}' begins with '_', \
-                     which is reserved for system machinery (e.g. _internal, \
-                     _N_blueprint). Choose a name that does not begin with '_'.",
-                    fq, segment
-                ),
-            }));
-        }
-    }
 
     if top_lc == "main" || (top_lc == "home" && segments.len() > 1) {
         return Ok(());

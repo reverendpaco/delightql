@@ -12,8 +12,9 @@ use std::collections::{HashMap, HashSet};
 pub enum CallGrade {
     /// Reduces the rows it stands over to one value.
     Aggregate,
-    /// Computes one value per row over a window it must be given.
-    Window,
+    /// Computes one value per row over a window it must be given, from
+    /// between `min` and `max` arguments.
+    Window { min: u8, max: u8 },
     /// Computes one value per row from that row alone.
     Scalar,
     /// A callable the compiler holds no record of: the target's, whose
@@ -94,8 +95,8 @@ impl BuiltInRegistry {
         if crate::names::Intrinsic::scalar_overload(name, arity).is_some() {
             return CallGrade::Scalar;
         }
-        if self.window_signature(name).is_some() {
-            return CallGrade::Window;
+        if let Some((min, max)) = self.window_signature(name) {
+            return CallGrade::Window { min, max };
         }
         if self.is_known_function(name) {
             return CallGrade::Scalar;

@@ -8,7 +8,6 @@ use clap::Parser;
 
 use delightql_cli::args;
 use delightql_cli::args::CliArgs;
-use delightql_cli::output_format::OutputFormat;
 
 // Thread-local storage for error formatting.
 // (--assert / --if-errors are deliberately absent: the in-language
@@ -51,9 +50,6 @@ fn emit_error_record(prefix: &str, uri: Option<&str>, message: &str) {
 /// CLI flags needed for error formatting
 #[derive(Clone)]
 struct CliFlags {
-    output_format: OutputFormat,
-    _to: Option<args::Stage>,
-    no_headers: bool,
     error_prefix: String,
 }
 fn main() {
@@ -131,8 +127,9 @@ fn main() {
         Ok(r) => r,
         Err(_) => {
             // The record is already on stderr and in the panic queue; the
-            // session files carry it out (client side only: the handle
-            // unwound with the panic).
+            // session files carry it out when DQL_STATE_DIR names their
+            // directory (client side only: the handle unwound with the
+            // panic).
             delightql_cli::client::exit::finish(None, 1);
             delightql_cli::client::exit::announce();
             std::process::exit(1)
@@ -195,10 +192,8 @@ fn main() {
 
 #[stacksafe::stacksafe]
 fn run() -> Result<()> {
-    // Initialize logger from RUST_LOG environment variable
     env_logger::init();
 
-    // Parse command-line arguments
     let args = CliArgs::parse();
 
     // --error-format json: set the process-wide switch before
@@ -236,41 +231,35 @@ fn run() -> Result<()> {
 
     // Global-option hygiene: a global flag the chosen subcommand
     // cannot consume is refused, not ignored — accepted-and-ignored
-    // input is the silent-wrong of argument parsing (same family as
-    // the old `--dialect oracle` warn-and-continue). Flags stay
+    // input is the silent-wrong of argument parsing. Flags stay
     // clap-global so both argument orders keep working for the
     // subcommands that DO consume them. No subcommand = bare query
     // (REPL on a TTY, execute on a pipe), which consumes all three.
     if let Some(ref command) = args.command {
         use delightql_cli::args::Command;
-        let (name, db_ok, dialect_ok, via_ok) = match command {
-            Command::Query { .. } => ("query", true, true, true),
-            Command::Server { .. } => ("server", true, true, false),
-            Command::Tools { .. } => ("tools", false, true, false),
-            Command::Version { .. } => ("version", false, false, false),
-            Command::Format { .. } => ("format", false, false, false),
-            Command::Explain { .. } => ("explain", false, false, false),
-            Command::Target { .. } => ("target", false, false, false),
-            Command::Man { .. } => ("man", false, false, false),
-            Command::Book { .. } => ("book", true, false, false),
-            Command::Editor { .. } => ("editor", false, false, false),
-            Command::Help { .. } => ("help", false, false, false),
-            Command::Completions { .. } => ("completions", false, false, false),
-            Command::Selftest { .. } => ("selftest", false, false, false),
+        let (name, db_ok, via_ok) = match command {
+            Command::Query { .. } => ("query", true, true),
+            Command::Server { .. } => ("server", true, false),
+            Command::Tools { .. } => ("tools", false, false),
+            Command::Version { .. } => ("version", false, false),
+            Command::Format { .. } => ("format", false, false),
+            Command::Explain { .. } => ("explain", false, false),
+            Command::Target { .. } => ("target", false, false),
+            Command::Man { .. } => ("man", false, false),
+            Command::Book { .. } => ("book", true, false),
+            Command::Editor { .. } => ("editor", false, false),
+            Command::Help { .. } => ("help", false, false),
+            Command::Completions { .. } => ("completions", false, false),
+            Command::Selftest { .. } => ("selftest", false, false),
             #[cfg(feature = "repl")]
-            Command::ReplParserWorker { .. } => ("__repl-parser-worker", false, false, false),
+            Command::ReplParserWorker { .. } => ("__repl-parser-worker", false, false),
         };
-        // --make-new-db-if-missing is --db's companion knob, but only
+        // --create-db is --db's companion knob, but only
         // query creates databases (server's --db must already exist).
         let mknew_ok = matches!(command, Command::Query { .. });
         for (flag, provided, ok) in [
             ("--db", args.database.is_some(), db_ok),
-            (
-                "--make-new-db-if-missing",
-                args.make_new_db_if_missing,
-                mknew_ok,
-            ),
-            ("--dialect", args.dialect.is_some(), dialect_ok),
+            ("--create-db", args.create_db, mknew_ok),
             ("--via", args.via.is_some(), via_ok),
         ] {
             if provided && !ok {
@@ -282,34 +271,31 @@ fn run() -> Result<()> {
         }
     }
 
-    // The dialect this invocation states at boot: --dialect, else
-    // DQL_DIALECT. The flag is clap-validated (args.rs::parse_dialect); the
-    // variable is validated here, once, loudly: an ignored explicit
-    // override is a silent-wrong — same principle as the DQL_FATBOY_DIR
-    // hard pin. Stated before any handle opens.
-    let dialect = match args.dialect.clone() {
-        Some(dialect) => Some(dialect),
-        None => match std::env::var("DQL_DIALECT") {
-            Ok(v) if delightql_core::is_known_dialect_family(v.trim()) => {
-                Some(v.trim().to_string())
-            }
-            Ok(v) => anyhow::bail!(
-                "unknown DQL_DIALECT '{}'. Valid dialects: sqlite, postgres \
-                 (alias: postgresql), mysql, sqlserver, duckdb — unset the \
-                 variable to derive the dialect from the connection",
-                v
-            ),
-            Err(_) => None,
-        },
-    };
-    delightql_cli::connection::state_dialect(dialect);
+    // No dialect is stated to this process, by flag or by variable: every
+    // statement, executed or inspected, is spelled for the connection its
+    // reads reach (with no read, the connection backing main). The retired
+    // override's two spellings are refused by name whatever the command,
+    // before any handle opens — an explicit request that was silently
+    // ignored would be a silent wrong — and nothing stands in for them.
+    if let Some(stated) = &args.dialect {
+        anyhow::bail!(
+            "--dialect {stated} is retired: a statement compiles and runs in the dialect of the connection \
+             its reads reach (a query with no read: the connection backing main), inspected with --to sql \
+             alike; forced-dialect transpilation is not an alpha facility — drop the flag, and to see \
+             another engine's SQL, compile on a session whose connection is that engine"
+        );
+    }
+    if let Ok(stated) = std::env::var("DQL_DIALECT") {
+        anyhow::bail!(
+            "DQL_DIALECT ('{stated}') is retired: a statement compiles and runs in the dialect of the \
+             connection its reads reach (a query with no read: the connection backing main); forced-dialect \
+             transpilation is not an alpha facility — unset the variable"
+        );
+    }
 
     // Store error prefix for use in main() error handler
     CLI_FLAGS.with(|f| {
         *f.borrow_mut() = Some(CliFlags {
-            output_format: OutputFormat::Table,
-            _to: None,
-            no_headers: false,
             error_prefix: args.error_prefix.clone(),
         });
     });
@@ -323,19 +309,46 @@ fn run() -> Result<()> {
                 // The self-hash distinguishes builds the identity contract
                 // cannot: every from-source build reports "dev".
                 let self_hash = delightql_cli::version_info::binary_sha256();
+                // The bundled engine's own version: observed from the
+                // library linked in, never assigned by a manifest.
+                let sqlite = rusqlite::version();
                 if *json {
                     // buildinfo's json() is hand-rolled (the crate is
-                    // dependency-free by charter); splice the additive key
-                    // here rather than teach buildinfo about hashing.
+                    // dependency-free by charter); splice the additive keys
+                    // here rather than teach buildinfo about hashing or
+                    // the engine.
                     let base = delightql_buildinfo::json();
-                    let base = base.trim_end_matches('}');
+                    // One closing brace, not every trailing one: the
+                    // components object ends the base with two.
+                    let base = base.strip_suffix('}').unwrap_or(&base);
                     let hash_field = match &self_hash {
                         Some(h) => format!("\"{}\"", h),
                         None => "null".to_string(),
                     };
-                    println!("{},\"binary_sha256\":{}}}", base, hash_field);
+                    println!(
+                        "{},\"sqlite\":\"{}\",\"binary_sha256\":{}}}",
+                        base, sqlite, hash_field
+                    );
                 } else {
+                    // The compact report names the three components this
+                    // binary contains; a dev build carries no burned
+                    // component versions and says so rather than passing
+                    // the crate's version off as a component's.
+                    let (cli, core) = match (
+                        delightql_buildinfo::component_version("cli_book"),
+                        delightql_buildinfo::component_version("core"),
+                    ) {
+                        (Some(cli), Some(core)) => (cli.to_string(), core.to_string()),
+                        _ => {
+                            let dev = format!("{} (dev)", delightql_buildinfo::VERSION);
+                            (dev.clone(), dev)
+                        }
+                    };
+                    println!("dql {} / core {} / sqlite {}", cli, core, sqlite);
                     println!("{}", delightql_buildinfo::human());
+                    for (name, version, sha) in delightql_buildinfo::components() {
+                        println!("{}: {} source {}", name, version, sha);
+                    }
                     if let Some(h) = self_hash {
                         println!("binary sha256: {}", h);
                     }
@@ -346,16 +359,13 @@ fn run() -> Result<()> {
                 delightql_cli::commands::query::handle_query_subcommand(command, &args)
             }
             #[cfg(feature = "repl")]
-            Command::ReplParserWorker {
-                generation,
-                highlights,
-            } => delightql_cli::repl::worker::run_worker(*generation, highlights.clone()),
+            Command::ReplParserWorker { generation } => {
+                delightql_cli::repl::worker::run_worker(*generation)
+            }
             Command::Explain { identifier } => {
                 delightql_cli::commands::explain::handle_explain(identifier)
             }
-            Command::Man { name, dump } => {
-                delightql_cli::commands::man::handle_man(name, dump.as_deref())
-            }
+            Command::Man { name } => delightql_cli::commands::man::handle_man(name),
             Command::Book {
                 name,
                 export_images,
@@ -365,8 +375,8 @@ fn run() -> Result<()> {
                 args.database.as_deref(),
             ),
             Command::Editor { action } => match action {
-                delightql_cli::args::EditorCommand::ExportArtifacts { dir } => {
-                    delightql_cli::commands::editor::handle_export_artifacts(dir)
+                delightql_cli::args::EditorCommand::Export { dir, force } => {
+                    delightql_cli::commands::editor::handle_export(dir, *force)
                 }
             },
             // `dql help <cmd>` is the SAME projection as `dql man
@@ -377,11 +387,13 @@ fn run() -> Result<()> {
                     <CliArgs as clap::CommandFactory>::command().print_long_help()?;
                     Ok(())
                 } else {
-                    delightql_cli::commands::man::handle_man(name, None)
+                    delightql_cli::commands::man::handle_man(name)
                 }
             }
             Command::Completions { shell } => {
-                let mut cmd = <CliArgs as clap::CommandFactory>::command();
+                // Built once, for a process that ends after printing it.
+                let root = Box::leak(Box::new(<CliArgs as clap::CommandFactory>::command()));
+                let mut cmd = args::listed_command(root);
                 clap_complete::generate(*shell, &mut cmd, "dql", &mut std::io::stdout());
                 Ok(())
             }
@@ -391,12 +403,6 @@ fn run() -> Result<()> {
             Command::Target { action } => match action {
                 delightql_cli::args::TargetCommand::List => {
                     delightql_cli::commands::target::handle_target_list()
-                }
-                delightql_cli::args::TargetCommand::Install { profile, from } => {
-                    delightql_cli::commands::target::handle_target_install(profile, from.as_deref())
-                }
-                delightql_cli::args::TargetCommand::Verify => {
-                    delightql_cli::commands::target::handle_target_verify()
                 }
             },
             Command::Format { .. } => {
@@ -493,8 +499,6 @@ fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use escargot;
-    use std::fs;
-    use tempfile::NamedTempFile;
 
     /// The weld between the formatter's knob registry and the burned
     /// sys::format.bundle table: same column set, and the 'book' row
@@ -633,7 +637,11 @@ mod tests {
         );
     }
 
-    /// The CLI surface fixes stay fixed.
+    /// `--to <stage> -f raw` prints the bare artifact; `--assert` and
+    /// `--if-errors` are clap-refused; the retired `--dialect` and
+    /// `DQL_DIALECT` refuse by name whatever their value; `format` exits 2
+    /// on a parse error (passing the input through), and under the gate 1
+    /// on unformatted input, 0 on formatted input.
     #[test]
     fn test_cli_surface_fixes_2026_07_05() {
         let cli_path = get_cli_path();
@@ -646,7 +654,7 @@ mod tests {
         };
 
         // --to <stage> -f raw prints the bare artifact; never panics.
-        for stage in ["sql", "cst", "ast-refined"] {
+        for stage in ["sql", "cst", "graph"] {
             let out = run(&["query", "--to", stage, "-f", "raw", "_(a @ 1)"]);
             assert!(
                 out.status.success(),
@@ -656,7 +664,7 @@ mod tests {
             );
         }
         let out = run(&["query", "--to", "sql", "-f", "raw", "_(a @ 1)"]);
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "SELECT 1 AS a\n");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "SELECT 1 AS a");
 
         // --assert / --if-errors removed — loud clap refusal, never a
         // flag that promises a check and runs none.
@@ -669,33 +677,23 @@ mod tests {
             );
         }
 
-        // --dialect refuses bogus values eagerly (clap usage error,
-        // rc=2); the postgresql alias is accepted; a bogus DQL_DIALECT env
-        // refuses at startup (rc=1) instead of warning-and-ignoring.
-        let out = run(&["query", "--dialect", "oracle", "_(a @ 1)"]);
-        assert_eq!(
-            out.status.code(),
-            Some(2),
-            "bogus --dialect must be a usage error"
-        );
-        let out = run(&[
-            "query",
-            "--dialect",
-            "postgresql",
-            "--to",
-            "sql",
-            "-f",
-            "raw",
-            "_(a @ 1)",
-        ]);
-        assert!(out.status.success(), "postgresql alias must be accepted");
+        // The retired --dialect refuses by name, known value or not, on
+        // every road (rc=1), and so does DQL_DIALECT set for the shell,
+        // instead of warning-and-ignoring.
+        for value in ["oracle", "postgresql", "sqlite"] {
+            let out = run(&["query", "--dialect", value, "--to", "sql", "-f", "raw", "_(a @ 1)"]);
+            assert_eq!(out.status.code(), Some(1), "--dialect {value} must refuse");
+            assert!(String::from_utf8_lossy(&out.stderr).contains("--dialect"));
+            assert!(String::from_utf8_lossy(&out.stderr).contains("retired"));
+        }
         let out = std::process::Command::new(&cli_path)
-            .env("DQL_DIALECT", "oracle")
+            .env("DQL_DIALECT", "sqlite")
             .args(["query", "_(a @ 1)"])
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(1), "bogus DQL_DIALECT must refuse");
-        assert!(String::from_utf8_lossy(&out.stderr).contains("unknown DQL_DIALECT"));
+        assert_eq!(out.status.code(), Some(1), "DQL_DIALECT must refuse");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("DQL_DIALECT"));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("retired"));
 
         // "cannot determine" is loud and the CI gate cannot bless
         // it (rc=2, distinct from rc=1 needs-formatting and rc=0
@@ -731,6 +729,77 @@ mod tests {
             "a(*), b(*), a.id = b.id",
         ]);
         assert_eq!(out.status.code(), Some(0), "formatted input exits 0");
+    }
+
+    /// `format --style` names a bundle of sys::format.bundle: `book` is the
+    /// default style, an unknown name refuses and says where the bundles
+    /// are listed, and a `.dql-format` file in the working directory
+    /// overrides a knob of the chosen bundle.
+    #[test]
+    fn format_style_reads_its_bundle_and_the_file_overrides_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let format = |args: &[&str]| {
+            std::process::Command::new(get_cli_path())
+                .arg("format")
+                .args(args)
+                .current_dir(dir.path())
+                .env_remove("NO_COLOR")
+                .output()
+                .unwrap()
+        };
+        let source = "users(*) |> (name)";
+        let plain = format(&[source]);
+        let book = format(&["--style", "book", source]);
+        assert!(book.status.success(), "{book:?}");
+        assert_eq!(book.stdout, plain.stdout, "book is the default style");
+        assert_eq!(String::from_utf8_lossy(&book.stdout).trim_end(), source);
+
+        let unknown = format(&["--style", "nope", source]);
+        assert_eq!(unknown.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&unknown.stderr);
+        assert!(stderr.contains("no style bundle named 'nope'"), "{stderr}");
+        assert!(stderr.contains("sys::format.bundle(*)"), "{stderr}");
+
+        std::fs::write(dir.path().join(".dql-format"), "pipe_break = always\n").unwrap();
+        let overridden = format(&["--style", "book", source]);
+        assert!(overridden.status.success(), "{overridden:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&overridden.stdout).trim_end(),
+            "users(*)\n  |> (name)"
+        );
+    }
+
+    /// `format --color`: `always` colors even into a pipe and wins over
+    /// NO_COLOR; `never` and `auto` into a pipe write plain text, as does
+    /// NO_COLOR under `auto`.
+    #[test]
+    fn format_color_follows_the_flag_then_the_terminal() {
+        let format = |color: &str, no_color: bool| {
+            let mut command = std::process::Command::new(get_cli_path());
+            command.args(["format", "--color", color, "users(*) |> (name)"]);
+            if no_color {
+                command.env("NO_COLOR", "1");
+            } else {
+                command.env_remove("NO_COLOR");
+            }
+            let out = command.output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let escape = '\u{1b}';
+        assert!(format("always", false).contains(escape));
+        assert!(
+            format("always", true).contains(escape),
+            "explicit always wins"
+        );
+        for (color, no_color) in [("never", false), ("auto", false), ("auto", true)] {
+            let out = format(color, no_color);
+            assert!(
+                !out.contains(escape),
+                "--color {color}, NO_COLOR {no_color}: {out:?}"
+            );
+            assert_eq!(out.trim_end(), "users(*) |> (name)");
+        }
     }
 
     /// The panic-exit, `--file -`, and completions-generate trio.
@@ -833,11 +902,8 @@ mod tests {
         assert_eq!(out.status.code(), Some(1), "pre-subcommand --db too");
     }
 
-    /// `cli::surface` is derived from the live clap tree, and the audit's
-    /// drift-between-channels findings become a
-    /// standing assertion — every option the binary accepts is
-    /// documented in its man page. (The audit found help/man/binary
-    /// drift BY HAND; this is that check, mechanized.)
+    /// `cli::surface` is derived from the live clap tree: every option the
+    /// binary accepts is documented in its man page.
     #[test]
     fn test_ring1_options_are_documented_in_man_pages() {
         let cli_path = get_cli_path();
@@ -858,12 +924,10 @@ mod tests {
             match command {
                 "query" => "dql-query.1",
                 "format" => "dql-format.1",
-                "server" => "dql-server.1",
                 "version" => "dql-version.1",
                 "explain" => "dql-explain.1",
-                "jstruct" | "csvstruct" | "filemunge" | "tools" => "dql-tools.1",
-                "list" | "install" | "verify" | "target" => "dql-target.1",
-                "editor" | "export-artifacts" => "dql-editor.1",
+                "list" | "target" => "dql-target.1",
+                "editor" | "export" => "dql-editor.1",
                 // root globals + completions live in dql(1)
                 _ => "dql.1",
             }
@@ -889,7 +953,71 @@ mod tests {
             );
             checked += 1;
         }
-        assert!(checked >= 40, "suspiciously few option rows: {checked}");
+        assert!(checked >= 20, "suspiciously few option rows: {checked}");
+    }
+
+    /// The hide rule for `--to` and `-f`, mechanized: a visible stage or
+    /// format is named by dql-query(1) as a bold token (the spelling the
+    /// page uses when it lists a value), and a hidden stage — accepted
+    /// when named — is named by no manual page, since a hidden surface
+    /// leaves help, completions and the manual together.
+    #[test]
+    fn test_stage_and_format_values_follow_the_hide_rule() {
+        use clap::ValueEnum;
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let man_dir = manifest.join("../../assets/man/man1");
+        // troff escapes dashes (ast\-unresolved); strip escapes to search.
+        let read =
+            |page: &std::path::Path| std::fs::read_to_string(page).unwrap().replace('\\', "");
+        let names_token = |troff: &str, token: &str| {
+            troff.lines().any(|line| {
+                let rest = [".B ", ".BR ", ".BI "]
+                    .iter()
+                    .find_map(|prefix| line.strip_prefix(prefix));
+                rest.and_then(|rest| rest.split_whitespace().next()) == Some(token)
+            })
+        };
+        let pages: Vec<(std::path::PathBuf, String)> = std::fs::read_dir(&man_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "1"))
+            .map(|path| (path.clone(), read(&path)))
+            .collect();
+        assert!(
+            pages.len() >= 5,
+            "suspiciously few man pages: {}",
+            pages.len()
+        );
+        let query_page = &pages
+            .iter()
+            .find(|(path, _)| path.ends_with("dql-query.1"))
+            .expect("dql-query.1")
+            .1;
+        for stage in delightql_cli::args::Stage::value_variants() {
+            let value = stage.to_possible_value().unwrap();
+            let name = value.get_name();
+            if value.is_hide_set() {
+                for (path, troff) in &pages {
+                    assert!(
+                        !names_token(troff, name),
+                        "--to {name} is hidden, yet {} names it: a hidden stage \
+                         leaves help, completions and the manual together",
+                        path.display()
+                    );
+                }
+            } else {
+                assert!(
+                    names_token(query_page, name),
+                    "--to {name} is visible, yet dql-query(1) does not name it"
+                );
+            }
+        }
+        for format in delightql_cli::output_format::OutputFormat::all_formats() {
+            assert!(
+                names_token(query_page, format),
+                "-f {format} is accepted, yet dql-query(1) does not name it"
+            );
+        }
     }
 
     /// The book pipeline, pinned WITHOUT any authored expectations
@@ -1041,7 +1169,7 @@ mod tests {
         assert!(!refused_export.status.success());
 
         // Agreement 5: the same bundle from disk is the same book
-        // (BOOK-NEXT-GEN section 8) — embedded and --db byte-identical.
+        // — embedded and --db byte-identical.
         let from_db = std::process::Command::new(&cli_path)
             .args(["book", flagship, "--db"])
             .arg(&bundled)
@@ -1087,7 +1215,7 @@ mod tests {
 
     /// The CLI-owned man database contains burned relations and
     /// `dql man` is their projection — grammar (hyphen-join, dql-
-    /// prefix inference), --dump, and the rendering chain's last rung.
+    /// prefix inference) and the rendering chain's last rung.
     #[test]
     fn test_dql_man_projects_the_man_page_table() {
         let cli_path = get_cli_path();
@@ -1137,17 +1265,6 @@ mod tests {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(stderr.contains("dql-query(1)"));
         assert!(stderr.contains("cli::man.man_page"));
-
-        // --dump writes every embedded page (release staging).
-        let dir = tempfile::tempdir().unwrap();
-        let out = std::process::Command::new(&cli_path)
-            .args(["man", "--dump"])
-            .arg(dir.path())
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        let dumped = std::fs::read_dir(dir.path()).unwrap().count();
-        assert!(dumped >= 8, "expected all embedded pages, got {dumped}");
     }
 
     /// `dql help <cmd>` is the same projection as `dql man <cmd>` — one
@@ -1461,17 +1578,18 @@ mod tests {
     fn test_alpha_ux_worries_1_and_4() {
         let cli_path = get_cli_path();
 
-        // tools --help shows propagated globals (clap has no
+        // format --help shows propagated globals (clap has no
         // per-subcommand hiding), so the flag text itself must teach
         // where each one works.
         let out = std::process::Command::new(&cli_path)
-            .args(["tools", "--help"])
+            .args(["format", "--help"])
             .output()
             .unwrap();
         let help = String::from_utf8_lossy(&out.stdout);
-        assert!(help.contains("query, server, book; others refuse"));
+        assert!(help.contains("SQLite database file (query, book)"));
         assert!(help.contains("(query only)"));
-        assert!(help.contains("(query, tools, server)"));
+        // The retired --dialect is hidden: help teaches no dialect choice.
+        assert!(!help.contains("--dialect"), "{help}");
 
         // A --to compile failure emits the SAME record shape as
         // normal execution — URI and full prose, no withholding.
@@ -1511,7 +1629,7 @@ mod tests {
             serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
         };
 
-        // The reviewer's exact case: a numeric literal stays a number.
+        // A numeric literal stays a number.
         let v = json("_(name, age @ \"Ada\", 36)");
         assert_eq!(v[0]["age"], serde_json::json!(36));
         assert_eq!(v[0]["name"], serde_json::json!("Ada"));
@@ -1552,7 +1670,7 @@ mod tests {
         // "abc" — which does not round-trip against INTEGER — is demoted to
         // a string per-value by the round-trip guard. Mixed-type columns
         // remain order-dependent by design (declare or cast if a consumer
-        // depends on it); this pins what the ruled mechanism yields.
+        // depends on it); this pins what the mechanism yields.
         let v = json("_(x @ 1; \"abc\"; 2)");
         assert_eq!(v[0]["x"], serde_json::json!(1));
         assert_eq!(v[1]["x"], serde_json::json!("abc"));
@@ -1632,15 +1750,12 @@ mod tests {
         assert!(!bare.status.success());
         assert!(String::from_utf8_lossy(&bare.stderr).contains("No input"));
 
-        // --make-new-db-if-missing is global (--db's companion knob),
+        // --create-db is global (--db's companion knob),
         // so the remedy the missing-db refusal teaches is reachable at
         // the bare door too.
         let dir = tempfile::tempdir().unwrap();
         let fresh = dir.path().join("fresh.db");
-        let bare = run_piped(
-            &["--db", fresh.to_str().unwrap(), "--make-new-db-if-missing"],
-            "_(1)",
-        );
+        let bare = run_piped(&["--db", fresh.to_str().unwrap(), "--create-db"], "_(1)");
         assert!(
             bare.status.success(),
             "bare door must accept the flag the refusal teaches: {}",
@@ -1651,7 +1766,7 @@ mod tests {
         // But alone it configures nothing (requires --db), and non-query
         // subcommands refuse it (the global-option hygiene rule).
         let out = std::process::Command::new(&cli_path)
-            .args(["--make-new-db-if-missing"])
+            .args(["--create-db"])
             .output()
             .unwrap();
         assert_eq!(
@@ -1660,7 +1775,7 @@ mod tests {
             "flag without --db is a usage error"
         );
         let out = std::process::Command::new(&cli_path)
-            .args(["version", "--db", "x.db", "--make-new-db-if-missing"])
+            .args(["version", "--db", "x.db", "--create-db"])
             .output()
             .unwrap();
         assert!(!out.status.success());
@@ -1744,8 +1859,7 @@ mod tests {
              {\"id\": 2, \"name\": null, \"score\": null, \"pad\": \"42\"}\n"
         );
 
-        // -f json: same typing, one VALID array (the old path emitted
-        // concatenated arrays past 100 rows — invalid JSON).
+        // -f json: same typing, one VALID array.
         let out = std::process::Command::new(&cli_path)
             .args(["query", "--db", db, "-f", "json", "t(*)"])
             .output()
@@ -1758,10 +1872,12 @@ mod tests {
         assert_eq!(parsed[1]["pad"], serde_json::json!("42"));
     }
 
-    /// Raw is byte-faithful single-column extraction. Verbatim-ness is
-    /// FROZEN at v0.1 — these assertions are that freeze.
+    /// Raw is every cell of every row, in order, with nothing added: no
+    /// separator between columns or rows, no newline at the end. Every
+    /// byte comes from the query. Verbatim-ness is FROZEN at v0.1 — these
+    /// assertions are that freeze.
     #[test]
-    fn test_raw_is_byte_faithful_single_column() {
+    fn test_raw_concatenates_every_cell_with_nothing_added() {
         let cli_path = get_cli_path();
         let run = |args: &[&str]| {
             std::process::Command::new(&cli_path)
@@ -1769,25 +1885,52 @@ mod tests {
                 .output()
                 .unwrap()
         };
+        let raw = |query: &str| {
+            let out = run(&["query", "-f", "raw", query]);
+            assert!(
+                out.status.success(),
+                "{query}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            out.stdout
+        };
 
-        // Multi-row single column: byte-stream concatenation, no
-        // separators (a separator would corrupt binary), no trailing
-        // newline.
-        let out = run(&["query", "-f", "raw", "_(9;8)"]);
-        assert!(out.status.success());
-        assert_eq!(out.stdout, b"98", "raw must concatenate verbatim bytes");
-
-        // Multi-column: refuse and teach, never "1John2Jane".
-        let out = run(&["query", "-f", "raw", "_(1, \"hello\")"]);
-        assert_eq!(out.status.code(), Some(1));
-        assert!(
-            String::from_utf8_lossy(&out.stderr).contains("ONE column"),
-            "multi-column raw must refuse with the teaching message"
+        assert_eq!(raw("_(9;8)"), b"98", "rows run together");
+        assert_eq!(raw("_(1, \"hello\")"), b"1hello", "so do columns");
+        assert_eq!(raw("_(1, \"x\"; 2, \"y\")"), b"1x2y");
+        assert_eq!(raw("_(1, null, \"x\")"), b"1x", "NULL is zero bytes");
+        assert_eq!(
+            raw("_(a @ \"x\"; \"y\") |> (a, char:(10))"),
+            b"x\ny\n",
+            "a separator is one the query projects"
         );
 
-        // The compile-stage face keeps its trailing newline (text
-        // artifact, not byte extraction — documented per-surface).
+        // The compile-stage face adds nothing either.
         let out = run(&["query", "--to", "sql", "-f", "raw", "_(a @ 1)"]);
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "SELECT 1 AS a\n");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "SELECT 1 AS a");
+
+        // Nor do the digest stages: the same digest bytes as their ordinary
+        // line, without its newline. The ordinary line and an executing
+        // `-f hash` keep theirs.
+        for stage in ["hash", "fingerprint"] {
+            let plain = run(&["query", "--to", stage, "_(a @ 1)"]);
+            assert!(plain.status.success(), "--to {stage}");
+            assert_eq!(
+                plain.stdout.last(),
+                Some(&b'\n'),
+                "--to {stage} ends its line"
+            );
+            let raw = run(&["query", "--to", stage, "-f", "raw", "_(a @ 1)"]);
+            assert!(raw.status.success(), "--to {stage} -f raw");
+            assert_eq!(
+                raw.stdout,
+                plain.stdout[..plain.stdout.len() - 1],
+                "--to {stage} -f raw is the digest and nothing after it"
+            );
+        }
+        let hash = run(&["query", "--to", "hash", "-f", "raw", "_(a @ 1)"]);
+        assert_eq!(hash.stdout.len(), 64, "a bare hex digest");
+        let executed = run(&["query", "-f", "hash", "_(a @ 1)"]);
+        assert_eq!(executed.stdout, [&hash.stdout[..], b"\n"].concat());
     }
 }

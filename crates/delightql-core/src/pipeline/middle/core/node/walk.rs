@@ -10,7 +10,7 @@ use crate::pipeline::middle::core::heading::{Known, Origin};
 use crate::pipeline::middle::core::ids::{ExprId, RelId, TruthId};
 use std::collections::BTreeSet;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Child {
     Rel(RelId),
     Expr(ExprId),
@@ -148,6 +148,7 @@ pub(crate) fn of_expr(kind: &ExprKind) -> Vec<Child> {
             out.push(Child::Expr(*l));
             out.push(Child::Expr(*r));
         }
+        ExprKind::Negate(e) => out.push(Child::Expr(*e)),
         ExprKind::Case { anchor, arms, default } => {
             if let Some(a) = anchor {
                 out.push(Child::Expr(*a));

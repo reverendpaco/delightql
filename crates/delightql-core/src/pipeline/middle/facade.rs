@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! The middle's one door to retained code.
+//! The middle's door to retained code.
 //!
-//! Every retained function the middle calls is wrapped here. Retained
-//! types are re-exported from here, never named elsewhere in the middle. A
+//! `facade` is the door for most retained code; `elaborate/unread.rs` also
+//! walks the AST directly. Retained types are re-exported from here. A
 //! door supplies the statement or the catalog, names, or SQL construction.
 //! Three doors return a retained judgment the middle spends and never
 //! re-decides: the head laws
 //! ([`Input::assemble_heads`]), the query-local claim ledger
 //! ([`Input::query_local`]) and the session's admission ([`admit`]). The
 //! catalog is read as raw rows ([`CatalogRows`]): what a name refers to is
-//! the new middle's own selection.
+//! the middle's own selection.
 
 use std::rc::Rc;
 
@@ -20,7 +20,8 @@ pub(crate) use crate::error::Result;
 pub(crate) use delightql_types::SqlIdentifier;
 pub(crate) use crate::pipeline::asts::core::metadata::NamespacePath;
 pub(crate) use crate::pipeline::asts::core::definitions::{
-    ClauseFormals, DefKind, HeadItems, HoParam, MarkedScopeId, ResidualMode, ResidualSignature, Supply,
+    chain_publishes_names, head_reaches_body, ClauseFormals, DefKind, HeadItems, HoParam, MarkedScopeId,
+    ResidualMode, ResidualSignature, Supply,
 };
 pub(crate) use crate::pipeline::asts::core::expressions::{QualifiedName, SelectorItem};
 pub(crate) use crate::pipeline::asts::core::operators::AuthoredDrill;
@@ -94,9 +95,6 @@ pub(crate) struct RowIdentityFacts {
 pub(crate) enum Unanswered {
     /// The serving backend gives none.
     Backend,
-    /// The serving backend serves another dialect than the statement's
-    /// target, so its storage is not the target's.
-    OtherDialect,
 }
 
 /// What text submits, as the retained front end reads it.
@@ -158,21 +156,18 @@ pub(crate) fn read_wire_submission(names: &Names, text: &str) -> Result<Submitte
 /// serves runs on.
 pub(crate) const PRIMARY_CONNECTION: i64 = crate::system_vocabulary::PRIMARY_CONNECTION_ID;
 
-/// A relation the catalog does not record, read on the target: the
-/// connection serving it, the backend schema qualifying its read, and its
-/// columns with their declared types. Its heading is the engine's own as
-/// introspection answers it, or, for a target table function introspection
-/// does not describe, the complete pattern the call declares (every type
-/// unknown).
+/// A table function the catalog does not record, read on the target: the
+/// connection serving it, and its columns with their declared types. Its
+/// heading is the engine's own as introspection answers it, or, where
+/// introspection does not describe it, the complete pattern the call
+/// declares (every type unknown).
 pub(crate) struct EngineRelation {
-    pub(crate) connection: i64,
-    pub(crate) schema: Option<String>,
     pub(crate) columns: Vec<(SqlIdentifier, Option<String>)>,
 }
 
-/// The danger and option settings one statement declares, as the new
+/// The danger and option settings one statement declares, as the
 /// middle reads them: which gates it acknowledges, and whether every
-/// setting it declares is one the new middle covers.
+/// setting it declares is one the middle covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Settings {
     pub(crate) min_multiplicity: bool,
@@ -183,7 +178,7 @@ pub(crate) struct Settings {
 /// `min_multiplicity` gate, acknowledged without a state word, is covered; every other danger and state is not. An option
 /// is covered: it never changes what a statement means, and the front end
 /// has already refused an option or a value its vocabulary does not hold.
-/// The new middle has one realization, so an option it reads asks for
+/// The middle has one realization, so an option it reads asks for
 /// nothing.
 pub(crate) fn settings(declared: &crate::pipeline::normalize::Sidecars) -> Settings {
     use crate::pipeline::asts::core::DangerState;
@@ -208,7 +203,7 @@ fn submitted(submission: crate::pipeline::Submission) -> Submitted {
     }
 }
 
-/// What the new middle's one selection says a mention refers to when it
+/// What the middle's one selection says a mention refers to when it
 /// is an entity the engine serves: that entity's namespace and name. `None`
 /// for any other answer, which elaboration judges where the mention stands.
 pub(crate) type ServedJudgment<'j> =
@@ -409,9 +404,17 @@ fn served_scalar_arguments(identity: &str, arguments: &CallArguments) -> Result<
     Ok(scalars)
 }
 
-/// The rows a computed relation feeds into a served call, as the new
+/// The rows a computed relation feeds into a served call, as the
 /// middle compiles and runs it: the caller's own compilation of the feed.
-pub(crate) type Feed<'f> = &'f mut dyn FnMut(&mut DelightQLSystem, Query) -> Result<Vec<Vec<DomainExpression>>>;
+pub(crate) type Feed<'f> = &'f mut dyn FnMut(&mut DelightQLSystem, Query) -> Result<Fed>;
+
+/// A fed relation as its connection read it: column names and every value
+/// as stored, TEXT as its bytes. Nothing is spelled or decoded yet; a
+/// served call takes it through [`lifted_arguments`].
+pub(crate) struct Fed {
+    pub(crate) columns: Vec<String>,
+    pub(crate) rows: Vec<Vec<StoredValue>>,
+}
 
 /// A chain whose head is a mention: the heads the plan judges, counted in
 /// the walk's order within one site.
@@ -691,34 +694,39 @@ fn run_supply(
         .as_effect_executable()
         .ok_or_else(|| super::core::refuse::contract("a served relation whose entity executes nothing"))?;
     let identity = supply.identity().to_string();
-    let result = match supply {
+    let (result, alias) = match supply {
         ServedSupply::Scalar { arguments, alias, .. } => {
             names.limits().admission().admit(&identity, executable.class())?;
             system.note_effect_executed();
-            executable.execute(&arguments, alias, system)?
+            (executable.execute(&arguments, alias.clone(), system)?, alias)
         }
         ServedSupply::Lifted {
             source, served_source, ..
         } => {
-            let rows = served_source_rows(bins, system, names, locals, feed, &source, served_source)?;
+            let rows = served_source_rows(bins, system, names, locals, feed, &identity, &source, served_source)?;
             names.limits().admission().admit(&identity, executable.class())?;
             system.note_effect_executed();
-            executable.execute_lifted(&rows, None, system)?
+            (executable.execute_lifted(&rows, None, system)?, None)
         }
     };
-    let crate::bin_cartridge::EntityResult::Relation(form) = result;
-    Ok(form)
+    Ok(match result {
+        crate::bin_cartridge::EntityResult::Relation(form) => form,
+        crate::bin_cartridge::EntityResult::Receipt(receipt) => crate::bin_cartridge::prelude::receipt_form(&receipt, alias),
+    })
 }
 
 /// The rows a served call's landed source lifts into it: the rows the
 /// runtime serves for a served source, a written table's rows, or the rows
-/// the new middle computes for any other relation, through `feed`.
+/// the middle computes for any other relation, through `feed`, each value
+/// the argument [`lifted_arguments`] makes of it.
+#[allow(clippy::too_many_arguments)]
 fn served_source_rows(
     bins: &BinRegistry,
     system: &mut DelightQLSystem,
     names: &Names,
     locals: &crate::pipeline::asts::core::QueryLocals<crate::pipeline::asts::core::Unresolved>,
     feed: Feed<'_>,
+    identity: &str,
     source: &Chain,
     served_source: Option<Box<Result<ServedSupply>>>,
 ) -> Result<Vec<Vec<DomainExpression>>> {
@@ -736,13 +744,73 @@ fn served_source_rows(
             }
         }
     }
-    feed(system, Query::binding(locals.clone(), source.clone()))
+    let fed = feed(system, Query::binding(locals.clone(), source.clone()))?;
+    lifted_arguments(identity, fed)
 }
 
-/// Run a compiled feed on its connection and read its rows as the runtime
-/// reads a pipe source's: every cell a string literal, a null the four
-/// characters `NULL`.
-pub(crate) fn feed_rows(system: &DelightQLSystem, compiled: &CompiledQuery) -> Result<Vec<Vec<DomainExpression>>> {
+/// A fed relation as the arguments `identity` receives (receipt-algebra-law:
+/// A LIFTED VALUE IS ITS LITERAL): each value the literal an anonymous
+/// table's cell carries for it — SQL NULL the null literal, an INTEGER or
+/// REAL its number, TEXT its string — so a stored relation and the same
+/// relation written inline reach the call's own admission alike, and that
+/// admission alone judges them.
+///
+/// A served call's arguments are literals, and no literal spells a BLOB, a
+/// REAL that is not finite, or text that is not UTF-8: such a value refuses
+/// here, where it would become an argument, never as a text standing in for
+/// it. Text is admitted from the bytes the engine stored, so a malformed
+/// sequence is never replaced on its way to the call.
+fn lifted_arguments(identity: &str, fed: Fed) -> Result<Vec<Vec<DomainExpression>>> {
+    let Fed { columns, rows } = fed;
+    rows.into_iter()
+        .enumerate()
+        .map(|(row, values)| {
+            values
+                .into_iter()
+                .enumerate()
+                .map(|(column, value)| {
+                    let unspelled = |class: &str| -> delightql_types::DelightQLError {
+                        crate::diagnostic::DirectiveBinding::Value {
+                            message: format!(
+                                "{identity} received {class} at row {}, column {} of its fed relation; no literal \
+                                 spells {class}, so it cannot be an argument",
+                                row + 1,
+                                columns.get(column).map_or("?", String::as_str),
+                            ),
+                        }
+                        .into()
+                    };
+                    let literal = match value {
+                        StoredValue::Null => LiteralValue::Null,
+                        StoredValue::Integer(i) => LiteralValue::integer(i),
+                        StoredValue::Real(f) if f.is_finite() => {
+                            LiteralValue::Number(crate::pipeline::asts::core::NumericLiteral::approximate(f))
+                        }
+                        StoredValue::Real(_) => return Err(unspelled("a REAL that is not finite")),
+                        StoredValue::Text(bytes) => match String::from_utf8(bytes) {
+                            Ok(text) => LiteralValue::String(text),
+                            Err(_) => return Err(unspelled("text that is not UTF-8")),
+                        },
+                        StoredValue::Blob(_) => return Err(unspelled("a BLOB")),
+                        // An adapter's cell states no class, and none is read
+                        // from its bytes. Bytes that are not UTF-8 are no text,
+                        // so no literal spells the value whatever it is; a
+                        // well-formed cell reaches the call as text, as every
+                        // adapter value does.
+                        StoredValue::Unclassified(bytes) => match String::from_utf8(bytes) {
+                            Ok(text) => LiteralValue::String(text),
+                            Err(_) => return Err(unspelled("a value whose bytes are not UTF-8")),
+                        },
+                    };
+                    Ok(DomainExpression::Application(FunctionApplication::Ground(literal)))
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Run a compiled feed on its connection and read its relation as values.
+pub(crate) fn feed_rows(system: &DelightQLSystem, compiled: &CompiledQuery) -> Result<Fed> {
     let connection = match compiled.connection_id {
         Some(id) => system.get_connection(id)?,
         None => std::sync::Arc::clone(&system.connection),
@@ -750,31 +818,18 @@ pub(crate) fn feed_rows(system: &DelightQLSystem, compiled: &CompiledQuery) -> R
     let conn = connection
         .lock()
         .map_err(|e| delightql_types::diagnostic::Runtime::poisoned("Failed to acquire the connection lock for a feed", e))?;
-    let (_, rows) = conn.query_all_rows(&compiled.primary_sql, &[])?;
-    Ok(rows
-        .into_iter()
-        .map(|row| {
-            row.into_iter()
-                .map(|value| {
-                    use delightql_types::DbValue;
-                    let text = match value {
-                        DbValue::Null => "NULL".to_string(),
-                        DbValue::Integer(i) => i.to_string(),
-                        DbValue::Real(f) => f.to_string(),
-                        DbValue::Text(s) => s,
-                        DbValue::Blob(b) => format!("<blob {} bytes>", b.len()),
-                    };
-                    DomainExpression::Application(FunctionApplication::Ground(LiteralValue::String(text)))
-                })
-                .collect()
-        })
-        .collect())
+    let (columns, rows) = conn.query_stored_rows(&compiled.primary_sql)?;
+    Ok(Fed { columns, rows })
 }
 
 /// A compiled query run whole on its connection, as the relay's statement
 /// road runs one: its staging, the checks it may not run without, the
-/// statement, then the retirement of its staging. Answers its rows.
-pub(crate) fn run_query(system: &DelightQLSystem, compiled: &CompiledQuery) -> Result<Vec<Vec<DbValue>>> {
+/// statement, then the retirement of its staging. Answers its rows as
+/// stored, TEXT as its bytes.
+pub(crate) fn run_query(
+    system: &DelightQLSystem,
+    compiled: &CompiledQuery,
+) -> Result<Vec<Vec<StoredValue>>> {
     let connection = match compiled.connection_id {
         Some(id) => system.get_connection(id)?,
         None => std::sync::Arc::clone(&system.connection),
@@ -796,7 +851,7 @@ pub(crate) fn run_query(system: &DelightQLSystem, compiled: &CompiledQuery) -> R
                 return Err(obligation.refusal.clone());
             }
         }
-        let (_, rows) = conn.query_all_rows(&compiled.primary_sql, &[])?;
+        let (_, rows) = conn.query_stored_rows(&compiled.primary_sql)?;
         Ok(rows)
     })();
     for sql in &compiled.cleanup_sqls {
@@ -807,6 +862,8 @@ pub(crate) fn run_query(system: &DelightQLSystem, compiled: &CompiledQuery) -> R
 
 /// A database value as the runtime reads one.
 pub(crate) use delightql_types::DbValue;
+/// A database value as stored, for a reader that admits text itself.
+pub(crate) use delightql_types::StoredValue;
 
 /// A consulted goal that compiles to a program: a load reads user data
 /// only, through its goals' witnesses.
@@ -868,33 +925,25 @@ pub(crate) fn is_within(fq: &str, ancestor: &str) -> bool {
 
 /// The session catalog's raw rows, read outside a compile window (the
 /// served-rows plan, judged before anything runs).
-pub(crate) fn session_rows<'s>(system: &'s DelightQLSystem) -> CatalogRows<'s> {
-    CatalogRows::Session(system)
+pub(crate) fn session_rows(system: &DelightQLSystem) -> Result<CatalogRows<'_>> {
+    use crate::host::CompilerHost;
+    Ok(CatalogRows(system.definition_catalog("middle catalog rows")?))
 }
 
-/// The catalog a lifecycle operation holds open for its whole transaction.
+/// The catalog a lifecycle operation reads for its whole transaction: the
+/// fact source, borrowed.
 pub(crate) type HeldCatalog<'c> = dyn crate::definition_catalog::DefinitionCatalog + 'c;
 
-/// THE CATALOG'S RAW ROWS, as one read takes them: the session's (each
-/// answer takes the catalog and releases it, so no other read inside a
-/// compile window waits on it), or the catalog a lifecycle operation holds.
-/// Rows only: no selection, route or judgment is answered here.
+/// THE CATALOG'S RAW ROWS: the one fact source a read borrows, whether a
+/// compile window took it from the session or a lifecycle operation
+/// carries it through its transaction. Rows only: no selection, route or
+/// judgment is answered here.
 #[derive(Clone, Copy)]
-pub(crate) enum CatalogRows<'c> {
-    Session(&'c DelightQLSystem),
-    Held(&'c HeldCatalog<'c>),
-}
+pub(crate) struct CatalogRows<'c>(pub(crate) &'c HeldCatalog<'c>);
 
 impl CatalogRows<'_> {
     fn with<T>(&self, read: impl FnOnce(&dyn crate::definition_catalog::DefinitionCatalog) -> Result<T>) -> Result<T> {
-        use crate::host::CompilerHost;
-        match self {
-            CatalogRows::Session(system) => {
-                let facts = system.definition_catalog("middle catalog rows")?;
-                read(facts.as_ref())
-            }
-            CatalogRows::Held(facts) => read(*facts),
-        }
+        read(self.0)
     }
 
     pub(crate) fn namespaces(&self) -> Result<Vec<NamespaceFact>> {
@@ -992,7 +1041,7 @@ pub(crate) enum DirectiveClass {
     Execution(ExecutionKind),
     /// A terminal disposition of the run: `exit!` or `abort!`.
     Terminal(TerminalKind),
-    /// A directive the new middle does not claim.
+    /// A directive the middle does not claim.
     Unclaimed,
 }
 
@@ -1151,6 +1200,8 @@ pub(crate) struct Directive {
     pub(crate) receipt: Vec<(delightql_types::SqlIdentifier, bool)>,
     pub(crate) payload: Payload,
     pub(crate) side_effects: bool,
+    /// Whether its effect transacts, as its descriptor declares.
+    pub(crate) transacts: bool,
     /// The relational formals written before its relational input, when the
     /// input may be written in place (PIPE SUBSTITUTION); `None` for an
     /// input that is pipe-only (a DML source).
@@ -1158,51 +1209,227 @@ pub(crate) struct Directive {
 }
 
 
+/// A relation of the `sys::target` provider's introspection, in its fixed
+/// heading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TargetIntrospection {
+    /// `(schema, kind, name, owned)`: every object the engine holds, in
+    /// each schema it exposes.
+    Objects,
+    /// `(schema, name, column, position, declared_type)`: the columns of
+    /// each table and view.
+    Columns,
+}
+
+impl TargetIntrospection {
+    /// The relation `sys::target` names `name`, if it is one of these.
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        match name {
+            "objects" => Some(TargetIntrospection::Objects),
+            "columns" => Some(TargetIntrospection::Columns),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn spelled(self) -> &'static str {
+        match self {
+            TargetIntrospection::Objects => "sys::target.objects",
+            TargetIntrospection::Columns => "sys::target.columns",
+        }
+    }
+
+    pub(crate) fn heading(self) -> &'static [&'static str] {
+        match self {
+            TargetIntrospection::Objects => &["schema", "kind", "name", "owned"],
+            TargetIntrospection::Columns => &["schema", "name", "column", "position", "declared_type"],
+        }
+    }
+}
+
 /// What the language itself knows of a call's name at an arity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum KnownCall {
     Scalar,
-    Window,
+    /// An engine window builtin, with the bounds of its arguments.
+    Window { min: u8, max: u8 },
     Aggregate,
     Unknown,
 }
 
-/// The compile window's read of one session: the catalog and its target's
-/// aggregates. Holding one borrows the session, so no
-/// setup statement can run while a window is open.
+/// How a window's target is given when it opens.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Opening {
+    /// The statement's demanded reads, or its explicit placement, say
+    /// where it runs. Until they have, a target question whose answer
+    /// differs among the session's live connections takes the author's
+    /// position, and the statement is elaborated again, bound, once its
+    /// target is known.
+    Open,
+    /// An explicit placement: the SQL is written for this live connection.
+    Bound(i64),
+}
+
+/// Where a window's SQL is written for, as far as the window knows: a live
+/// connection, or not yet known. Every SQL a window writes is in the
+/// dialect of the connection it runs on; no rendering is spelled for a
+/// dialect no connection speaks (materialization-law: Connection attribution).
+#[derive(Clone, Copy, Debug)]
+enum Target {
+    Open,
+    Bound {
+        connection: i64,
+        dialect: crate::pipeline::generator::SqlDialect,
+    },
+}
+
+/// How far an open window's answers may change once its target is bound:
+/// not at all, with the target's dialect, or with the connection itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Provisional {
+    Nothing,
+    Dialect,
+    Connection,
+}
+
+/// A target question's answer: known from the window's target, or open
+/// because no target is bound yet and the session's live connections
+/// answer differently.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TargetAnswer<T> {
+    Known(T),
+    Open,
+}
+
+/// What a statement with no demanded read and no placement runs on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Default {
+    /// User data — a query, a declaration, or a program over data that
+    /// ships, checks or stops: the connection backing `main`. Shipping a
+    /// query's result preserves the query's target: `Q |> stdout!(*)`
+    /// evaluates `Q` where `Q` alone would run.
+    Query,
+    /// A program of pure session control (`mount!`, `consult!`, `alias!`,
+    /// … and nothing computed beside them): the session's own connection,
+    /// which hosts the system tables the acts change. A session act beside
+    /// a data computation does not claim it: that program is user data.
+    Session,
+}
+
+/// The compile window's read of one session: the catalog, the targeting
+/// tables, and the target its SQL is written for. Holding one borrows the
+/// session, so no setup statement can run while a window is open.
 pub(crate) struct Input<'s> {
     system: &'s crate::system::DelightQLSystem,
-    aggregates: crate::pipeline::aggregate_catalog::TargetAggregates,
-    /// The statement target's declared-type vocabulary.
-    types: crate::pipeline::type_classes::TargetTypes,
-    dialect: crate::pipeline::generator::SqlDialect,
+    aggregates: std::sync::Arc<crate::pipeline::aggregate_catalog::AggregateCatalog>,
+    types: std::sync::Arc<crate::pipeline::type_classes::TypeClasses>,
+    target: std::cell::Cell<Target>,
+    /// The dialects the session's live connections speak, each once: what
+    /// an open window's target may turn out to be.
+    admissible: Vec<crate::pipeline::generator::SqlDialect>,
+    provisional: std::cell::Cell<Provisional>,
+    /// The connection an open window asks for a table function's heading,
+    /// one of the session's routed connections, assumed for this one
+    /// attempt at elaboration by the caller that owns the attempts.
+    heading_authority: std::cell::Cell<Option<i64>>,
+    /// Whether this window answered a heading from its assumed authority:
+    /// a refusal of such a window is not the statement's own — the heading
+    /// was no target's established metadata — and the owner of the
+    /// attempts tries the next authority.
+    assumed_heading: std::cell::Cell<bool>,
 }
 
 impl<'s> Input<'s> {
-    /// Open a window on the session: settle the statement's target and read
-    /// its aggregate catalog once.
-    pub(crate) fn open(system: &'s DelightQLSystem) -> Result<Self> {
+    /// Open a window on the session, its target given as `opening`.
+    pub(crate) fn open(system: &'s DelightQLSystem, opening: Opening) -> Result<Self> {
         use crate::host::CompilerHost;
-        let dialect = match system.stated_dialect()? {
-            Some(stated) => stated,
-            None => {
-                let dialects = system.connection_dialects()?;
-                match dialects.split_first() {
-                    Some((first, rest)) if rest.iter().all(|d| d == first) => *first,
-                    Some(_) => return Err(super::core::refuse::routed_session()),
-                    None => system.dialect_for_connection(None),
-                }
-            }
+        let (target, admissible) = match opening {
+            Opening::Open => (Target::Open, system.admissible_dialects()?),
+            Opening::Bound(connection) => (
+                Target::Bound {
+                    connection,
+                    dialect: system.dialect_of_connection(connection)?,
+                },
+                Vec::new(),
+            ),
         };
-        let aggregates =
-            crate::pipeline::aggregate_catalog::TargetAggregates::of(system.aggregate_catalog()?, dialect);
-        let types = crate::pipeline::type_classes::TargetTypes::of(system.type_classes()?, dialect)?;
         Ok(Input {
             system,
-            aggregates,
-            types,
-            dialect,
+            aggregates: system.aggregate_catalog()?,
+            types: system.type_classes()?,
+            target: std::cell::Cell::new(target),
+            admissible,
+            provisional: std::cell::Cell::new(Provisional::Nothing),
+            heading_authority: std::cell::Cell::new(None),
+            assumed_heading: std::cell::Cell::new(false),
         })
+    }
+
+    /// A question the target's dialect answers: known under a bound target;
+    /// under an open one, known when every live connection's dialect
+    /// answers alike, else open and recorded.
+    fn by_dialect<T: PartialEq>(&self, answer: impl Fn(crate::pipeline::generator::SqlDialect) -> T) -> TargetAnswer<T> {
+        match self.target.get() {
+            Target::Bound { dialect, .. } => TargetAnswer::Known(answer(dialect)),
+            Target::Open => {
+                let mut answers = self.admissible.iter().map(|d| answer(*d));
+                let Some(first) = answers.next() else {
+                    return TargetAnswer::Open;
+                };
+                if answers.all(|a| a == first) {
+                    TargetAnswer::Known(first)
+                } else {
+                    self.record(Provisional::Dialect);
+                    TargetAnswer::Open
+                }
+            }
+        }
+    }
+
+    fn record(&self, provisional: Provisional) {
+        self.provisional.set(self.provisional.get().max(provisional));
+    }
+
+    /// Whether this window answered a target question provisionally: an
+    /// open window asked before its reads were known, where the session's
+    /// live connections disagree. Such a window's graph is discarded and
+    /// the statement is elaborated again, bound to the target the reads
+    /// settled.
+    pub(crate) fn provisional(&self) -> bool {
+        self.provisional.get() != Provisional::Nothing
+    }
+
+    /// Settle the window's target from the connections the elaborated
+    /// statement demands (its reachable physical reads and its placements):
+    /// one, or none, which `default` decides; several refuse by name (ANY
+    /// STATEMENT: ONE CONNECTION, OR A REFUSAL). A bound window keeps its
+    /// placement whatever the census says: its caller judges the census.
+    /// Answers the connection the SQL runs on.
+    pub(crate) fn settle(&self, demanded: &[i64], default: Default) -> Result<i64> {
+        let one = match demanded {
+            [] => None,
+            [one] => Some(*one),
+            several => return Err(super::core::refuse::federation(several)),
+        };
+        let settled = |this: &Self| -> Result<i64> {
+            match one {
+                Some(connection) => Ok(connection),
+                None => match default {
+                    Default::Query => this.system.default_target_connection(),
+                    Default::Session => Ok(PRIMARY_CONNECTION),
+                },
+            }
+        };
+        match self.target.get() {
+            Target::Bound { connection, .. } => Ok(connection),
+            Target::Open => {
+                let connection = settled(self)?;
+                self.target.set(Target::Bound {
+                    connection,
+                    dialect: self.system.dialect_of_connection(connection)?,
+                });
+                Ok(connection)
+            }
+        }
     }
 
     /// The query-local claim ledger's judgment of one spelling at a body's
@@ -1253,12 +1480,6 @@ impl<'s> Input<'s> {
         (callee.name_identifier(), callee.qualifier())
     }
 
-    /// Whether a callee is written as an engine route (`main/f`), naming the
-    /// engine's own callable and never a DQL one.
-    pub(crate) fn callee_engine_routed(&self, callee: &crate::pipeline::asts::vocabulary::Ref) -> bool {
-        matches!(callee.resolution(), crate::pipeline::asts::vocabulary::ResolutionMode::TargetPassthrough)
-    }
-
     /// A directive callee's name without its `!`, stropped as written.
     pub(crate) fn callee_bare(&self, callee: &crate::pipeline::asts::vocabulary::Ref) -> delightql_types::SqlIdentifier {
         let written = callee.name_identifier();
@@ -1292,9 +1513,9 @@ impl<'s> Input<'s> {
         crate::pipeline::normalize::land(callable.clone(), &flowing)
     }
 
-    /// The catalog's raw rows, for the new middle's selection.
-    pub(crate) fn catalog_rows(&self) -> CatalogRows<'s> {
-        CatalogRows::Session(self.system)
+    /// The catalog's raw rows, for the middle's selection.
+    pub(crate) fn catalog_rows(&self) -> Result<CatalogRows<'s>> {
+        session_rows(self.system)
     }
 
     /// A parameterized clause's body, read once for the instance from its
@@ -1339,28 +1560,39 @@ impl<'s> Input<'s> {
             .collect())
     }
 
-    /// A relation the statement target's engine serves on the primary
-    /// connection and the catalog does not record (a system table, a table
-    /// the engine made, a table function), as the engine's introspection
-    /// answers it under `schema`: its columns in order, each with its
-    /// declared type, a table function's hidden parameter columns left out.
-    /// `None` when the engine answers no relation of that name in that
-    /// schema: a relation the introspection finds in another schema (the
-    /// connection's TEMP catalog, reached by every schema's spelling of its
-    /// name) is not the asked schema's.
-    pub(crate) fn engine_relation(&self, connection: i64, schema: Option<&str>, name: &str) -> Result<Option<EngineRelation>> {
-        if connection != crate::system_vocabulary::PRIMARY_CONNECTION_ID {
-            return Err(super::core::refuse::outside(
-                "an engine relation on a connection whose introspection the session does not hold",
-            ));
-        }
-        self.system.introspect_passthrough_relation(schema, name).map(|found| {
-            found.filter(|relation| schema.is_none() || relation.backend_schema.as_deref() == schema).map(|relation| {
-                let mut attributes = relation.entity.attributes;
+    /// A table function the statement target's engine serves and the
+    /// catalog does not record, as that engine's introspection answers it:
+    /// its columns in order, each with its declared type, its hidden
+    /// parameter columns left out. `None` when the engine answers no
+    /// relation of that name. Asked before an open window's target is
+    /// known, the connection the owner of the attempts assumed as heading
+    /// authority answers (the default target's when none is assumed), and
+    /// the window records that it did — in every session, a SQLite-only one
+    /// included: the heading is connection metadata, not a dialect fact.
+    pub(crate) fn engine_relation(&self, name: &str) -> Result<Option<EngineRelation>> {
+        let connection = match self.target.get() {
+            Target::Bound { connection, .. } => connection,
+            // The target is not known yet, and a heading cannot wait for
+            // it: discovery of the statement's reads runs through this
+            // read. The heading is the assumed authority's — no target's
+            // established metadata, so nothing judged from it is the
+            // statement's own: a refusal sends the owner of the attempts
+            // to the next authority, and an admission is judged again by
+            // the bound elaboration, which asks the settled target alone.
+            Target::Open => {
+                self.record(Provisional::Connection);
+                self.assumed_heading.set(true);
+                match self.heading_authority.get() {
+                    Some(connection) => connection,
+                    None => self.system.default_target_connection()?,
+                }
+            }
+        };
+        self.system.introspect_engine_relation_on(connection, name).map(|found| {
+            found.map(|relation| {
+                let mut attributes = relation.attributes;
                 attributes.sort_by_key(|a| a.position);
                 EngineRelation {
-                    connection,
-                    schema: relation.backend_schema,
                     columns: attributes
                         .into_iter()
                         .map(|a| {
@@ -1373,18 +1605,16 @@ impl<'s> Input<'s> {
         })
     }
 
-    /// Where a namespace's own relations are read, as the catalog binds it:
-    /// the connection, and the schema that qualifies a read of it (a mounted
-    /// namespace's attach alias or engine schema; `None` where its reads are
-    /// spelled unqualified). The storage fact the catalog records, read as
-    /// data.
-    pub(crate) fn namespace_schema(&self, namespace: &str) -> Result<(i64, Option<String>)> {
-        let bound = self
-            .system
-            .resolve_namespace_path(&delightql_types::namespace::NamespacePath::from_fq_string(namespace))?;
-        let (schema, connection) =
-            bound.ok_or_else(|| super::core::refuse::contract("an engine reference whose namespace the catalog does not bind"))?;
-        Ok((connection, schema))
+    /// Assume `connection` as the authority for every table-function
+    /// heading this open window is asked for.
+    pub(crate) fn assume_heading_authority(&self, connection: i64) {
+        self.heading_authority.set(Some(connection));
+    }
+
+    /// Whether a heading was answered from the assumed authority: then a
+    /// refusal of this window is not the statement's own.
+    pub(crate) fn assumed_heading(&self) -> bool {
+        self.assumed_heading.get()
     }
 
     /// Where a served entity's rows are read: the connection that serves
@@ -1406,45 +1636,115 @@ impl<'s> Input<'s> {
         (|| {
             let facts = self.system.definition_catalog("durable read past the session pool")?;
             let data = crate::creation_target::DataTarget::read(
-                facts.as_ref(),
+                facts,
                 crate::definition_catalog::NamespaceKey::Fq(namespace),
                 "a durable read",
             )?;
-            Ok(data.durable().address_past_session(self.system.dialect_for_connection(Some(connection))))
+            Ok(data.durable().address_past_session(self.system.dialect_of_connection(connection)?))
         })()
     }
 
     /// Whether a served relation's storage guarantees its declared column
-    /// types in the terms of this window's target: the backend serving it
-    /// answers for its own storage (the introspection fact), and a type one
-    /// backend declared is the target's own only when that backend serves
-    /// the target's dialect.
+    /// types: the backend serving it answers for its own storage (the
+    /// introspection fact).
     pub(crate) fn declared_types_guaranteed(
         &self,
         entity: &super::select::Served,
         connection: i64,
         schema: Option<&str>,
-    ) -> bool {
-        self.system.dialect_for_connection(Some(connection)) == self.dialect
-            && self.system.storage_guarantees_declared_types(connection, schema, entity.name().as_str()) == Some(true)
+    ) -> Result<bool> {
+        Ok(self.system.storage_guarantees_declared_types(connection, schema, entity.name().as_str()) == Some(true))
     }
 
-    /// The output doors of this window's compilation, over its name arena.
-    pub(crate) fn output(&self, names: &Names) -> Output<'s> {
-        Output {
+    /// The output doors of this window's compilation, over its name arena:
+    /// the SQL is written for the settled target, so a window still open
+    /// has no output.
+    pub(crate) fn output(&self, names: &Names) -> Result<Output<'s>> {
+        let (connection, dialect) = match self.target.get() {
+            Target::Bound { connection, dialect } => (connection, dialect),
+            Target::Open => {
+                return Err(super::core::refuse::contract("a window realized before its target was settled"));
+            }
+        };
+        Ok(Output {
             system: self.system,
             names: Rc::clone(names),
-            dialect: self.dialect,
+            connection,
+            dialect,
             published: std::cell::RefCell::new(std::collections::BTreeMap::new()),
             published_twice: std::cell::Cell::new(None),
-        }
+        })
+    }
+
+    /// The rows of a `sys::target` introspection relation, in its heading,
+    /// as the statement target's engine answers through its introspector;
+    /// an object is owned when DQL's catalog records it — in its schema, or
+    /// unqualified when it is the first object of its name the engine's
+    /// search reaches. A schema is spelled as DQL addresses it: by the one
+    /// namespace that backs it, else by the engine's own name. `None` where
+    /// the engine has no realization. Open before an open window's target is
+    /// known: the rows are the target's, and the reads say which that is
+    /// (which connection a standalone read describes is unratified:
+    /// namespace-law THE TARGET'S OBJECTS).
+    pub(crate) fn target_rows(&self, relation: TargetIntrospection) -> Result<TargetAnswer<Option<Vec<Vec<LiteralValue>>>>> {
+        let connection = match self.target.get() {
+            Target::Bound { connection, .. } => connection,
+            Target::Open => {
+                self.record(Provisional::Connection);
+                return Ok(TargetAnswer::Open);
+            }
+        };
+        let text = |s: &str| LiteralValue::String(s.to_string());
+        let addresses = self.system.schema_addresses(connection)?;
+        let schema = |engine: &str| text(addresses.get(engine).map_or(engine, String::as_str));
+        Ok(TargetAnswer::Known(match relation {
+            TargetIntrospection::Objects => {
+                let Some(objects) = self.system.target_objects_on(connection)? else {
+                    return Ok(TargetAnswer::Known(None));
+                };
+                let recorded = self.system.recorded_objects(connection)?;
+                let recorded = |schema: Option<&str>, kind: &str, name: &str| {
+                    recorded.iter().any(|(s, k, n)| s.as_deref() == schema && *k == kind && n == name)
+                };
+                // An unqualified read reaches the first relation of its name
+                // the engine's search finds; a trigger or an index is no
+                // relation and takes no part in that search.
+                let mut reached = std::collections::BTreeSet::new();
+                Some(
+                    objects
+                        .into_iter()
+                        .map(|o| {
+                            let relation = o.kind == "table" || o.kind == "view";
+                            let first = relation && reached.insert(o.name.clone());
+                            let owned = recorded(Some(&o.schema), &o.kind, &o.name)
+                                || (first && recorded(None, &o.kind, &o.name));
+                            vec![schema(&o.schema), text(&o.kind), text(&o.name), LiteralValue::integer(i64::from(owned))]
+                        })
+                        .collect(),
+                )
+            }
+            TargetIntrospection::Columns => self.system.target_columns_on(connection)?.map(|columns| {
+                columns
+                    .into_iter()
+                    .map(|c| {
+                        vec![
+                            schema(&c.schema),
+                            text(&c.name),
+                            text(&c.column),
+                            LiteralValue::integer(c.position),
+                            c.declared_type.as_deref().map_or(LiteralValue::Null, text),
+                        ]
+                    })
+                    .collect()
+            }),
+        }))
     }
 
     /// What the language knows of a call.
     pub(crate) fn known_call(&self, name: &str, arity: usize) -> KnownCall {
         match crate::resolution::registry::BuiltInRegistry::the().grade(name, arity) {
             crate::resolution::registry::CallGrade::Scalar => KnownCall::Scalar,
-            crate::resolution::registry::CallGrade::Window => KnownCall::Window,
+            crate::resolution::registry::CallGrade::Window { min, max } => KnownCall::Window { min, max },
             crate::resolution::registry::CallGrade::Aggregate => KnownCall::Aggregate,
             crate::resolution::registry::CallGrade::Unknown => KnownCall::Unknown,
         }
@@ -1452,39 +1752,33 @@ impl<'s> Input<'s> {
 
     /// The facts a marked read decides its table's row identity from: how
     /// the backend serving the table keeps its rows, or why that answer does
-    /// not reach the compiler, and the names the statement target reads each
-    /// part of its row locator by (`None`: it exposes none).
+    /// not reach the compiler, and the names its connection's dialect reads
+    /// each part of its row locator by (`None`: it exposes none).
     pub(crate) fn row_identity(
         &self,
         entity: &super::select::Served,
         connection: i64,
         schema: Option<&str>,
     ) -> Result<RowIdentityFacts> {
-        let stored = if self.system.dialect_for_connection(Some(connection)) == self.dialect {
-            self.system.stored_row_identity(connection, schema, entity.name().as_str())?
-            .ok_or(Unanswered::Backend)
-        } else {
-            Err(Unanswered::OtherDialect)
-        };
+        let stored = self
+            .system
+            .stored_row_identity(connection, schema, entity.name().as_str())?
+            .ok_or(Unanswered::Backend);
         Ok(RowIdentityFacts {
             stored,
-            spellings: self.dialect.row_locator_spellings(),
+            spellings: self.system.dialect_of_connection(connection)?.row_locator_spellings(),
         })
     }
 
     /// The columns of a served stored table its storage computes, as the
     /// backend serving it answers; none where no answer reaches the compiler
-    /// (a backend that cannot tell, or one serving another dialect than the
-    /// target's).
+    /// (a backend that cannot tell).
     pub(crate) fn computed_columns(
         &self,
         entity: &super::select::Served,
         connection: i64,
         schema: Option<&str>,
     ) -> Result<Option<Vec<delightql_types::SqlIdentifier>>> {
-        if self.system.dialect_for_connection(Some(connection)) != self.dialect {
-            return Ok(None);
-        }
         self.system.stored_computed_columns(connection, schema, entity.name().as_str())
     }
 
@@ -1586,6 +1880,7 @@ impl<'s> Input<'s> {
                 | ReceiptPayload::MaterializedEntities => Payload::None,
             },
             side_effects: descriptor.side_effects,
+            transacts: descriptor.transacts,
             formals_before_input,
         })
     }
@@ -1604,7 +1899,7 @@ impl<'s> Input<'s> {
         (|| {
             let facts = self.system.definition_catalog("creation target selection")?;
             let data = crate::creation_target::DataTarget::read(
-                facts.as_ref(),
+                facts,
                 crate::definition_catalog::NamespaceKey::Fq(namespace.unwrap_or(crate::creation_target::DEFAULT_WRITE_TARGET)),
                 &format!("{operation}({name})"),
             )?;
@@ -1624,8 +1919,7 @@ impl<'s> Input<'s> {
             } else {
                 Vec::new()
             };
-            drop(facts);
-            let dialect = self.system.dialect_for_connection(Some(data.connection_id()));
+            let dialect = self.system.dialect_of_connection(data.connection_id())?;
             let bare = operation.trim_end_matches('!');
             let target = crate::creation_target::CreationTarget::judge(data, name, materialization, bare, dialect)?;
             Ok(Placement { target, holders })
@@ -1659,24 +1953,57 @@ impl<'s> Input<'s> {
 
     /// Whether the target's aggregate catalog lets the call take a
     /// whole-operand `*`; `None` when the catalog holds no row for it.
-    pub(crate) fn target_admits_star(&self, name: &str, arity: usize) -> Option<bool> {
-        self.aggregates.fact(name, arity).map(|fact| fact.admits_glob())
+    pub(crate) fn target_admits_star(&self, name: &str, arity: usize) -> TargetAnswer<Option<bool>> {
+        self.by_dialect(|dialect| self.aggregates.fact(dialect, name, arity).map(|fact| fact.admits_glob()))
     }
 
-    /// The class the target's type vocabulary gives a column declaration
-    /// (numeric, date or boolean), or none.
-    pub(crate) fn declared_class(&self, declared: Option<&str>) -> Option<DeclaredClass> {
-        declared.and_then(|d| self.types.class(d))
+    /// The class the type vocabulary of `connection`'s dialect gives a
+    /// column declaration (numeric, date or boolean), or none: a stored
+    /// column's class is its own storage's, whatever the statement target.
+    pub(crate) fn declared_class(&self, connection: i64, declared: Option<&str>) -> Result<Option<DeclaredClass>> {
+        let Some(declared) = declared else {
+            return Ok(None);
+        };
+        self.types.class_in(self.system.dialect_of_connection(connection)?, declared)
+    }
+
+    /// The class the statement target's type vocabulary gives a column
+    /// declaration the target itself serves (a table function's, a declared
+    /// table's); open before an open window's target is known where the
+    /// live connections' vocabularies disagree.
+    pub(crate) fn target_declared_class(&self, declared: Option<&str>) -> Result<TargetAnswer<Option<DeclaredClass>>> {
+        let Some(declared) = declared else {
+            return Ok(TargetAnswer::Known(None));
+        };
+        let dialects: Vec<crate::pipeline::generator::SqlDialect> = match self.target.get() {
+            Target::Bound { dialect, .. } => vec![dialect],
+            Target::Open => self.admissible.clone(),
+        };
+        let mut answers = Vec::with_capacity(dialects.len());
+        for dialect in dialects {
+            answers.push(self.types.class_in(dialect, declared)?);
+        }
+        Ok(match answers.first() {
+            Some(first) if answers.iter().all(|a| a == first) => TargetAnswer::Known(*first),
+            Some(_) => {
+                self.record(Provisional::Dialect);
+                TargetAnswer::Open
+            }
+            None => TargetAnswer::Open,
+        })
     }
 
     /// The statement target's family name, as a diagnostic spells it.
-    pub(crate) fn target_family(&self) -> &'static str {
-        self.dialect.family_name()
+    pub(crate) fn target_family(&self) -> String {
+        match self.target.get() {
+            Target::Bound { dialect, .. } => dialect.family_name().to_string(),
+            Target::Open => "the statement target".to_string(),
+        }
     }
 
     /// Whether the statement's target knows the call as a reduction.
-    pub(crate) fn target_reduces(&self, name: &str, arity: usize) -> bool {
-        self.aggregates.reduces(name, arity)
+    pub(crate) fn target_reduces(&self, name: &str, arity: usize) -> TargetAnswer<bool> {
+        self.by_dialect(|dialect| self.aggregates.fact(dialect, name, arity).is_some())
     }
 }
 
@@ -1859,6 +2186,9 @@ pub(crate) struct Rendered {
 pub(crate) struct Output<'s> {
     system: &'s DelightQLSystem,
     names: Names,
+    /// The connection the SQL runs on and the dialect it is written for:
+    /// the settled target's, one decision.
+    connection: i64,
     dialect: crate::pipeline::generator::SqlDialect,
     /// The names each scope publishes. Baptism takes a published name as
     /// the name its position answers to (`baptise_decided`), so no scope may
@@ -1872,6 +2202,12 @@ impl Output<'_> {
     /// reads from it (`SqlDialect`'s answers) passes this door.
     pub(crate) fn dialect(&self) -> SqlDialect {
         self.dialect
+    }
+
+    /// The connection the SQL runs on: the one the target's dialect was
+    /// read from.
+    pub(crate) fn connection(&self) -> i64 {
+        self.connection
     }
 
     /// SQLite's affinity of a declared column type (its documented rule,
@@ -1964,7 +2300,7 @@ impl Output<'_> {
     /// A declared table's CREATE text, written by the shared DDL generator
     /// under one baptism of this compilation's names.
     pub(crate) fn create_table(&self, table: &SqlCreateTable) -> Result<String> {
-        crate::ddl_pipeline::generator::generate(table, &self.names, self.system.bin_registry())
+        crate::ddl_pipeline::generator::generate(table, &self.names, self.system.bin_registry(), self.dialect)
     }
 
     /// A function name the target spells from its dialect data.
@@ -2296,11 +2632,11 @@ impl Output<'_> {
     ) -> CompiledQuery {
         CompiledQuery {
             primary_sql: sql,
-            kind: crate::pipeline::compiled_query::SqlKind::Query,
             obligations: Vec::new(),
             prepare_sqls: Vec::new(),
             cleanup_sqls: Vec::new(),
             connection_id,
+            compiled_for: Some(self.dialect),
             naming,
             trailing: crate::pipeline::inline_ddl::Trailing::after(Vec::new()),
         }
@@ -2425,10 +2761,10 @@ impl Output<'_> {
                 .enumerate()
                 .map(|(guard_id, sql)| GuardDefinition { guard_id, sql })
                 .collect(),
+            compiled_for: Some(self.dialect),
         };
         CompiledPlan {
             entries: typed.flatten(),
-            exit_probe_sql: program.exit,
             typed: Some(typed),
         }
     }
@@ -2447,3 +2783,135 @@ pub(crate) fn admit_leading_blocks(
     crate::host::CompilerExecutionHost::register_prompt_blocks(system, blocks)
 }
 
+#[cfg(test)]
+mod lifted_argument_tests {
+    use super::{
+        lifted_arguments, DomainExpression, Fed, FunctionApplication, LiteralValue, StoredValue,
+    };
+
+    fn literal(argument: &DomainExpression) -> &LiteralValue {
+        match argument {
+            DomainExpression::Application(FunctionApplication::Ground(literal)) => literal,
+            other => panic!("a fed argument is a literal, got {other:?}"),
+        }
+    }
+
+    fn fed(values: Vec<StoredValue>) -> Fed {
+        Fed {
+            columns: (0..values.len()).map(|i| format!("c{i}")).collect(),
+            rows: vec![values],
+        }
+    }
+
+    /// Every class keeps its own literal: NULL is never the text `NULL`, a
+    /// number is never its digits as text, and text is the text.
+    #[test]
+    fn each_value_is_the_literal_of_its_class() {
+        let arguments = lifted_arguments(
+            "call",
+            fed(vec![
+                StoredValue::Null,
+                StoredValue::Text(b"NULL".to_vec()),
+                StoredValue::Text(Vec::new()),
+                StoredValue::Integer(-42),
+                StoredValue::Real(1.5),
+            ]),
+        )
+        .unwrap();
+        let literals: Vec<&LiteralValue> = arguments[0].iter().map(literal).collect();
+        assert_eq!(literals[0], &LiteralValue::Null);
+        assert_eq!(literals[1], &LiteralValue::String("NULL".to_string()));
+        assert_eq!(literals[2], &LiteralValue::String(String::new()));
+        assert_eq!(literals[3], &LiteralValue::integer(-42));
+        match literals[4] {
+            LiteralValue::Number(number) => {
+                assert_eq!(number.spelling().parse::<f64>().unwrap(), 1.5);
+                assert_eq!(
+                    number.category(),
+                    crate::pipeline::asts::core::NumericCategory::Approximate
+                );
+            }
+            other => panic!("a REAL is a number, got {other:?}"),
+        }
+    }
+
+    /// A BLOB and a REAL that is not finite have no literal: each refuses,
+    /// naming the call, row and column, and nothing stands in for it.
+    #[test]
+    fn a_value_no_literal_spells_refuses() {
+        for (value, class) in [
+            (StoredValue::Blob(b"_(x ---- 1)".to_vec()), "a BLOB"),
+            (
+                StoredValue::Text(b"_(x ---- \"\xff\")".to_vec()),
+                "text that is not UTF-8",
+            ),
+            (
+                StoredValue::Text(b"_(x)\xe2\x82".to_vec()),
+                "text that is not UTF-8",
+            ),
+            (
+                StoredValue::Unclassified(vec![0x5f, 0x28, 0xff, 0x29]),
+                "a value whose bytes are not UTF-8",
+            ),
+            (
+                StoredValue::Real(f64::INFINITY),
+                "a REAL that is not finite",
+            ),
+            (
+                StoredValue::Real(f64::NEG_INFINITY),
+                "a REAL that is not finite",
+            ),
+        ] {
+            let error = lifted_arguments(
+                "sys::execution.compile",
+                Fed {
+                    columns: vec!["stage".to_string(), "source".to_string()],
+                    rows: vec![
+                        vec![
+                            StoredValue::Text(b"sql".to_vec()),
+                            StoredValue::Text(b"_(x ---- 1)".to_vec()),
+                        ],
+                        vec![StoredValue::Text(b"sql".to_vec()), value],
+                    ],
+                },
+            )
+            .unwrap_err();
+            assert_eq!(
+                error.error_uri(),
+                "delightql-error://semantic/directive/binding/value"
+            );
+            assert!(
+                error.to_string().contains(&format!(
+                    "sys::execution.compile received {class} at row 2, column source of its fed relation"
+                )),
+                "{error}"
+            );
+        }
+    }
+
+    /// Text is admitted from its stored bytes: a written U+FFFD is an
+    /// ordinary character and reaches the call unchanged, and an adapter's
+    /// well-formed cell reaches it as text.
+    #[test]
+    fn well_formed_text_reaches_the_call_as_written() {
+        let arguments = lifted_arguments(
+            "call",
+            fed(vec![
+                StoredValue::Text("_(x ---- \"\u{FFFD}\")".as_bytes().to_vec()),
+                StoredValue::Text("héllo".as_bytes().to_vec()),
+                StoredValue::Unclassified(b"_(x ---- 1)".to_vec()),
+            ]),
+        )
+        .unwrap();
+        let literals: Vec<&LiteralValue> = arguments[0].iter().map(literal).collect();
+        assert_eq!(
+            literals[0],
+            &LiteralValue::String("_(x ---- \"\u{FFFD}\")".to_string())
+        );
+        assert_eq!(literals[1], &LiteralValue::String("héllo".to_string()));
+        assert_eq!(
+            literals[2],
+            &LiteralValue::String("_(x ---- 1)".to_string())
+        );
+    }
+}

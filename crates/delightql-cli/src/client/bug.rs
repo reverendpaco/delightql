@@ -105,9 +105,9 @@ fn archive_name(path: &Path, fallback_ext: &str) -> String {
 }
 
 /// The files behind the session's cartridges: DDL sources and database
-/// files, by the same query the old report used. Resource kinds are the
+/// files. Resource kinds are the
 /// cartridge enum's: 1 = DDL file, 3 = database.
-fn mounted_resources(
+pub(crate) fn mounted_resources(
     handle: &mut dyn DqlHandle,
     primary: Option<&Path>,
 ) -> (Vec<PathBuf>, Vec<PathBuf>) {

@@ -148,10 +148,9 @@ fn is_reserved_word(word: &str) -> bool {
 /// call reaches the engine's own function exactly as the bare one does.
 /// MySQL and SQL Server, which have no execution lane, take the words all
 /// three measured engines delimit — a floor every SQL grammar shares, not an
-/// inventory of theirs. `new_test_suite/callee_invocation.py` re-measures
-/// the installed engines with registered functions AND with the native
-/// forms unregistered, since a registered function proves only half of the
-/// obligation.
+/// inventory of theirs. A list holds only when measured against its engine
+/// both with registered functions AND with the native forms unregistered,
+/// since a registered function proves only half of the obligation.
 pub fn callee_needs_quoting(name: &str, dialect: SqlDialect) -> bool {
     if name.is_empty() || !is_identifier_shaped(name) {
         return true;

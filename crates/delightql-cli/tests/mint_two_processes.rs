@@ -55,7 +55,7 @@ fn two_fresh_processes_draw_different_names() {
 
 #[test]
 fn two_fresh_processes_agree_on_a_name_bearing_digest() {
-    for digest in ["totalhash", "fingerprint"] {
+    for digest in ["fingerprint"] {
         let first = from_a_fresh_process(&["-f", digest]);
         let second = from_a_fresh_process(&["-f", digest]);
         assert_eq!(

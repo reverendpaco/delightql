@@ -3,9 +3,9 @@
 //! CSV → one staged SQLite table: the ONE place a CSV field acquires its
 //! value domain, shared by `csvstruct` and `filemunge`.
 //!
-//! CSV carries no types. The tool contract (man dql-tools) promises that a
-//! field spelling a number is that number — `c(*), age > 26` is the
-//! documented example — and the law that realizes it is the engine's own:
+//! CSV carries no types. The tool contract is that a field spelling a
+//! number is that number — `c(*), age > 26` is its example — and the law
+//! that realizes it is the engine's own:
 //! every column is declared with SQLite's NUMERIC affinity, so a field that
 //! is a well-formed integer or real literal is stored as that number and
 //! any other field is stored as text. Comparisons then obey the values, and
@@ -222,7 +222,7 @@ mod tests {
         );
     }
 
-    /// NUMERIC affinity is the ruled CSV value law, including its less
+    /// NUMERIC affinity is the CSV value law, including its less
     /// obvious consequences: numeric spellings normalize, empty is absence,
     /// and a nonnumeric cell in the same column remains text and compares by
     /// SQLite's storage-class order.

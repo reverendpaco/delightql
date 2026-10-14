@@ -89,7 +89,7 @@ pub(crate) enum Statement {
 }
 
 impl Statement {
-    /// The statement's effect class (W5 #14).
+    /// The statement's effect class.
     pub(crate) fn effect(&self) -> EffectClass {
         match self {
             Statement::Query(_) | Statement::Declaration(_) => EffectClass::Pure,
@@ -243,7 +243,7 @@ impl Builder {
         TruthId::at(self.truths.len() - 1)
     }
 
-    /// Mint a fresh binder: the one act that begins an occurrence (W5 #1).
+    /// Mint a fresh binder: the one act that begins an occurrence.
     pub(super) fn fresh_binder(&mut self, site: BinderSite) -> BinderId {
         self.binders.push(site);
         BinderId::at(self.binders.len() - 1)

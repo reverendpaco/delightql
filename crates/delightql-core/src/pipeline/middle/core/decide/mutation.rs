@@ -199,11 +199,6 @@ pub(crate) fn row_locator(table: &Name, columns: &[CatalogColumn], facts: &RowId
         Err(Unanswered::Backend) => {
             return Err(refuse::outside("a marked read of a table whose backend does not answer how its rows are identified"))
         }
-        Err(Unanswered::OtherDialect) => {
-            return Err(refuse::outside(
-                "a marked read of a table whose backend serves another dialect than the statement's target, so its storage is not the target's",
-            ))
-        }
         Ok(StoredRowIdentity::Unlocated { key }) if key.is_empty() => return Err(refuse::row_identity(table.as_str())),
         Ok(StoredRowIdentity::Unlocated { key }) => {
             return key.iter().map(|part| stored_column(table, columns, part)).collect();

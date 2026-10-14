@@ -6,8 +6,7 @@
 //! interns every name into the compilation's `names::Registry`, so a group
 //! built while consulting carries that compilation's arena and must never be
 //! handed to a later one. The boundary is therefore real and PER-COMPILATION —
-//! one road from stored clause text to the typed group a resolver expects, and
-//! not thirty-three of them.
+//! one road from stored clause text to the typed group a resolver expects.
 //!
 //! What this is NOT is a second parser. Every entry here goes through the one
 //! consolidated grammar and the one normalization; the only thing that makes
@@ -25,6 +24,9 @@ use std::rc::Rc;
 ///
 /// The source holds the clauses of ONE subject in authored order — that is
 /// what `entity_clause` keeps and what a group's reconstruction asks for.
+/// Production reads them through `clauses_declared`; this is the tests'
+/// road to the clauses alone.
+#[cfg(test)]
 pub fn clauses(source: &str) -> Result<Vec<ClauseDecl>> {
     normalized(source).map(Normalized::into_definitions)
 }
@@ -123,9 +125,8 @@ mod tests {
         assert!(reconstruct::group(ok).is_ok());
     }
 
-    /// Pins the non-ASCII slicing panic's sibling: the "No definition found"
-    /// message truncated the source at byte 60 without a char-boundary
-    /// check, panicking on multi-byte content.
+    /// A multi-byte source must not panic when the "No definition found"
+    /// message truncates it.
     #[test]
     fn no_definition_error_truncation_is_char_boundary_safe() {
         // A `?-` query statement (skipped by build_ddl_file) with multi-byte
@@ -236,7 +237,7 @@ mod tests {
 
     #[test]
     fn test_build_ddl_file_multi_clause_same_name() {
-        // A FUNCTION RULE'S BODY IS A DOMEX (FN.30), so a value function's
+        // A FUNCTION RULE'S BODY IS A DOMEX, so a value function's
         // clauses carry value bodies and select by guard.
         let source = "sign:(x | x < 0) :- 0 - x\nsign:(x) :- x";
         let group = reconstruct::group(source).unwrap();
@@ -559,7 +560,7 @@ mod probe {
 
 /// A compilation's depth budget reaches the definitions it reads back.
 ///
-/// Reconstruction is not a tooling entrance: `group`, `bound_clause_body` and their
+/// Reconstruction is not a tooling entrance: `group`, `analysis_clause_body` and their
 /// siblings are called during resolution, grounding, effect transformation and
 /// consulted-view expansion, inside a compilation that has already armed. If
 /// these parses asked process policy again, a host moving that policy could

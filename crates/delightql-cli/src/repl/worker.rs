@@ -16,14 +16,14 @@
 //! Frames are four-byte big-endian length prefixes over UTF-8 JSON, so
 //! multiline input and arbitrary UTF-8 never become record delimiters.
 //! Stdout is protocol-only; diagnostics go to stderr. Only verdicts,
-//! highlight spans, continuation offsets, preflight facts, and cancellation
-//! timing cross the wire — trees and parser objects never do.
+//! preflight facts, and cancellation timing cross the wire — trees and
+//! parser objects never do.
 
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
-use delightql_cst::{cst, CancellableParse, Parser, Root, SyntaxTree, TypedNode};
+use delightql_cst::{CancellableParse, Parser, Root, SyntaxTree};
 
 use super::config::ReplParserOperation;
 
@@ -61,27 +61,12 @@ pub struct WorkerResponse {
     pub result: WorkerResult,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct HighlightSpan {
-    pub start: usize,
-    pub end: usize,
-    /// A capture/class name (`relation_name`, `pipe_operator`, or a
-    /// highlights.scm capture); the parent maps names to colors.
-    pub class: String,
-}
-
 /// Exactly one closed result variant per response.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum WorkerResult {
     WellFormed {
         well_formed: bool,
-    },
-    Highlights {
-        spans: Vec<HighlightSpan>,
-    },
-    Continuations {
-        byte_offsets: Vec<usize>,
     },
     Preflight {
         defects: bool,
@@ -161,15 +146,15 @@ fn entrance_name(tree: &SyntaxTree) -> &'static str {
 /// A protocol violation or generation mismatch is fatal on purpose — the
 /// parent kills and replaces a worker it cannot trust, and this side never
 /// guesses.
-pub fn run_worker(generation: u64, highlights: Option<std::path::PathBuf>) -> anyhow::Result<()> {
-    #[cfg(feature = "prettify")]
-    {
-        let config = super::syntax_highlighter::HighlightConfig::from_path(highlights.as_deref());
-        super::syntax_highlighter::init_highlighter(config);
+pub fn run_worker(generation: u64) -> anyhow::Result<()> {
+    // The worker shares the REPL's process group, so a C-c typed while a
+    // submission executes is delivered here too. It is the REPL's to act
+    // on; the worker answers to its parent alone, which kills it by budget.
+    #[cfg(unix)]
+    // SAFETY: setting a signal disposition before any thread exists here.
+    unsafe {
+        libc::signal(libc::SIGINT, libc::SIG_IGN);
     }
-    #[cfg(not(feature = "prettify"))]
-    let _ = highlights;
-
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut reader = stdin.lock();
@@ -271,28 +256,6 @@ fn serve(parser: &mut Parser, request: &WorkerRequest) -> WorkerResult {
                 ),
             }
         }
-        Some(ReplParserOperation::ContinuationNavigation) => {
-            match parse_helper_text(
-                parser,
-                &request.entrance,
-                &request.input,
-                &mut should_cancel,
-            ) {
-                CancellableParse::Completed(tree) => WorkerResult::Continuations {
-                    byte_offsets: continuation_offsets(&tree),
-                },
-                CancellableParse::Cancelled {
-                    last_progress_byte, ..
-                } => cancelled(
-                    started,
-                    last_progress_byte,
-                    helper_road_name(&request.entrance),
-                ),
-            }
-        }
-        Some(ReplParserOperation::SyntaxHighlight) => {
-            highlight_result(parser, request, started, &mut should_cancel)
-        }
         Some(ReplParserOperation::SubmissionPreflight) => {
             match parser.parse_submission_cancellable(&request.input, &mut should_cancel) {
                 // Recovery can leave the root itself unrecognized (`((`):
@@ -320,11 +283,9 @@ fn serve(parser: &mut Parser, request: &WorkerRequest) -> WorkerResult {
             }
         }
         None => {
-            // An unknown operation is a protocol-shaped refusal the parent
-            // treats as a violation; answering a guessed verdict would be
-            // worse. Cancelled-with-zero is not lied about — use an empty
-            // highlight answer? No: refuse loudly via stderr and echo an
-            // impossible verdict the parent's validation rejects.
+            // An unknown operation is a protocol violation: say so on
+            // stderr and answer a Cancelled the parent's response-variant
+            // check rejects.
             eprintln!(
                 "repl-parser-worker: unknown operation '{}'",
                 request.operation
@@ -366,51 +327,6 @@ fn cancelled(started: Instant, last_progress_byte: Option<usize>, entrance: &str
         last_progress_byte: last_progress_byte.map(|b| b as u64),
         entrance: entrance.to_string(),
     }
-}
-
-/// Every continuation anchor in the line, as BYTE offsets: where the text to
-/// the left already stands as a relational expression. The parent converts
-/// to char positions against the line it holds.
-fn continuation_offsets(tree: &SyntaxTree) -> Vec<usize> {
-    let mut offsets: Vec<usize> = delightql_cst::walk(tree)
-        .filter(|node| {
-            cst::Continuation::cast(node.node()).is_some()
-                || cst::Relex::cast(node.node()).is_some()
-                || cst::Effrelex::cast(node.node()).is_some()
-        })
-        .filter_map(|node| tree.byte_range(node).map(|range| range.start))
-        .collect();
-    offsets.sort_unstable();
-    offsets.dedup();
-    offsets
-}
-
-#[cfg(feature = "prettify")]
-fn highlight_result(
-    parser: &mut Parser,
-    request: &WorkerRequest,
-    started: Instant,
-    should_cancel: &mut dyn FnMut(usize) -> bool,
-) -> WorkerResult {
-    match super::syntax_highlighter::highlight_spans(
-        parser,
-        &request.entrance,
-        &request.input,
-        should_cancel,
-    ) {
-        Some(spans) => WorkerResult::Highlights { spans },
-        None => cancelled(started, None, helper_road_name(&request.entrance)),
-    }
-}
-
-#[cfg(not(feature = "prettify"))]
-fn highlight_result(
-    _parser: &mut Parser,
-    _request: &WorkerRequest,
-    _started: Instant,
-    _should_cancel: &mut dyn FnMut(usize) -> bool,
-) -> WorkerResult {
-    WorkerResult::Highlights { spans: Vec::new() }
 }
 
 #[cfg(test)]
@@ -515,15 +431,6 @@ mod tests {
         }
         match serve(&mut parser, &request("prompt_well_formed", "users(*) |>")) {
             WorkerResult::WellFormed { well_formed } => assert!(!well_formed),
-            other => panic!("wrong variant: {other:?}"),
-        }
-        match serve(
-            &mut parser,
-            &request("continuation_navigation", "users(*) |> (id)"),
-        ) {
-            WorkerResult::Continuations { byte_offsets } => {
-                assert!(!byte_offsets.is_empty())
-            }
             other => panic!("wrong variant: {other:?}"),
         }
         match serve(&mut parser, &request("submission_preflight", "?- users(*)")) {

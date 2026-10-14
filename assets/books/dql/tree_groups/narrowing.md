@@ -16,7 +16,7 @@ everything else, the `.column{...}`{.delightql} operator expresses this more eff
 
 ```delightql
 partner_sale(*)
-  |> .payload{.items}
+  |> (payload:{.items} as items)
   |> .items{.track_id, .price, .quantity}
 ```
 

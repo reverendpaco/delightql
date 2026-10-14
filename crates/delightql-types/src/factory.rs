@@ -33,30 +33,30 @@ pub struct ConnectionComponents {
     /// behind durable placement and cross-schema queries. `None` means
     /// "the engine's own default" (postgres `public`, duckdb `main`),
     /// resolved DOWNSTREAM at the lookup — never spelled at record time, so
-    /// a bare `mount!` keeps its unqualified reads (behavior-identical to
-    /// the pre-Phase-A derivation). A specific schema (Phase B's `#schema`
-    /// fragment / Phase C's `mount_tree!`) travels here → the cartridge's
+    /// a bare `mount!` keeps its unqualified reads. A specific schema (a
+    /// `#schema` fragment / `mount_tree!`) travels here → the cartridge's
     /// `source_ns` → the namespace-keyed schema lookup. SQLite mounts leave
-    /// it `None` (no schema concept, R-S5).
+    /// it `None` (no schema concept).
     pub mounted_schema: Option<String>,
 }
 
 /// Factory that creates database connections from URIs.
 ///
-/// The CLI implements this — it knows about file paths, delightql-siso:// URIs,
-/// DuckDB files, etc. Core defines the trait but never implements it.
+/// Hosts implement this (CLI, C ABI, WASM) — they know about file paths,
+/// delightql-siso:// URIs, DuckDB files, etc. Core defines the trait but never
+/// implements it.
 pub trait ConnectionFactory: Send + Sync {
     fn create(&self, uri: &str) -> std::result::Result<ConnectionComponents, DelightQLError>;
 
-    /// Enumerate the target's PERSISTENT schemas (R-S2) and produce one `ConnectionComponents` per schema, ALL
+    /// Enumerate the target's PERSISTENT schemas and produce one `ConnectionComponents` per schema, ALL
     /// backed by ONE underlying connection (one child / one relay) so that
-    /// `mount_tree!`'s sub-namespaces share a connection_id (R-S1: a
+    /// `mount_tree!`'s sub-namespaces share a connection_id (a
     /// cross-schema `run!` is one bracket). Each pair is
     /// `(schema_name, components)` with `components.mounted_schema =
     /// Some(schema)` and a matching resource identity (so the bootstrap
     /// `connection` dedup folds them onto one row). The default REFUSES —
-    /// only a schema-bearing target factory (the CLI's fatboy path)
-    /// implements it; SQLite/siso targets refuse (R-S5).
+    /// only a schema-bearing target factory (the CLI and C ABI fatboy
+    /// paths) implements it; SQLite/siso targets refuse.
     fn create_tree(
         &self,
         uri: &str,

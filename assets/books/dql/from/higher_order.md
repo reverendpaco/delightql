@@ -56,7 +56,8 @@ a valid argument.]{.sidenote} In this example, any table with `last_name`,
 clean_contacts(customer(*))(*)
 ```
 
-The pipeline form (covered later) is equivalent:
+The pipeline form, explained in [Higher-Order Pipes](#higher-order-pipes), is
+equivalent:
 
 
 ```delightql

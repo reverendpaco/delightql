@@ -11,8 +11,7 @@
 //! two invocations and then inspect that file directly, which is the only way
 //! to observe the residual DB state after a failed imprint.
 //!
-//! companion_linear--66 / --67 pin the clean *error*; these tests pin the
-//! *data*: replace-mode never destroys the survivor, and strict-mode never
+//! These tests pin the *data*, not the error: replace-mode never destroys the survivor, and strict-mode never
 //! creates a sibling before refusing on a clash.
 
 use std::io::Write;
@@ -72,13 +71,13 @@ fn table_exists(db: &Path, name: &str) -> bool {
         > 0
 }
 
-/// C1: a partial-failure `imprint_replace!` must not destroy the survivor.
+/// A partial-failure `imprint_replace!` must not destroy the survivor.
 ///
 /// Manifest of two entities. `kept` pre-exists in the target with distinctive
 /// rows, so replace-mode drops it up front. `broken` (listed first) creates
 /// fine but its CTAS INSERT violates a PRIMARY KEY — a failure at exec time,
-/// after `kept` is gone. If the drop commits first, `kept`
-/// destroyed. Post-fix: the whole target txn rolls back → `kept` intact,
+/// after `kept` is gone. If the drop commits first, `kept` is
+/// destroyed. The whole target txn rolls back → `kept` intact,
 /// `broken` absent.
 #[test]
 fn replace_partial_failure_preserves_survivor() {
@@ -153,7 +152,7 @@ fn replace_partial_failure_preserves_survivor() {
     );
 }
 
-/// M6b: a strict `imprint!` over a multi-entity manifest that clashes must
+/// A strict `imprint!` over a multi-entity manifest that clashes must
 /// refuse WITHOUT creating the non-clashing sibling (pre-flight is
 /// atomic-by-construction). Pins the "A was not created" half that the ball
 /// cannot observe.

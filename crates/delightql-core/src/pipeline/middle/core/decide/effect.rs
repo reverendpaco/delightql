@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
 //! The judgments over a statement's acts: where an act may stand in a comma
-//! run (THE EFFECT FENCE; SET-AT-A-TIME), and which marked reads its row
-//! writes consume.
+//! run (THE EFFECT FENCE; SET-AT-A-TIME), which marked reads its row writes
+//! consume, and the program they make: their order and the run each belongs
+//! to (THE IMPLICIT RUN).
 
 use crate::pipeline::middle::core::graph::Judging;
 use crate::pipeline::middle::core::ids::{PassengerId, RelId};
-use crate::pipeline::middle::core::node::effect::{self, Write};
+use crate::pipeline::middle::core::node::effect::{self, Standing, Write};
 use crate::pipeline::middle::core::node::walk::{self, Child};
-use crate::pipeline::middle::core::node::RelKind;
+use crate::pipeline::middle::core::node::{Arms, RelKind, SetOpKind};
 use crate::pipeline::middle::core::refuse::{self, Refusal};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The acts a relation holds: the receipts reachable from it.
 pub(crate) fn acts(arena: &impl Judging, rel: RelId) -> BTreeSet<RelId> {
@@ -85,20 +86,34 @@ pub(crate) fn born_locators(arena: &impl Judging, rel: RelId) -> Vec<PassengerId
 
 /// A program as its statement performs it, decided once when the statement
 /// freezes: its acts in the order evaluation reaches them
-/// ([`evaluation_order`]), the run each belongs to, and each run's bracket.
+/// ([`program`]), the run each belongs to, and each run's bracket.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Program {
     result: RelId,
     acts: Vec<ProgramAct>,
     runs: Vec<ProgramRun>,
+    pure_session: bool,
 }
 
 impl Program {
-    /// The relation the statement returns.
     pub(crate) fn result(&self) -> RelId {
         self.result
     }
-    /// The acts, in program order.
+    /// Whether the program is pure session control: every act is a session
+    /// act (`mount!`, `consult!`, `alias!`, …), which the runtime performs
+    /// against the session's own world, and the program computes nothing
+    /// beside them — every relation its result reaches is a receipt, an
+    /// act's own input, or a relation derived from those alone. Such a
+    /// program that demands no connection runs on the session's connection.
+    /// Any other program — one shipping, checking or stopping over data, or
+    /// one holding a session act BESIDE a data computation (`_(x @ 1; 2; 3)
+    /// ~> median:(x) as m, alias!("main", "M")(*) |> (m)`) — is user data
+    /// and takes the query default: the data computes where the query alone
+    /// would, and the session act still acts on the catalog from there
+    /// (materialization-law: Connection attribution).
+    pub(crate) fn pure_session_control(&self) -> bool {
+        self.pure_session
+    }
     pub(crate) fn acts(&self) -> &[ProgramAct] {
         &self.acts
     }
@@ -119,11 +134,9 @@ pub(crate) struct ProgramAct {
 }
 
 impl ProgramAct {
-    /// The receipt that holds the act.
     pub(crate) fn receipt(&self) -> RelId {
         self.receipt
     }
-    /// The run the act belongs to.
     pub(crate) fn run(&self) -> usize {
         self.run
     }
@@ -163,14 +176,14 @@ impl ProgramRun {
 /// to the session's world, which the run's bracket could not roll back with
 /// the write.
 pub(crate) fn program(arena: &impl Judging, result: RelId) -> Result<Program, Refusal> {
-    let receipts = evaluation_order(arena, result)?;
-    let run_of = implicit_runs(arena, result, &receipts);
-    let count = run_of.iter().max().map_or(1, |r| r + 1);
+    let (receipts, run_of): (Vec<RelId>, Vec<usize>) = sequence(arena, result)?.into_iter().unzip();
+    let count = run_of.last().map_or(1, |r| r + 1);
     let held = |r: &RelId| match arena.rel(*r).kind() {
         RelKind::Receipt { act, .. } => Some(act),
         _ => None,
     };
     let mut runs = Vec::with_capacity(count);
+    let mut every_act_session = !receipts.is_empty();
     for run in 0..count {
         let writes: Vec<&Write> =
             receipts.iter().zip(&run_of).filter(|(_, k)| **k == run).filter_map(|(r, _)| held(r)).map(|a| a.write()).collect();
@@ -178,8 +191,20 @@ pub(crate) fn program(arena: &impl Judging, result: RelId) -> Result<Program, Re
         if session && writes.iter().any(|w| matches!(w, Write::Rows { .. } | Write::Object(_))) {
             return Err(refuse::outside("a run holding a session act beside a data write"));
         }
+        every_act_session &= writes.iter().all(|w| matches!(w, Write::Session { .. }));
         runs.push(ProgramRun { bracketed: !session });
     }
+    // A relation the result reaches that no act reaches is the program's
+    // own computation; it is user data when it is a source (a literal, a
+    // read, a function, a served relation), and only a derivation of the
+    // acts' receipts when every such relation has a relation child.
+    let from_acts = walk::reachable(arena, &receipts.iter().map(|r| Child::Rel(*r)).collect::<Vec<_>>()).rels;
+    let beside_the_acts = walk::reachable(arena, &[Child::Rel(result)])
+        .rels
+        .into_iter()
+        .filter(|r| !from_acts.contains(r))
+        .any(|r| !walk::of_rel(arena, arena.rel(r).kind()).iter().any(|c| matches!(c, Child::Rel(_))));
+    let pure_session = every_act_session && !beside_the_acts;
     let inputs: BTreeSet<RelId> = receipts.iter().filter_map(held).flat_map(|a| a.inputs().iter().copied()).collect();
     let mut out = Vec::with_capacity(receipts.len());
     for (index, r) in receipts.iter().enumerate() {
@@ -200,93 +225,245 @@ pub(crate) fn program(arena: &impl Judging, result: RelId) -> Result<Program, Re
             reads,
         });
     }
-    Ok(Program { result, acts: out, runs })
+    Ok(Program {
+        result,
+        acts: out,
+        runs,
+        pure_session,
+    })
 }
 
-/// The acts under `result` in the order evaluation reaches them (EVERY
-/// OCCURRENCE EFFECTUATES; SET-AT-A-TIME): every node's children in the order
-/// they are written (a run's members left to right, a pipe's input before
-/// its stage, a union's arms left to right, a family's clauses in definition
-/// order, a local binding where it is read), and an act after every relation
-/// it reads. A node reached twice is evaluated where it is first reached.
-/// Where two operands of one call hold acts, the law does not say whose
-/// happen first: PIPE SUBSTITUTION makes the piped spelling the direct one,
-/// and left to right reads differently in each; that refuses.
-fn evaluation_order(arena: &impl Judging, result: RelId) -> Result<Vec<RelId>, Refusal> {
-    let mut order = Vec::new();
+/// Where a relation stands toward its statement's run sequence (THE
+/// IMPLICIT RUN).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Position {
+    /// In the run sequence: a written `;` standing here opens a new run.
+    Sequence,
+    /// Composed into one run: beside another operand that holds an act, or
+    /// consumed by an act that transacts. A `;` standing here keeps the run
+    /// around it.
+    Enclosed,
+}
+
+/// One step of the walk that sequences a statement's acts.
+enum Visit {
+    Enter(Child, Position),
+    Leave(RelId),
+    /// The seam of a written `;` in the run sequence, between its arms.
+    Seam,
+}
+
+/// The acts under `result` in the order evaluation reaches them, each with
+/// the run it belongs to.
+///
+/// ORDER (EVERY OCCURRENCE EFFECTUATES; SET-AT-A-TIME): every node's
+/// children in the order they are written (a run's members left to right, a
+/// pipe's input before its stage, a union's arms left to right, a family's
+/// clauses in definition order, a local binding where it is read), and an
+/// act after every relation it reads. A node reached twice is evaluated
+/// where it is first reached. Where two operands of one call hold acts, the
+/// law does not say whose happen first: PIPE SUBSTITUTION makes the piped
+/// spelling the direct one, and left to right reads differently in each;
+/// that refuses.
+///
+/// RUNS: an act belongs to the run the seams evaluation has passed open. A
+/// written `;` standing in the run sequence is a seam between its arms
+/// ([`position`]); a seam after a run holding no act opens nothing.
+fn sequence(arena: &impl Judging, result: RelId) -> Result<Vec<(RelId, usize)>, Refusal> {
+    let holders = holders(arena, result);
+    let holds = |r: RelId| holders.contains(&Child::Rel(r));
+    let reached: std::cell::RefCell<BTreeMap<RelId, std::rc::Rc<BTreeSet<RelId>>>> = Default::default();
+    let held = |r: RelId| {
+        if !holds(r) {
+            return std::rc::Rc::default();
+        }
+        std::rc::Rc::clone(reached.borrow_mut().entry(r).or_insert_with(|| std::rc::Rc::new(acts(arena, r))))
+    };
+    let mut order: Vec<(RelId, usize)> = Vec::new();
+    let mut run = 0;
+    let mut run_holds = false;
     let mut seen = walk::Reach::default();
-    let mut pending = vec![(Child::Rel(result), false)];
-    while let Some((node, expanded)) = pending.pop() {
-        if expanded {
-            if let Child::Rel(r) = node {
+    let mut pending = vec![Visit::Enter(Child::Rel(result), Position::Sequence)];
+    while let Some(visit) = pending.pop() {
+        let (node, at) = match visit {
+            Visit::Seam => {
+                if run_holds {
+                    run += 1;
+                    run_holds = false;
+                }
+                continue;
+            }
+            Visit::Leave(r) => {
                 if let RelKind::Receipt { act, .. } = arena.rel(r).kind() {
                     let operands: BTreeSet<RelId> = act.source().into_iter().chain(act.inputs().iter().copied()).collect();
-                    if operands.iter().filter(|o| !acts(arena, **o).is_empty()).count() > 1 {
+                    if operands.iter().filter(|o| holds(**o)).count() > 1 {
                         return Err(refuse::unruled(
                             "the order in which the acts held by two operands of one call happen",
                         ));
                     }
-                    order.push(r);
+                    order.push((r, run));
+                    run_holds = true;
                 }
+                continue;
             }
-            continue;
-        }
+            Visit::Enter(node, at) => (node, at),
+        };
         let first = match node {
             Child::Rel(r) => seen.rels.insert(r),
             Child::Expr(e) => seen.exprs.insert(e),
             Child::Truth(t) => seen.truths.insert(t),
         };
+        if !first {
+            continue;
+        }
+        let Child::Rel(r) = node else {
+            // A value or a condition is an enclosed position (THE EFFECT
+            // FENCE).
+            pending.extend(walk::of(arena, node).into_iter().rev().map(|c| Visit::Enter(c, Position::Enclosed)));
+            continue;
+        };
+        let kind = arena.rel(r).kind();
         // A read of a created object is evaluated where it is reached, so
         // the act creating the object must be complete by then.
-        if let (true, Child::Rel(r)) = (first, node) {
-            if let RelKind::Read {
-                source: crate::pipeline::middle::core::node::ReadSource::Created { receipt, name, .. },
-                ..
-            } = arena.rel(r).kind()
-            {
-                if !order.contains(receipt) {
-                    return Err(refuse::table(name.as_str()));
-                }
+        if let RelKind::Read {
+            source: crate::pipeline::middle::core::node::ReadSource::Created { receipt, name, .. },
+            ..
+        } = kind
+        {
+            if !order.iter().any(|(done, _)| done == receipt) {
+                return Err(refuse::table(name.as_str()));
             }
         }
-        if first {
-            pending.push((node, true));
-            pending.extend(walk::of(arena, node).into_iter().rev().map(|c| (c, false)));
+        pending.push(Visit::Leave(r));
+        let seam = matches!(
+            kind,
+            RelKind::SetOp {
+                op: SetOpKind::Corresponding,
+                arms: Arms::Written,
+                ..
+            }
+        ) && at == Position::Sequence;
+        let children = walk::of_rel(arena, kind);
+        for (k, child) in children.iter().enumerate().rev() {
+            let placed = match child {
+                Child::Rel(c) => position(kind, *c, at, &held),
+                Child::Expr(_) | Child::Truth(_) => Position::Enclosed,
+            };
+            pending.push(Visit::Enter(*child, placed));
+            // A union's children are its arms, left then right.
+            if seam && k == 1 {
+                pending.push(Visit::Seam);
+            }
         }
     }
     Ok(order)
 }
 
-/// THE IMPLICIT RUN: the arms of the union the statement's result is,
-/// through the stages after it, each open a run; an act no arm holds runs
-/// in the last.
-fn implicit_runs(arena: &impl Judging, result: RelId, acts: &[RelId]) -> Vec<usize> {
-    let mut top = result;
-    loop {
-        match arena.rel(top).kind() {
-            RelKind::Pipe { input, .. } | RelKind::Order { input, .. } => top = *input,
-            RelKind::Run(run) if run.quals().len() == 1 => match run.quals().first() {
-                Some(crate::pipeline::middle::core::node::Qual::Member(m)) => top = m.rel(),
-                _ => break,
-            },
-            _ => break,
+/// Where `child`, a relation `kind` reads, stands when the relation stands
+/// `at` (THE IMPLICIT RUN; TERMINAL DISPOSITIONS AND ASSERTION).
+///
+/// A stage stands its input where it stands. An operand beside another
+/// operand holding an act it does not itself hold is enclosed, `,` being
+/// one run; beside pure operands, or operands that reach only its own acts
+/// (a read of its receipt, as the unwrap pipe's drill is), it keeps its
+/// position. A written `;` keeps both arms where it
+/// stands, and in the run sequence their seam opens a run. The clauses of
+/// one definition are one run. A directive that transacts encloses what it
+/// consumes; one that does not (`stdout!`, `exit!`, `returning!`,
+/// `returning_other!`) leaves it where it stands. A rule's invocation
+/// encloses its relation actuals, and its ledger stands where the
+/// invocation does unless an actual holds an act, the body then consuming
+/// what the actual produced. Every other relation encloses what it reads.
+///
+/// The law rules `,` and `;` alone. The rest is unruled; the answers in
+/// force: a `;` under an effectful `,` or
+/// piped into a directive that transacts, the clauses and same-label arms
+/// of one definition, and `|;|`, `||` and `-` between effects each compose
+/// one run; `stdout!`, `exit!`, `returning!` and `returning_other!` do not
+/// merge their input's runs.
+fn position(kind: &RelKind, child: RelId, at: Position, held: &impl Fn(RelId) -> std::rc::Rc<BTreeSet<RelId>>) -> Position {
+    let beside = |operands: Vec<RelId>| {
+        let own = held(child);
+        if operands.into_iter().any(|o| o != child && !held(o).is_subset(&own)) {
+            Position::Enclosed
+        } else {
+            at
         }
-    }
-    let mut arms = Vec::new();
-    let mut pending = vec![top];
-    while let Some(r) = pending.pop() {
-        match arena.rel(r).kind() {
-            RelKind::SetOp { left, right, .. } => {
-                pending.push(*right);
-                pending.push(*left);
+    };
+    match kind {
+        RelKind::Read { .. }
+        | RelKind::Pipe { .. }
+        | RelKind::Order { .. }
+        | RelKind::Meta { .. }
+        | RelKind::Witnessed { .. }
+        | RelKind::Unnest { .. } => at,
+        RelKind::Run(run) => beside(run.members().map(|m| m.rel()).collect()),
+        RelKind::SetOp {
+            arms: Arms::Clauses, ..
+        } => Position::Enclosed,
+        RelKind::SetOp {
+            op: SetOpKind::Corresponding,
+            arms: Arms::Written,
+            ..
+        } => at,
+        RelKind::SetOp {
+            left,
+            right,
+            op: SetOpKind::Positional | SetOpKind::Smart,
+            arms: Arms::Written,
+            ..
+        }
+        | RelKind::Minus { left, right, .. } => beside(vec![*left, *right]),
+        RelKind::Receipt { act, cells, .. } => match act.standing() {
+            Standing::Directive { transacts: true } => Position::Enclosed,
+            Standing::Directive { transacts: false } => beside(
+                act.reads()
+                    .into_iter()
+                    .chain(cells.iter().filter_map(|c| match c {
+                        effect::ReceiptCell::Interior(r) => Some(*r),
+                        effect::ReceiptCell::Const(_) => None,
+                    }))
+                    .collect(),
+            ),
+            Standing::Invocation { inputs } => {
+                if inputs.contains(&child) || inputs.iter().any(|i| !held(*i).is_empty()) {
+                    Position::Enclosed
+                } else {
+                    at
+                }
             }
-            _ => arms.push(r),
+        },
+        RelKind::Lit { .. } | RelKind::Family { .. } | RelKind::Fix(_) | RelKind::Apply { .. } => Position::Enclosed,
+    }
+}
+
+/// The nodes under `root` from which an act is reachable.
+fn holders(arena: &impl Judging, root: RelId) -> BTreeSet<Child> {
+    let mut parents: BTreeMap<Child, Vec<Child>> = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    let mut found = Vec::new();
+    let mut pending = vec![Child::Rel(root)];
+    while let Some(node) = pending.pop() {
+        if !seen.insert(node) {
+            continue;
+        }
+        if let Child::Rel(r) = node {
+            if matches!(arena.rel(r).kind(), RelKind::Receipt { .. }) {
+                found.push(node);
+            }
+        }
+        for child in walk::of(arena, node) {
+            parents.entry(child).or_default().push(node);
+            pending.push(child);
         }
     }
-    let reaches: Vec<BTreeSet<RelId>> = arms.iter().map(|a| walk::reachable(arena, &[Child::Rel(*a)]).rels.into_iter().collect()).collect();
-    acts.iter()
-        .map(|act| reaches.iter().position(|r| r.contains(act)).unwrap_or(arms.len().saturating_sub(1)))
-        .collect()
+    let mut holders = BTreeSet::new();
+    while let Some(node) = found.pop() {
+        if holders.insert(node) {
+            found.extend(parents.get(&node).into_iter().flatten().copied());
+        }
+    }
+    holders
 }
 
 /// The reads among `reads` that a creation's session object will shadow

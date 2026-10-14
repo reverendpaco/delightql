@@ -33,8 +33,8 @@ pub use config::GeneratorConfig;
 pub use dialect::{DocumentNumberCategory, RowClauseStyle, SqlDialect};
 pub use errors::GeneratorError;
 
-/// [`baptise_statements`] for statements whose name status their producer
-/// decided (`names::baptism::baptise_decided`).
+/// Baptise statements whose name status their producer decided
+/// (`names::baptism::baptise_decided`).
 pub(crate) fn baptise_statements_decided<'registry>(
     identities: &'registry crate::names::Registry,
     statements: &[&SqlStatement],

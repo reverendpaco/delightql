@@ -343,12 +343,10 @@ pub(super) fn register_sys_format_table(
 /// It stays a curated, explicitly-enumerated entity (not the raw introspected
 /// twin) so the exposure is DEFAULT-DENY: a column added to the physical table
 /// later is NOT surfaced unless deliberately added here — the structural belt
-/// to the policy's suspenders. The resolver guard in registry.rs makes these
-/// registered attributes authoritative for bootstrap (connection_id==1)
-/// tables. The raw introspected `connection` entity (cartridge 1) is left
-/// orphaned; the `catalog` diagnostic dedups by name, so this activation
-/// clears its warning. Own cartridge so no bulk activation sweeps it into bare
-/// `sys`.
+/// to the policy's suspenders. The raw introspected `connection` entity
+/// (cartridge 1) is left orphaned; the `catalog` diagnostic dedups by name, so
+/// this activation clears its warning. Own cartridge so no bulk activation
+/// sweeps it into bare `sys`.
 pub(super) fn register_sys_connection_table(
     bootstrap_conn: &Connection,
     bootstrap_conn_id: i64,
@@ -565,7 +563,7 @@ pub(super) fn register_sys_ns_namespace_table(
     bootstrap_conn: &Connection,
     bootstrap_conn_id: i64,
 ) -> Result<()> {
-    // Exactly the columns namespace(*) has always shown. Mount identity is
+    // The public columns only. Mount identity is
     // deliberately absent HERE — it lives in its own curated relation below,
     // not as columns grafted onto namespace.
     register_curated_sys_ns_table(

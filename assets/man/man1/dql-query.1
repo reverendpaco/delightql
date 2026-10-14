@@ -22,7 +22,12 @@ the file named by
 .IP \(bu 3
 standard input, when stdin is not a terminal;
 .IP \(bu 3
-otherwise an interactive REPL is started.
+otherwise an interactive REPL is started. In the REPL, Enter adds a
+line to the query and an empty line runs it;
+.B ".multiline off"
+makes Enter run each line, and
+.B .help
+lists the commands and keys.
 .PP
 The stdin path reads
 .B until EOF
@@ -31,9 +36,15 @@ the escape hatches) is printed to stderr before the read, so a
 harness whose pipe never delivers EOF has its diagnosis in the
 captured stderr. Stdout stays reserved for results.
 .PP
-A file (or stdin) may contain multiple statements (with
-.BR \-\-sequential ).
-They execute in order; the
+One query may span several lines; it is still one statement. Several
+statements are a
+.IR sequence ,
+and a sequence runs only when its first nonblank line is
+.BR "#!dql query-sequence" ,
+or with
+.BR \-\-sequential ;
+otherwise text holding two statements is refused.
+A sequence's statements execute in order, each on its own lines; the
 .B final
 statement's result is what is returned \(em earlier statements execute
 for their effects (mounts, consults, writes), not their output.
@@ -50,34 +61,24 @@ of
 means stdin.
 .TP
 .B \-\-sequential
-Execute multiple queries sequentially (for files with multiple
-queries).
-.TP
-.BI \-\-attach " ATTACH"
-Attach an external database.
+Execute multiple queries sequentially, for a file of queries that does
+not begin with the
+.B "#!dql query-sequence"
+line; a file that does takes this road without the flag.
 .SS Compilation
 .TP
 .BI \-\-to " STAGE"
 Inspect instead of executing. Every value but
 .B results
-(the default, the executing road) is an INSPECTION. Stages, in pipeline
-order:
-.BR cst ,
-.BR ast\-unresolved ,
-.BR ast\-resolved ,
-.BR ast\-refined ,
-.BR ast\-sql ,
+(the default, the executing road) is an INSPECTION. Stages:
 .BR sql ,
 .B results
 (default),
 .BR fingerprint ,
-.BR hash ,
-.BR totalhash .
-.RB ( recursion\-depth
-is deprecated; use sys::execution.stack(*) instead.)
+.BR hash .
 .IP
-A compile stage renders the statement's representation and executes
-nothing. A digest stage runs the statement only if the compiler classifies
+The sql stage renders the statement's SQL and executes nothing. A
+digest stage runs the statement only if the compiler classifies
 it effect-free and prints a digest of its result; a statement that would
 execute an effect \(em a DML or DDL directive, a run, a session
 directive such as
@@ -93,13 +94,13 @@ format:
 .IP
 .B hash
 prints a column-name-independent data hash;
-.B totalhash
-includes column names;
 .B fingerprint
 prints result-fingerprint JSON for semantic comparison, naming the digest
 version in its
 .I digest
-field. The same three digests are available as
+field; its
+.I tablehash
+includes column names. The same two digests are available as
 .B \-f
 formats on the executing road.
 .IP
@@ -124,10 +125,8 @@ marks an unnamed anonymous-table cell). Printed headings and generated
 SQL show the drawn spelling, so they differ between two runs of the same
 query whenever the result holds one. This is deliberate: nothing may
 depend on an invented name. The digests do not move:
-.B totalhash
-and
 .B fingerprint
-read each invented column as
+reads each invented column as
 .IR <mint:N> ,
 numbering the invented columns of the heading left to right, and
 .B hash
@@ -157,10 +156,6 @@ escaped as \en. Use
 for readable multi-line SQL, or
 .B \-n
 to drop the header.
-.TP
-.BI \-\-dialect " DIALECT"
-Target dialect for the generated SQL. See
-.BR dql (1).
 .SS Output
 .TP
 .BI \-f ", " \-\-format " FORMAT"
@@ -175,7 +170,6 @@ Output format. One of
 .BR raw ,
 and the digests
 .BR hash ,
-.BR totalhash ,
 .BR fingerprint .
 The default is tab-separated values with a header row. A digest format
 prints one machine value for the executed result \(em the statement runs,
@@ -252,15 +246,22 @@ prints one
 .I column = value
 line per value with a blank line between rows.
 .B raw
-is byte-faithful extraction of exactly ONE column: cell bytes are
-written verbatim with no separators (a separator would corrupt binary
-data), NULL writes zero bytes, and rows concatenate as a byte stream.
-Multi-column results are refused. Writing raw bytes to a terminal
-prints a warning on stderr (control sequences pass through verbatim);
-raw is intended for pipes and files \(em it is the one output path
-that never converts bytes to text. With
-.BR \-\-to " sql"
-it instead prints the bare compile artifact with a trailing newline.
+writes every cell of every row, in order, with nothing added: no
+separator between columns or rows and no newline at the end; NULL
+writes zero bytes. Every byte comes from the query, so a separator is
+one the query projects, for example
+.BR "|> (name, char:(10))"
+for one name per line. Writing raw bytes to a terminal prints a warning
+on stderr (control sequences pass through verbatim); raw is intended
+for pipes and files \(em it is the one output path that never converts
+bytes to text. With
+.B \-\-to
+.BR sql ,
+.BR hash ,
+or
+.B fingerprint
+it instead prints the bare artifact or digest, again with
+nothing after it.
 .TP
 .B \-n, \-\-no\-headers
 Suppress the header row.
@@ -272,18 +273,12 @@ interactive mode; no effect on query output paths.
 .B \-\-no\-sanitize
 Disable output sanitization (allows raw terminal control sequences
 through).
-.TP
-.BI \-\-highlights " FILE"
-Path to a highlights.scm file.
-.TP
-.BI \-\-theme " FILE"
-Path to a theme file.
 .SS Database
 .TP
 .BI \-\-db " DATABASE"
 SQLite database file. Optional; default is an in-memory database.
 .TP
-.B \-\-make\-new\-db\-if\-missing
+.B \-\-create\-db
 Create the
 .B \-\-db
 file if it does not exist. Without this flag a missing file is a
@@ -293,19 +288,7 @@ itself \(em it also works with bare
 .B dql
 to start the REPL on a fresh database (see
 .BR dql (1)).
-.SS Instrumentation and gates
-.TP
-.BI \-\-debug " OPTS"
-Debug options, comma-separated.
-.TP
-.BI \-\-danger " HIERARCHY=STATE"
-Open a danger gate for this session. STATE is ON, OFF, ALLOW, or 1\-9.
-Example:
-.BR "\-\-danger cardinality/cartesian=ON" .
-.TP
-.BI \-\-config " HIERARCHY=STATE"
-Set a config for this session. Same STATE grammar as
-.BR \-\-danger .
+.SS Error records
 .TP
 .BI \-\-error\-prefix " PREFIX"
 See
@@ -317,8 +300,11 @@ Re-run a recorded interactive session through the real prompt.
 .I SCRIPT
 is a
 .B replay\-script.<MS>
-file the REPL writes at exit (one block per input, headed
-.BR "# <id> <kind>" );
+file (one block per input, headed
+.BR "# <id> <kind>" ),
+from a bug report or written at exit into the directory
+.B DQL_STATE_DIR
+names;
 .I TARBALL
 is a
 .B bug\-<MS>.tgz
@@ -332,8 +318,11 @@ The driver spawns
 .B dql
 on a pseudo\-terminal, types each dot command and pastes each block,
 and waits for the prompt between keystrokes. The child's terminal output
-is shown verbatim, the child writes its own session files, and the exit
-status is the child's. Conflicts with
+is shown verbatim, the child writes its own session files only into the
+directory
+.B DQL_STATE_DIR
+names and never asks at exit, and the exit status is the child's.
+Conflicts with
 .I QUERY
 and
 .BR \-\-file .
@@ -355,7 +344,7 @@ for the full story.
 .SH EXAMPLES
 .EX
 $ dql query --db app.db 'users(*), age > 30 |> (id, first_name)'
-$ echo 'users(*) ~> count:(*)' | dql query --db app.db
+$ echo 'users(*) ~> count:(*) as n' | dql query --db app.db   # as: a stable heading
 $ dql query --db app.db --to sql -f list 'users(*), age > 30'
 $ dql query --db app.db --to hash 'orders(*)'   # inspect: a pure query's data hash
 $ dql query --db app.db -f hash 'rows(*) |> insert!(t(*))(*)'  # execute, then digest

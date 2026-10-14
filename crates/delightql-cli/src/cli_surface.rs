@@ -9,13 +9,13 @@
 //! NON-INTERACTIVE surface only.
 //!
 //! Commands and options are introspected from the LIVE clap tree —
-//! they structurally cannot drift from what the binary accepts. Two
+//! they structurally cannot drift from what the binary accepts. A hidden
+//! command, option or value is accepted but not surface, so it has no row. Two
 //! kinds of rows are enriched by hand, each from the same source its
 //! parser uses (still one upstream):
 //! - option VALUES for custom-parser flags (`-f` from
-//!   `OutputFormat::all_formats()`, `--dialect` from the family list
-//!   `is_known_dialect_family` accepts) — clap only exposes
-//!   possible-values for ValueEnum args;
+//!   `OutputFormat::all_formats()`) — clap only exposes possible-values
+//!   for ValueEnum args;
 //! - class/grade: the declaration is a design ruling, not
 //!   introspectable. This module IS the declaration-of-record for
 //!   enumerable surfaces; a separate inventory table covers
@@ -23,9 +23,8 @@
 //!
 //! Construction cadence is deliberately explicit: `connection::open_handle`
 //! calls `attach` synchronously, so this database is built and mounted once
-//! per CLI handle, before that handle is returned. The wrapper owns the
-//! tempfile for the handle's whole lifetime; subsequent sessions and relays
-//! reuse the mount. Commands that never open a DQL handle pay no surface cost.
+//! per CLI handle, before that handle is returned. Subsequent sessions and
+//! relays reuse the mount. Commands that never open a DQL handle pay no surface cost.
 
 use anyhow::Result;
 use clap::CommandFactory;
@@ -95,6 +94,9 @@ fn walk_command(cmd: &clap::Command, parent: Option<&str>, surface: &mut Surface
         if matches!(arg.get_id().as_str(), "help" | "version") {
             continue;
         }
+        if arg.is_hide_set() {
+            continue;
+        }
         let Some(long) = arg.get_long() else {
             continue; // positionals live in the command summary/man page
         };
@@ -115,7 +117,11 @@ fn walk_command(cmd: &clap::Command, parent: Option<&str>, surface: &mut Surface
             summary: arg.get_help().map(|s| s.to_string()).unwrap_or_default(),
         });
         // ValueEnum args expose their vocabulary; record it.
-        for pv in arg.get_possible_values() {
+        for pv in arg
+            .get_possible_values()
+            .iter()
+            .filter(|pv| !pv.is_hide_set())
+        {
             surface.option_values.push((
                 name.clone(),
                 format!("--{}", long),
@@ -137,12 +143,13 @@ fn walk_command(cmd: &clap::Command, parent: Option<&str>, surface: &mut Surface
     }
 }
 
-/// Custom-parser flags (`-f`, `--dialect`, `--to` values' classes):
-/// values from the same functions their parsers consult, classes per
-/// the ratified porcelain declaration.
+/// Custom-parser flags (`-f`, `--to` values' classes): values from the
+/// same functions their parsers consult, classes per the ratified
+/// porcelain declaration.
 fn enrich_option_values(surface: &mut Surface) {
     // -f formats: table/box/list are porcelain (pretty at will); raw is
-    // frozen plumbing (byte-preservation exit); csv/tsv/json/jsonl are
+    // frozen plumbing (byte-preservation exit: every cell, nothing
+    // added); csv/tsv/json/jsonl are
     // versioned plumbing (machine formats, additive-only changes).
     for fmt in crate::output_format::OutputFormat::all_formats() {
         let (class, grade) = match *fmt {
@@ -150,7 +157,7 @@ fn enrich_option_values(surface: &mut Surface) {
             "raw" => (Some("plumbing"), Some("frozen")),
             // The digests: the same frozen plumbing as the `--to` stages
             // that print them for a pure statement.
-            "hash" | "totalhash" | "fingerprint" => (Some("plumbing"), Some("frozen")),
+            "hash" | "fingerprint" => (Some("plumbing"), Some("frozen")),
             _ => (Some("plumbing"), Some("versioned")), // json, jsonl, csv, tsv
         };
         surface.option_values.push((
@@ -162,35 +169,16 @@ fn enrich_option_values(surface: &mut Surface) {
             grade.map(String::from),
         ));
     }
-    // --dialect families (aliases included) — what parse_dialect accepts.
-    for d in [
-        "sqlite",
-        "postgres",
-        "postgresql",
-        "mysql",
-        "sqlserver",
-        "duckdb",
-    ] {
-        debug_assert!(delightql_core::is_known_dialect_family(d));
-        surface.option_values.push((
-            "dql".to_string(),
-            "--dialect".to_string(),
-            d.to_string(),
-            None,
-            None,
-            None,
-        ));
-    }
-    // --to stages already introspected (ValueEnum); stamp the ruled
+    // --to stages already introspected (ValueEnum); stamp the
     // classes onto the hash/artifact stages.
     for v in surface.option_values.iter_mut() {
         if v.1 == "--to" {
             match v.2.as_str() {
-                "hash" | "totalhash" | "fingerprint" => {
+                "hash" | "fingerprint" => {
                     v.4 = Some("plumbing".to_string());
                     v.5 = Some("frozen".to_string());
                 }
-                "sql" | "ast-unresolved" | "ast-resolved" | "ast-refined" | "ast-sql" | "cst" => {
+                "sql" => {
                     v.4 = Some("porcelain+semantic-warranty".to_string());
                 }
                 _ => {}
@@ -201,11 +189,6 @@ fn enrich_option_values(surface: &mut Surface) {
 
 fn seed_envs(surface: &mut Surface) {
     let envs: &[(&str, &str, Option<&str>)] = &[
-        (
-            "DQL_DIALECT",
-            "Target SQL dialect override; unknown values refuse at startup",
-            Some("--dialect"),
-        ),
         (
             "DQL_FORMAT",
             "Default output format when -f is absent",
@@ -218,8 +201,13 @@ fn seed_envs(surface: &mut Surface) {
         ),
         (
             "NO_COLOR",
-            "Color auto-detection yields no color (no-color.org); explicit --color wins",
+            "dql format's color auto-detection yields no color (no-color.org); an explicit dql format --color wins",
             Some("--color"),
+        ),
+        (
+            "DQL_STATE_DIR",
+            "Directory for the session files (error log, context, replay script); naming it is the consent to write them there",
+            None,
         ),
     ];
     for (name, effect, flag) in envs {
@@ -391,6 +379,34 @@ pub fn attach(mut inner: Box<dyn DqlHandle>) -> Result<Box<dyn DqlHandle>> {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    /// A hidden command, option or value has no row, and the session-file
+    /// variable has one.
+    #[test]
+    fn hidden_surface_has_no_row() {
+        let surface = build();
+        for (name, ..) in &surface.commands {
+            assert!(
+                !["tools", "jstruct", "csvstruct", "filemunge", "server"].contains(&name.as_str()),
+                "{name} has a command row"
+            );
+            assert!(!name.starts_with("__"), "{name} has a command row");
+        }
+        assert!(surface.options.iter().all(|option| option.long != "--via"));
+        for (_, option, value, ..) in &surface.option_values {
+            assert!(
+                !(option == "--to" && ["cst", "ast-unresolved", "graph"].contains(&value.as_str())),
+                "--to {value} has a row"
+            );
+            assert!(option != "--dialect", "the retired --dialect has a row");
+        }
+        assert!(surface.options.iter().all(|option| option.long != "--dialect"));
+        assert!(surface.envs.iter().all(|(name, ..)| name != "DQL_DIALECT"));
+        assert!(surface
+            .envs
+            .iter()
+            .any(|(name, ..)| name == "DQL_STATE_DIR"));
+    }
 
     /// Measurement-only: timing is reported, never asserted. This isolates
     /// the live-Clap traversal plus in-memory SQLite creation, serialization, and

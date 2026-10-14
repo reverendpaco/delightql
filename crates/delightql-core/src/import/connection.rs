@@ -126,10 +126,76 @@ pub fn register_connection(
     Ok(conn.last_insert_rowid() as i32)
 }
 
+/// Register a LIVE SESSION's connection: a row of its own, always. A
+/// session this host opened is never another session's row, whatever
+/// resource it reaches — two sessions to one database are two
+/// connections, each with its own temporary objects, options and
+/// transaction — so this never deduplicates by identity or spelling. The
+/// identity is recorded as the resource's, for the catalog to show and for
+/// a same-namespace re-mount to recognize. The credential guard of
+/// [`register_connection`] applies unchanged.
+pub fn register_live_connection(
+    conn: &Connection,
+    resource_uri: &str,
+    mechanism: &str,
+    identity: Option<&str>,
+    connection_type: i32,
+    description: &str,
+) -> Result<i32> {
+    if resource_uri_embeds_credentials(resource_uri) {
+        anyhow::bail!(
+            "connection resource_uri must not embed credentials — a password in \
+             the URL would persist into the connection catalog and every dedup \
+             query. Source it from the environment (e.g. PGPASSWORD) instead."
+        );
+    }
+    conn.execute(
+        "INSERT INTO connection (resource_uri, mechanism, identity, connection_type, description)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![resource_uri, mechanism, identity, connection_type, description],
+    )?;
+    Ok(conn.last_insert_rowid() as i32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::bootstrap;
+
+    /// Two live sessions to one resource are two rows: the identity is
+    /// recorded, never folded.
+    #[test]
+    fn a_live_session_is_never_another_sessions_row() {
+        let conn = Connection::open_in_memory().unwrap();
+        bootstrap::initialize_bootstrap_db(&conn).unwrap();
+        let first = register_live_connection(
+            &conn,
+            "postgres://host/db",
+            "fatboy",
+            Some("pg-system-id:1/db:db"),
+            3,
+            "first session",
+        )
+        .unwrap();
+        let second = register_live_connection(
+            &conn,
+            "postgres://host/db",
+            "fatboy",
+            Some("pg-system-id:1/db:db"),
+            3,
+            "second session",
+        )
+        .unwrap();
+        assert_ne!(first, second, "a second live session to the same resource folded into the first's row");
+        let identities: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM connection WHERE identity = 'pg-system-id:1/db:db'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(identities, 2, "both rows record the resource identity");
+    }
 
     #[test]
     fn credential_detection_rejects_only_passwords() {

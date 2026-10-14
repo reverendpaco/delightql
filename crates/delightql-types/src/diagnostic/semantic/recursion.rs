@@ -22,9 +22,10 @@ pub enum Recursion {
     LimitBound { message: String },
 
     /// Renames and constraints on the self-reference ('c(m)' inside c's own
-    /// definition) do not bind inside a recursive definition yet — refused
+    /// definition) do not bind inside a recursive definition — refused
     /// rather than returning wrong results. Use glob binding 'c(*)' and
-    /// rename or filter in a pipe stage. RECURSION-CONTRACT.md B2.
+    /// rename or filter in a pipe stage. recursion-contract-law:
+    /// THE FRONTIER BINDS BY ITS OWN HEADING.
     #[leaf("argumentative_binding", class = Syntax, summary = "Argumentative binding on a recursive self-reference.")]
     #[error("Validation error: {message}")]
     ArgumentativeBinding { message: String },
@@ -35,7 +36,7 @@ pub enum Recursion {
     /// left to right, so the anchor comes first: every recursive definition
     /// has at least one base clause, and every base clause precedes the
     /// recursive ones. Put the base (non-recursive) clause first.
-    /// SEMANTICS/recursion-contract-law.md, THE ANCHOR COMES FIRST.
+    /// recursion-contract-law: THE ANCHOR COMES FIRST.
     #[leaf("anchor_first", class = Syntax, summary = "A self-reference stands before any base clause.")]
     #[error("Validation error: {message}")]
     AnchorFirst { message: String },
@@ -44,7 +45,7 @@ pub enum Recursion {
     /// with the same actual, a changed one, or through other value
     /// functions — has no fixpoint to re-enter. Define the relation and
     /// ground the argument instead: `fib(k, v)` as a recursive relation,
-    /// `fib(5, v)` to read the point. SEMANTICS/recursion-contract-law.md,
+    /// `fib(5, v)` to read the point. recursion-contract-law:
     /// RELATION-FORM ONLY.
     #[leaf("function-form", class = Syntax, summary = "A value function recurses.")]
     #[error("Validation error: {message}")]
@@ -54,7 +55,7 @@ pub enum Recursion {
     /// other truth rules — is an existence test with no fixpoint to re-enter,
     /// whether or not it has a base clause. Write the recursion as a
     /// relational rule and test the relation.
-    /// SEMANTICS/recursion-contract-law.md, RELATION-FORM ONLY.
+    /// recursion-contract-law: RELATION-FORM ONLY.
     #[leaf("truth-form", class = Syntax, summary = "A truth rule recurses.")]
     #[error("Validation error: {message}")]
     TruthForm { message: String },
@@ -64,26 +65,18 @@ pub enum Recursion {
     /// definition through another family closes a cycle in the
     /// definition-instance graph. The refusal reports the complete cycle
     /// from either entry point. Break the cycle or combine the state into
-    /// one recursive relation. SEMANTICS/recursion-contract-law.md, NO
+    /// one recursive relation. recursion-contract-law: NO
     /// MUTUAL RECURSION.
     #[leaf("mutual", class = Syntax, summary = "Two or more definitions form a recursion cycle.")]
     #[error("Validation error: {message}")]
     Mutual { message: String },
 
-    /// Clause accumulation is the fixpoint's own operation and uses the
-    /// flavor declared by the recursive target. A union-family operator
-    /// cannot stand inside one recursive member. Finish the fixpoint first,
-    /// then use its result as an ordinary set-operation arm.
-    /// SEMANTICS/recursion-contract-law.md, THE BADGE CHOOSES THE UNION.
-    #[leaf("set_operator", class = Syntax, summary = "A union-family operator appears inside a recursive clause.")]
-    #[error("Validation error: {message}")]
-    SetOperator { message: String },
-
     /// THE BADGE CHOOSES THE UNION: a fixpoint flavor is one claim about the
     /// TARGET, and the target is the whole definition — so every clause of
     /// it wears the same badge. An unbadged clause beside a `%`-badged one
     /// is two claims about one thing. Badge every clause of the target, or
-    /// none of them. RECURSION-CONTRACT.md THE BADGE CHOOSES THE UNION.
+    /// none of them. recursion-contract-law: THE BADGE CHOOSES
+    /// THE UNION.
     #[leaf("mixed_badge", class = Syntax, summary = "Clauses of one target disagree about the fixpoint badge.")]
     #[error("Validation error: {message}")]
     MixedBadge { message: String },
@@ -93,7 +86,7 @@ pub enum Recursion {
     /// self-reference, so there is no unfold for the badge to choose the
     /// union of. Drop the badge; to deduplicate an ordinary definition,
     /// spell the distinct view in the body (`|> %(*)`).
-    /// RECURSION-CONTRACT.md THE BADGE CHOOSES THE UNION.
+    /// recursion-contract-law: THE BADGE CHOOSES THE UNION.
     #[leaf("false_fixpoint", class = Syntax, summary = "A `%` badge on a definition that does not reference itself.")]
     #[error("Validation error: {message}")]
     FalseFixpoint { message: String },
@@ -105,7 +98,7 @@ pub enum Recursion {
     /// State that changes between recursive iterations belongs in the
     /// recursive relation's ordinary columns — a definition that needs n to
     /// become n + 1 carries n as a column instead of calling itself under a
-    /// new actual (SEMANTICS/recursion-contract-law.md, MONOMORPHIC
+    /// new actual (recursion-contract-law: MONOMORPHIC
     /// PARAMETERS).
     #[leaf("parameter-widening", class = Syntax, summary = "A recursive definition's self-reference changed a parameter actual.")]
     #[error("Validation error: {message}")]
@@ -116,7 +109,7 @@ pub enum Recursion {
     /// the values you need as columns of one frontier row instead: the
     /// tupling transformation. fib is the canonical example — two self-calls
     /// become one two-column state, (a, b) stepping to (b, a+b).
-    /// RECURSION-CONTRACT.md N1.
+    /// recursion-contract-law: LINEARITY.
     #[leaf("nonlinear", class = Syntax, summary = "A recursive rule references itself more than once.")]
     #[error("Validation error: {message}")]
     Nonlinear { message: String },
@@ -125,7 +118,8 @@ pub enum Recursion {
     /// a recursive rule never sees. Aggregate after the fixpoint — strata
     /// are textual, so a later pipe stage aggregates the finished recursion
     /// — or carry a running value as a column of the frontier row when the
-    /// aggregation is per-path. RECURSION-CONTRACT.md N3.
+    /// aggregation is per-path. recursion-contract-law: STRATA
+    /// ARE TEXTUAL.
     #[leaf("aggregate", class = Syntax, summary = "Aggregation inside a recursive rule.")]
     #[error("Validation error: {message}")]
     Aggregate { message: String },
@@ -134,7 +128,8 @@ pub enum Recursion {
     /// the definition itself would need the accumulated set — a recursive
     /// rule sees only the previous iteration's rows, as a direct source.
     /// Track visited state in the frontier row (the visited-string idiom),
-    /// or deduplicate/filter after the fixpoint. RECURSION-CONTRACT.md N4.
+    /// or deduplicate/filter after the fixpoint.
+    /// recursion-contract-law: NO SUBQUERY AGAINST THE TARGET.
     #[leaf("self_subquery", class = Syntax, summary = "A recursive rule references itself inside a subquery.")]
     #[error("Validation error: {message}")]
     SelfSubquery { message: String },

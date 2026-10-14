@@ -18,7 +18,7 @@
 pub use delightql_protocol::Handler;
 
 // Re-export QueryHandle — opaque to the CLI
-pub use crate::settings::{BootSettings, BASE_DIRECTORY, DIALECT};
+pub use crate::settings::{BootSettings, BASE_DIRECTORY};
 pub use delightql_protocol::Naming;
 pub use delightql_protocol::QueryHandle;
 
@@ -54,8 +54,49 @@ pub trait DqlHandle: Send {
         Err("observation sessions are not supported by this host".to_string())
     }
 
+    /// `session_with_hooks`, with `settings` stated for this session over
+    /// the host's boot values; each key must be one a session may set. A
+    /// host that runs statements of its own beside its user's states its
+    /// user's dialect here and nowhere else. Default: with no settings this
+    /// is `session_with_hooks`, and a host that cannot state any refuses.
+    fn session_stating(
+        &mut self,
+        hooks: SessionHooks,
+        settings: &[(&str, Option<&str>)],
+    ) -> Result<Box<dyn DqlSession + '_>, String> {
+        if settings.is_empty() {
+            self.session_with_hooks(hooks)
+        } else {
+            Err("this host cannot state session settings".to_string())
+        }
+    }
+
+    /// `observation_session`, with `settings` stated as `session_stating`
+    /// states them.
+    fn observation_session_stating(
+        &mut self,
+        settings: &[(&str, Option<&str>)],
+    ) -> Result<Box<dyn DqlSession + '_>, String> {
+        if settings.is_empty() {
+            self.observation_session()
+        } else {
+            Err("this host cannot state session settings".to_string())
+        }
+    }
+
     /// Create a relay for raw protocol handling (server use).
     fn create_relay(&mut self) -> Result<Box<dyn ServerRelay + '_>, String>;
+
+    /// The signal that stops this handle's running submission. While it is
+    /// set, a walk starts no further step: it rolls back its open
+    /// transaction and retires its staging, as on any failure, and answers
+    /// `runtime/interrupted`. A statement already running is the engine's
+    /// to interrupt. The host sets it — a user's interrupt — and clears it
+    /// once the submission has returned. `None`: this handle's submissions
+    /// cannot be stopped between steps.
+    fn stop_signal(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        None
+    }
 
     /// Run self-diagnostics against this handle's system. Default: no
     /// findings, for hosts that do not implement diagnostics.
@@ -443,7 +484,6 @@ mod limit_setting_tests {
     }
 
     /// Above the ceiling MUTATES — to the ceiling — and says that it did.
-    /// This is the outcome the old boolean could not tell from a refusal.
     #[test]
     fn a_value_above_the_ceiling_is_applied_as_the_ceiling() {
         let _lease = ProcessLimitLease::take();

@@ -47,6 +47,14 @@ pub enum Runtime {
     #[error("{message}")]
     Execution { message: String },
 
+    /// The host stopped the submission before it finished — a user's
+    /// interrupt. The walk started no further step: its open transaction
+    /// was rolled back and its staging retired, as on any failure; what
+    /// committed before the stop stands.
+    #[leaf("interrupted", class = Timeout, summary = "The submission was stopped before it finished.")]
+    #[error("{message}")]
+    Interrupted { message: String },
+
     /// The protocol channel between the relay and its backend party failed:
     /// a frame could not be read or written, the peer went away.
     #[leaf("relay/transport", class = Connection, summary = "The relay's transport to its backend failed.")]
@@ -62,7 +70,7 @@ pub enum Runtime {
 
     /// An engine refused a statement and named nothing the system could
     /// classify. Reported as a bug in the statement rather than as an
-    /// anonymous error — the name the hook road has always judged it under.
+    /// anonymous error.
     #[leaf("bug", class = Connection, summary = "An engine refusal the system could not classify.")]
     #[error("{message}")]
     Bug { message: String },
@@ -73,11 +81,6 @@ pub enum Runtime {
     #[leaf("obligation", class = Permission, summary = "A compiler obligation did not hold.")]
     #[error("Compiler obligation failed\n  SQL: {sql}")]
     Obligation { sql: String },
-
-    /// A precondition the statement declared did not hold.
-    #[leaf("precondition", class = Permission, summary = "A declared precondition did not hold.")]
-    #[error("{message}")]
-    Precondition { message: String },
 
     /// A session object was used after its lifecycle ended: a namespace
     /// delisted and then addressed, a handle closed and then read.
@@ -165,17 +168,6 @@ pub enum SessionHealth {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Taxon)]
 #[taxon(lineage(super::DelightQLError::Runtime, Runtime::Mount))]
 pub enum Mount {
-    /// The engine refused to detach a schema the session had attached.
-    #[leaf("detach", class = Connection, summary = "A mounted schema could not be detached.")]
-    #[error("{message}")]
-    Detach { message: String },
-
-    /// The engine attached the schema, but the session catalog could not
-    /// record the mount; the attachment was reversed.
-    #[leaf("registration", class = Connection, summary = "A mount could not be recorded in the catalog.")]
-    #[error("{message}")]
-    Registration { message: String },
-
     /// The locator names nothing this session can open: a malformed URL, an
     /// unsupported scheme or mechanism, a schema the target does not have,
     /// or a fragment the target kind cannot take.

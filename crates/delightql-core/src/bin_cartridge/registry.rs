@@ -21,10 +21,9 @@ pub struct BinCartridgeRegistry {
     /// (namespace fq, local entity name) → entity.
     ///
     /// CANONICAL IDENTITY: registry
-    /// keys contain namespace plus local entity name. A built-in cannot
-    /// become globally callable merely because its local name happens to
-    /// contain `::` — the old single-string index allowed exactly that
-    /// bypass for `sys::execution.compile`.
+    /// keys contain namespace plus local entity name. A built-in whose
+    /// local name contains `::` must not become globally callable; keys
+    /// are (namespace, name).
     ///
     /// We store Arc so a caller can clone the reference and release the
     /// registry borrow before executing.
@@ -120,7 +119,7 @@ impl BinCartridgeRegistry {
             .cloned()
     }
 
-    /// Qualified counterpart to [`lookup_entities_with_namespace`].
+    /// Qualified counterpart to [`Self::lookup_entity`], also answering the namespace.
     pub(crate) fn lookup_qualified_entity_with_namespace<S: AsRef<str>>(
         &self,
         namespace_path: &[S],

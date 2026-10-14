@@ -9,5 +9,4 @@ operators(sigil, name, description
   "|>$(", "map-cover", "Apply function to listed columns";
   "|>%(", "distinct/group", "Distinct or GROUP BY";
   "|>#(", "order", "ORDER BY";
-  "?", "meta-ize", "Schema as relation";
-  "<|", "reverse-pipe", "Binary pipe (equals!, except!, contains!)")
+  "^", "meta-ize", "Schema as relation")

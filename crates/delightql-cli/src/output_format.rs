@@ -21,20 +21,19 @@ pub enum OutputFormat {
     Digest(Digest),
 }
 
-/// A digest of an executed result: the rendering `--to hash`,
-/// `--to totalhash` and `--to fingerprint` print for a pure statement, and
-/// the rendering an EXECUTING road (`--to results -f hash` and siblings)
-/// prints after running the statement, effects included.
+/// A digest of an executed result: the rendering `--to hash` and
+/// `--to fingerprint` print for a pure statement, and the rendering an
+/// EXECUTING road (`--to results -f hash` and its sibling) prints after
+/// running the statement, effects included.
 ///
-/// Three distinct contracts over one digest of the protocol cells (man
-/// dql-query): hash = data only; totalhash = schema+data (column names
-/// participate); fingerprint = the structured JSON. Collapsing them would
-/// make totalhash blind to a column rename and fingerprint emit a bare
-/// digest instead of the structured JSON its name promises.
+/// Two distinct contracts over one digest of the protocol cells (man
+/// dql-query): hash = data only; fingerprint = the structured JSON, whose
+/// `tablehash` is schema+data (column names participate). Collapsing them
+/// would make the one-line digest name-sensitive and fingerprint emit a
+/// bare digest instead of the structured JSON its name promises.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Digest {
     Hash,
-    TotalHash,
     Fingerprint,
 }
 
@@ -85,7 +84,6 @@ impl OutputFormat {
             "list" => Some(OutputFormat::List),
             "raw" => Some(OutputFormat::Raw),
             "hash" => Some(OutputFormat::Digest(Digest::Hash)),
-            "totalhash" => Some(OutputFormat::Digest(Digest::TotalHash)),
             "fingerprint" => Some(OutputFormat::Digest(Digest::Fingerprint)),
             _ => None,
         }
@@ -103,7 +101,6 @@ impl OutputFormat {
             OutputFormat::List => "list",
             OutputFormat::Raw => "raw",
             OutputFormat::Digest(Digest::Hash) => "hash",
-            OutputFormat::Digest(Digest::TotalHash) => "totalhash",
             OutputFormat::Digest(Digest::Fingerprint) => "fingerprint",
         }
     }
@@ -119,7 +116,6 @@ impl OutputFormat {
             "list",
             "raw",
             "hash",
-            "totalhash",
             "fingerprint",
         ]
     }
@@ -252,7 +248,9 @@ fn format_output_inner(
                 "a format with a reader renders its nullable cells before the console road"
             )
         }
-        OutputFormat::Raw => unreachable!("Raw format handled before display_results"),
+        OutputFormat::Raw => {
+            unreachable!("raw rows are written by exec_ng::write_raw, never displayed")
+        }
         OutputFormat::Digest(_) => unreachable!("a digest is rendered by exec_ng::render_digest"),
     }
 }
@@ -341,12 +339,10 @@ fn format_as_box(
 ) -> String {
     let mut output = String::new();
 
-    // Handle empty result set with columns
     if columns.is_empty() {
         return output;
     }
 
-    // If no_headers is true, just output rows in simple format
     if no_headers {
         // Output rows without box drawing
         for row in rows {
@@ -356,10 +352,8 @@ fn format_as_box(
         return output;
     }
 
-    // Use pre-computed column widths, add padding (1 space on each side)
     let widths: Vec<usize> = column_widths.iter().map(|w| w + 2).collect();
 
-    // Box drawing characters
     const TOP_LEFT: char = '┌';
     const TOP_RIGHT: char = '┐';
     const BOTTOM_LEFT: char = '└';
@@ -372,7 +366,6 @@ fn format_as_box(
     const RIGHT_JUNCTION: char = '┤';
     const CROSS: char = '┼';
 
-    // Helper function to draw a horizontal line
     let draw_line = |left: char, middle: char, right: char| -> String {
         let mut line = String::new();
         line.push(left);
@@ -389,10 +382,8 @@ fn format_as_box(
         line
     };
 
-    // Draw top border
     output.push_str(&draw_line(TOP_LEFT, TOP_JUNCTION, TOP_RIGHT));
 
-    // Draw header row
     output.push(VERTICAL);
     for (i, col) in columns.iter().enumerate() {
         output.push_str(&format!(" {} ", pad_left(col, widths[i] - 2)));
@@ -400,14 +391,11 @@ fn format_as_box(
     }
     output.push('\n');
 
-    // Draw header separator
     if !rows.is_empty() {
         output.push_str(&draw_line(LEFT_JUNCTION, CROSS, RIGHT_JUNCTION));
     }
 
-    // Draw data rows
     if rows.is_empty() {
-        // Special case for empty result set
         output.push_str(&draw_line(LEFT_JUNCTION, BOTTOM_JUNCTION, RIGHT_JUNCTION));
         output.push(VERTICAL);
         let total_width: usize = widths.iter().sum::<usize>() + widths.len() - 1;
@@ -422,12 +410,10 @@ fn format_as_box(
                 if i < widths.len() {
                     output.push_str(&format!(" {} ", pad_left(cell, widths[i] - 2)));
                 } else {
-                    // Handle row with more cells than columns (shouldn't happen normally)
                     output.push_str(&format!(" {} ", cell));
                 }
                 output.push(VERTICAL);
             }
-            // Handle row with fewer cells than columns
             for width in widths.iter().take(columns.len()).skip(row.len()) {
                 output.push_str(&format!(" {:<width$} ", "", width = width - 2));
                 output.push(VERTICAL);
@@ -436,39 +422,82 @@ fn format_as_box(
         }
     }
 
-    // Draw bottom border
     output.push_str(&draw_line(BOTTOM_LEFT, BOTTOM_JUNCTION, BOTTOM_RIGHT));
 
     output
 }
 
-/// SQLite type affinity of a declared type, reduced to what JSON
-/// emission needs.
-enum JsonAffinity {
-    Integer,
-    Numeric, // REAL / NUMERIC / BOOLEAN — try integer, then float
-    Text,
-}
+/// Type names that are evidence a column's values are numbers: the
+/// integer family, the real/float/double family, NUMERIC and DECIMAL, as
+/// SQLite, PostgreSQL and DuckDB spell them, and BOOLEAN, which SQLite
+/// stores as 0 and 1.
+const NUMERIC_TYPE_WORDS: &[&str] = &[
+    "INT",
+    "INTEGER",
+    "TINYINT",
+    "SMALLINT",
+    "MEDIUMINT",
+    "BIGINT",
+    "HUGEINT",
+    "INT1",
+    "INT2",
+    "INT3",
+    "INT4",
+    "INT8",
+    "UTINYINT",
+    "USMALLINT",
+    "UINTEGER",
+    "UBIGINT",
+    "UHUGEINT",
+    "REAL",
+    "FLOAT",
+    "FLOAT4",
+    "FLOAT8",
+    "DOUBLE",
+    "NUMERIC",
+    "DECIMAL",
+    "BOOLEAN",
+];
 
-fn json_affinity(descriptor: &str) -> JsonAffinity {
-    let d = descriptor.to_ascii_uppercase();
-    if d.contains("INT") {
-        JsonAffinity::Integer
-    } else if d.contains("CHAR") || d.contains("CLOB") || d.contains("TEXT") {
-        JsonAffinity::Text
-    } else if d.is_empty() || d.contains("BLOB") {
-        // No declaration (expression/CTE column) or blob: no knowledge,
-        // no typed strengthening — the typed-gate doctrine at the
-        // presentation seam. Strings.
-        JsonAffinity::Text
-    } else {
-        JsonAffinity::Numeric // REAL, FLOAT, DOUBLE, NUMERIC, DECIMAL, BOOLEAN
+/// Words that qualify a numeric type name without changing what it is.
+const NUMERIC_TYPE_MODIFIERS: &[&str] = &["UNSIGNED", "SIGNED", "BIG", "PRECISION"];
+
+/// Whether a column's descriptor is evidence that its values are numbers.
+///
+/// A descriptor is a party's own word for its column's type, and the
+/// parties speak different vocabularies (SQLite's declared types and
+/// storage classes, PostgreSQL's type names), so only a name the CLI knows
+/// is evidence: the descriptor's words, outside any parameter list, must
+/// all be numeric type words or their modifiers, and at least one a type
+/// word (`DECIMAL(10,2)`, `UNSIGNED BIG INT`, `DOUBLE PRECISION`, `int4`).
+/// Any other descriptor, or none, is no evidence, however its values read:
+/// a PostgreSQL bit string `101` is not the number one hundred one.
+fn numeric_evidence(descriptor: &str) -> bool {
+    let mut bare = String::new();
+    let mut depth = 0usize;
+    for c in descriptor.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => bare.push(c),
+            _ => {}
+        }
     }
+    let words: Vec<String> = bare
+        .split_whitespace()
+        .map(|w| w.to_ascii_uppercase())
+        .collect();
+    words
+        .iter()
+        .any(|w| NUMERIC_TYPE_WORDS.contains(&w.as_str()))
+        && words.iter().all(|w| {
+            NUMERIC_TYPE_WORDS.contains(&w.as_str()) || NUMERIC_TYPE_MODIFIERS.contains(&w.as_str())
+        })
 }
 
-/// One JSON scalar from a nullable cell + its column's declared type.
-/// Numbers are emitted ONLY when the declaration is numeric AND the
-/// text round-trips exactly (parse-then-reprint equality) — a TEXT
+/// One JSON scalar from a nullable cell + its column's descriptor.
+/// Numbers are emitted ONLY when the descriptor is numeric evidence AND
+/// the text round-trips exactly (parse-then-reprint equality) — a TEXT
 /// '007' stays "007", a REAL '3.50' stays "3.50". NULL is null.
 /// Emission never loses bytes; it only unquotes what is provably a
 /// number — the JSON formatter must not lie about types.
@@ -476,26 +505,23 @@ pub fn json_cell(descriptor: &str, cell: Option<&str>) -> String {
     let Some(s) = cell else {
         return "null".to_string();
     };
-    match json_affinity(descriptor) {
-        JsonAffinity::Text => json_escape(s),
-        JsonAffinity::Integer | JsonAffinity::Numeric => {
-            if let Ok(i) = s.parse::<i64>() {
-                if i.to_string() == s {
-                    return s.to_string();
-                }
-            }
-            if let Ok(f) = s.parse::<f64>() {
-                if f.is_finite() && f.to_string() == s {
-                    return s.to_string();
-                }
-            }
-            json_escape(s) // declared numeric but doesn't round-trip: keep the bytes
+    if !numeric_evidence(descriptor) {
+        return json_escape(s);
+    }
+    if let Ok(i) = s.parse::<i64>() {
+        if i.to_string() == s {
+            return s.to_string();
         }
     }
+    if let Ok(f) = s.parse::<f64>() {
+        if f.is_finite() && f.to_string() == s {
+            return s.to_string();
+        }
+    }
+    json_escape(s) // numeric evidence but no round trip: keep the bytes
 }
 
-/// One JSON object per row, columns in RELATION ORDER (the old serde
-/// Map alphabetized them), compact.
+/// One JSON object per row, columns in RELATION ORDER, compact.
 pub fn json_object_row(
     columns: &[String],
     descriptors: &[String],
@@ -696,7 +722,8 @@ mod tests {
     #[test]
     fn test_output_format_all_formats() {
         let formats = OutputFormat::all_formats();
-        assert_eq!(formats.len(), 11);
+        assert_eq!(formats.len(), 10);
+        assert!(!formats.contains(&"totalhash"));
         assert!(formats.contains(&"hash"));
         assert!(formats.contains(&"fingerprint"));
         assert!(formats.contains(&"jsonl"));
@@ -728,6 +755,51 @@ mod tests {
         let result = format_as_table(&columns, &rows, false);
         let expected = "name | age\n-----|----\nAlice | 30\nBob | 25\n";
         assert_eq!(result, expected);
+    }
+
+    /// A JSON number needs a descriptor the CLI knows as numeric; a value
+    /// that merely reads as a number under any other descriptor, or none,
+    /// stays a string. A rule over descriptors no SQLite ball can produce:
+    /// adapters state their own engine's type names.
+    #[test]
+    fn json_numbers_need_a_known_numeric_descriptor() {
+        let cases: &[(&str, Option<&str>, &str)] = &[
+            ("INTEGER", Some("7"), "7"),
+            ("int4", Some("7"), "7"),
+            ("INT(11) UNSIGNED", Some("7"), "7"),
+            (
+                "UNSIGNED BIG INT",
+                Some("9007199254740993"),
+                "9007199254740993",
+            ),
+            ("REAL", Some("2.5"), "2.5"),
+            ("double precision", Some("0.25"), "0.25"),
+            ("DECIMAL(10,2)", Some("1.5"), "1.5"),
+            ("numeric", Some("1.50"), "\"1.50\""),
+            ("BOOLEAN", Some("1"), "1"),
+            ("bit", Some("101"), "\"101\""),
+            ("json", Some("5"), "\"5\""),
+            ("oid", Some("42"), "\"42\""),
+            ("zipcode", Some("2139"), "\"2139\""),
+            ("interval", Some("5"), "\"5\""),
+            ("int4range", Some("5"), "\"5\""),
+            ("_int4", Some("7"), "\"7\""),
+            ("timestamp", Some("1700000000"), "\"1700000000\""),
+            ("BIG", Some("7"), "\"7\""),
+            ("", Some("7"), "\"7\""),
+            ("TEXT", Some("7"), "\"7\""),
+            ("VARCHAR(5)", Some("7"), "\"7\""),
+            ("bit", None, "null"),
+            ("INTEGER", None, "null"),
+            ("", None, "null"),
+        ];
+        for (descriptor, cell, want) in cases {
+            assert_eq!(
+                json_cell(descriptor, *cell),
+                *want,
+                "{descriptor:?} {cell:?}"
+            );
+        }
     }
 
     #[test]
@@ -941,7 +1013,6 @@ mod tests {
 
         let result = boxed(&columns, &rows);
 
-        // Check for box drawing characters
         assert!(result.contains('┌'));
         assert!(result.contains('┐'));
         assert!(result.contains('└'));
@@ -954,7 +1025,6 @@ mod tests {
         assert!(result.contains('┤'));
         assert!(result.contains('┼'));
 
-        // Check content
         assert!(result.contains("id"));
         assert!(result.contains("name"));
         assert!(result.contains("age"));
@@ -971,18 +1041,15 @@ mod tests {
 
         let result = boxed(&columns, &rows);
 
-        // Check for box drawing characters
         assert!(result.contains('┌'));
         assert!(result.contains('┐'));
         assert!(result.contains('└'));
         assert!(result.contains('┘'));
         assert!(result.contains('│'));
 
-        // Check for headers
         assert!(result.contains("id"));
         assert!(result.contains("name"));
 
-        // Check for "no results" message
         assert!(result.contains("(no results)"));
     }
 

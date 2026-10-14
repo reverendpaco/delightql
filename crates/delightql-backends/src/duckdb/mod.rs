@@ -13,7 +13,6 @@ pub mod db_adapter;
 pub mod executor;
 pub mod introspection;
 pub mod schema_provider;
-pub mod value;
 
 // Re-export public types and traits
 pub use connection::{ConnectionInfo, DuckDBConnectionManager};
@@ -21,7 +20,6 @@ pub use db_adapter::DuckDBConnection;
 pub use executor::{ColumnInfo, DuckDBExecutor, PreparedStatement, QueryResult, TableSchema};
 pub use introspection::DuckDBIntrospector;
 pub use schema_provider::DuckDBSchemaProvider;
-pub use value::SqlValue;
 
 // DynamicDuckDBSchema implementation for DatabaseSchema trait
 use delightql_types::diagnostic::{DuckDb, Runtime};

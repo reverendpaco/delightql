@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! E-T3b: the dql-fatboy-duckdb BINARY's mode surface, end-to-end over
+//! The dql-fatboy-duckdb BINARY's mode surface, end-to-end over
 //! its real stdin/stdout — the exact channel dql speaks.
 //!
 //! - default (no flag): WRITABLE — an INSERT succeeds and persists in
@@ -101,7 +101,9 @@ fn run_via_binary(db: &std::path::Path, readonly: bool, sql: &str) -> Result<Vec
 fn count_rows(db: &std::path::Path) -> String {
     let mgr = DuckDBConnectionManager::new_file_readonly(db.to_str().unwrap()).unwrap();
     let mut ex = DuckDBExecutorImpl::new(&mgr);
-    ex.execute_query("SELECT count(*) FROM t").unwrap().rows[0][0].clone()
+    ex.execute_query("SELECT count(*) FROM t").unwrap().rows[0][0]
+        .as_wire_text()
+        .expect("a count is present")
 }
 
 /// Default mode is WRITABLE: the INSERT lands and persists in the file.
@@ -114,8 +116,8 @@ fn binary_default_is_writable_and_persists() {
     let _ = std::fs::remove_file(&db);
 }
 
-/// `--readonly` opts back into the old posture: write refused by the
-/// engine, read fine, file untouched.
+/// `--readonly` opens read-only: write refused by the engine, read fine,
+/// file untouched.
 #[test]
 fn binary_readonly_flag_refuses_writes() {
     let db = temp_db();

@@ -54,9 +54,8 @@ pub struct CompilerLimit {
 /// - The accepted corpus's deepest real query is **263**
 ///   (`sef_core/filters_after_pipes--ultimate_50_pipe_test_no_comments`;
 ///   next are 211, 112, 111, then a long flat tail at 54).
-/// - A parenthesis ladder aborted the process at tree depth ~500 before the
-///   walks below it were made stack-safe, and above **1013** after. The
-///   three that overflowed — grounding's inliners, the bubble collector,
+/// - A parenthesis ladder aborts the process above **1013**. The
+///   three that overflow — grounding's inliners, the bubble collector,
 ///   and the resolver fold's domain walk — descend once per nesting level,
 ///   which is why a ladder reaches exactly them.
 ///

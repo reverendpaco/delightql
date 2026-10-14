@@ -48,7 +48,7 @@ pub enum Target {
 // ----------------------------------------------------------------------------
 
 /// The engine-neutral class word of a native code, the second-to-last
-/// segment of every provider tail. Ratified vocabulary (URI-DESIGN §7).
+/// segment of every provider tail. Ratified vocabulary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NativeClass {
     Syntax,
@@ -155,14 +155,6 @@ fn class_of_class_tail(
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Taxon)]
 #[taxon(lineage(super::DelightQLError::Target, Target::Postgres))]
 pub enum Postgres {
-    /// The fatboy adapter failed at a step that carries no SQLSTATE — a
-    /// protocol exchange with the adapter process, a fetch it could not
-    /// serve — reported with the context and the adapter's own text, which
-    /// carries the precise identity the adapter answered with.
-    #[leaf("adapter", class = Connection, summary = "The PostgreSQL adapter failed.")]
-    #[error("Database operation failed: {context} - {detail}")]
-    Adapter { context: String, detail: String },
-
     /// The fatboy process could not be spawned, or it disappeared between
     /// sessions; every term is answered with this until it is restarted.
     #[leaf("connect", class = Connection, summary = "The PostgreSQL adapter process could not be reached.")]

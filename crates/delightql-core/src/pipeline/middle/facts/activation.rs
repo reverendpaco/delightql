@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! Inchoate activation (W5 #18): an inchoate read yields rows only when a
+//! Inchoate activation: an inchoate read yields rows only when a
 //! reference somewhere in the statement reaches one of its latent
 //! dimensions. The reaching reference can stand anywhere after the read,
 //! so the fact is decided over the completed graph, once, from the nodes

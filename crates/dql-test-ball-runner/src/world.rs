@@ -8,11 +8,8 @@
 //! session a previous test has already used, so no caller can inherit one by
 //! forgetting to ask for a fresh one.
 //!
-//! The amortized world is the road this replaces: a session set up once and
-//! reused while the mounted database stayed the same. A cell that published
-//! an inline definition then served that definition to every cell that
-//! followed it on the same connection, and the harness reported the
-//! contamination as those cells' own results.
+//! Reusing one session across tests misbinds: an inline definition published
+//! by one cell is served to every later cell on that connection.
 
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -46,7 +43,7 @@ pub(crate) struct World {
 /// the next request reads its own reply. A transport failure is not — a read
 /// deadline leaves the abandoned request's response still to come, and the
 /// next reader would take that late frame for its own. Reusing the session
-/// across one is how a single silent query took the rest of a shard with it.
+/// across one lets a single silent query take the rest of a shard with it.
 pub(crate) fn is_transport_failure(message: &str) -> bool {
     !message.starts_with("query error:")
 }
@@ -90,9 +87,9 @@ impl Link {
     ///
     /// The establishment is not optional and not cached: it is the first half
     /// of this one call. A setup that could not be made to hold is THIS
-    /// test's error — it was once a `?` that took every remaining test in the
-    /// shard out of the reported totals with it — and a transport failure in
-    /// the test itself renews the session before the next caller arrives.
+    /// test's error, not a `?` that would drop the shard, and a transport
+    /// failure in the test itself renews the session before the next caller
+    /// arrives.
     pub(crate) fn in_world<T>(
         &mut self,
         world: &World,

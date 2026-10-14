@@ -19,7 +19,7 @@ use std::fmt::Debug;
 
 /// What the tree's phase-selected fields hold.
 ///
-/// Tripwire (design §11, Gate A): more than three extension-style slots on
+/// Tripwire: more than three extension-style slots on
 /// any one enum, or a refinement that must rebuild topology this shared
 /// shape cannot say, stops the work for a re-decision toward separate IRs.
 pub trait Phase: Clone + Debug + PartialEq + Sized + 'static {
@@ -250,9 +250,8 @@ pub trait Phase: Clone + Debug + PartialEq + Sized + 'static {
     /// relation, and the marks written on the mention itself.
     ///
     /// Resolution SPENDS it. The read's occurrence is minted answering to
-    /// the spelling, the `!!` evidence is recorded on that occurrence, and
-    /// the passthrough decision is taken where the backend table is looked
-    /// up. A phase past resolution therefore has no mention — not an empty
+    /// the spelling and the `!!` evidence is recorded on that occurrence. A
+    /// phase past resolution therefore has no mention — not an empty
     /// one, none — so no lowering can address a relation by characters and
     /// no vestigial spelling can drift from the scope that answers.
     type Mention: Clone + Debug + PartialEq + ToLispy;

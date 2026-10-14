@@ -9,7 +9,6 @@ use super::surface::Message;
 use crate::args::Stage;
 use crate::connection::ConnectionManager;
 use crate::output_format::OutputFormat;
-use delightql_backends::SqliteExecutor;
 use std::sync::Arc;
 
 /// A captured REPL query, stored as a named view in the repl namespace.
@@ -25,8 +24,13 @@ pub struct ReplState {
     pub db_path: Option<String>,
     pub last_query: Option<String>,
     pub last_execution_time: Option<std::time::Duration>,
-    pub db_connection: ConnectionManager, // Persistent database connection
+    /// The database engine the session's route names, for the welcome
+    /// banner. The session opens its own backend.
+    pub engine: String,
     pub dql_handle: Arc<std::sync::Mutex<Box<dyn delightql_core::api::DqlHandle>>>, // Persistent DqlHandle (wrapped in Arc<Mutex> for thread-safe mutation)
+    /// The handle's stop, held apart from the handle: a running submission
+    /// holds the handle's lock, and C-c must reach it all the same.
+    stop_signal: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// The typed operational configuration — the one authority. Private to
     /// this module; every mutation crosses the typed operations below, which
     /// also project the option row.
@@ -41,7 +45,7 @@ pub struct ReplState {
     /// database. Cleared by a Core session reset until the remount succeeds.
     pub repl_namespace_available: bool,
     /// The parser containment boundary. The interactive entry point replaces
-    /// this with a highlights-aware controller before any probe runs.
+    /// this with its own controller before any probe runs.
     pub parser_worker: Arc<super::parser_worker::ParserWorkerController>,
 }
 
@@ -79,14 +83,12 @@ impl ReplState {
         connection: Option<ConnectionManager>,
         repl_db: Option<Arc<crate::client::database::ClientDatabase>>,
     ) -> Result<Self> {
-        // Create DqlHandle via factory-only open
-        let db_connection = if let Some(conn) = connection {
-            conn
-        } else if let Some(ref path) = db_path {
-            ConnectionManager::new_file(path)?
-        } else {
-            ConnectionManager::new_memory()?
-        };
+        // The route's engine, for the welcome banner only: the session
+        // below opens and mounts its own backend.
+        let engine = connection
+            .as_ref()
+            .map_or("SQLite", |connection| connection.database_type())
+            .to_string();
 
         // Mounted by the ordinary handle opener like every other mode;
         // `None` when the in-memory engine refused, which degrades
@@ -103,6 +105,7 @@ impl ReplState {
             )?;
         }
 
+        let stop_signal = handle.stop_signal();
         let dql_handle = Arc::new(std::sync::Mutex::new(handle));
 
         // ONE configuration authority: the controller takes this config's
@@ -113,15 +116,15 @@ impl ReplState {
             *config.parser_budgets(),
             Arc::clone(config.editor_helper_policy()),
             repl_db.clone(),
-            None,
         ));
 
         let state = Self {
             db_path,
             last_query: None,
             last_execution_time: None,
-            db_connection,
+            engine,
             dql_handle,
+            stop_signal,
             config,
             name_generator: super::name_generator::ReplNameGenerator::new(),
             captures: Vec::new(),
@@ -209,7 +212,7 @@ impl ReplState {
         self.config.set_input_mode(mode);
         self.parser_worker.set_road(match mode {
             InputMode::Definitions => super::parser_worker::HelperRoad::Definitions,
-            InputMode::Query | InputMode::Sql => super::parser_worker::HelperRoad::Prompt,
+            InputMode::Query => super::parser_worker::HelperRoad::Prompt,
         });
         self.project_config_option("input_mode", source);
     }
@@ -419,6 +422,13 @@ pub struct DotCommand {
     pub summary: &'static str,
     /// Worked example for the help screen, "" when self-evident.
     pub example: &'static str,
+    /// The input mode the command names. Alone it switches the prompt to
+    /// that mode; with text after it, it runs just that text in it — a
+    /// one-off, whose run records its own ledger row after the command's.
+    pub mode: Option<InputMode>,
+    /// Accepted when typed, but absent from `.help`, tab completion and
+    /// `repl::surface.dot_command`.
+    pub hidden: bool,
 }
 
 /// THE enumerable dot-command surface — every other surface is a
@@ -435,6 +445,8 @@ pub const DOT_COMMANDS: &[DotCommand] = &[
         section: "Commands",
         summary: "List commands, keys and examples",
         example: "",
+        mode: None,
+        hidden: false,
     },
     DotCommand {
         name: ".exit",
@@ -443,6 +455,8 @@ pub const DOT_COMMANDS: &[DotCommand] = &[
         section: "Commands",
         summary: "Leave the REPL",
         example: "",
+        mode: None,
+        hidden: false,
     },
     DotCommand {
         name: ".format",
@@ -451,22 +465,28 @@ pub const DOT_COMMANDS: &[DotCommand] = &[
         section: "Commands",
         summary: "Show or set the output format",
         example: "",
+        mode: None,
+        hidden: false,
     },
     DotCommand {
         name: ".to",
         aliases: &[],
         args: "[STAGE]",
         section: "Commands",
-        summary: "Show a compile stage instead of results (sql, ast-resolved, …)",
+        summary: "Show a compile stage instead of results (sql, …)",
         example: "",
+        mode: None,
+        hidden: false,
     },
     DotCommand {
-        name: ".query",
-        aliases: &[".dql"],
+        name: ".dql",
+        aliases: &[],
         args: "[query]",
         section: "Commands",
         summary: "Query input (the default); with a query, run just that query",
         example: "",
+        mode: Some(InputMode::Query),
+        hidden: false,
     },
     DotCommand {
         name: ".ddl",
@@ -476,14 +496,8 @@ pub const DOT_COMMANDS: &[DotCommand] = &[
         summary:
             "Definition input: rules and functions land in home; with definitions, admit just those",
         example: ".ddl adults(*) :- users(*), age >= 18",
-    },
-    DotCommand {
-        name: ".sql",
-        aliases: &[],
-        args: "[query]",
-        section: "Commands",
-        summary: "SQL input; with a query, run just that query",
-        example: "",
+        mode: Some(InputMode::Definitions),
+        hidden: false,
     },
     DotCommand {
         name: ".multiline",
@@ -492,6 +506,8 @@ pub const DOT_COMMANDS: &[DotCommand] = &[
         section: "Commands",
         summary: "Multiline input: Enter continues, an empty line runs (default on)",
         example: "",
+        mode: None,
+        hidden: false,
     },
     DotCommand {
         name: ".bug",
@@ -500,6 +516,8 @@ pub const DOT_COMMANDS: &[DotCommand] = &[
         section: "Commands",
         summary: "Package this session for a bug report, as bug-<stamp>.tgz",
         example: ".bug the join drops rows after the second pipe",
+        mode: None,
+        hidden: false,
     },
     DotCommand {
         name: ".repl",
@@ -508,15 +526,36 @@ pub const DOT_COMMANDS: &[DotCommand] = &[
         section: "Commands",
         summary: "Show or switch the optional parser helpers",
         example: ".repl helpers status",
+        mode: None,
+        hidden: true,
     },
 ];
 
 /// Every spelling the dispatcher accepts (names + aliases), in registry
-/// order — the projection consumed by tab completion.
+/// order.
 pub fn dot_command_spellings() -> impl Iterator<Item = &'static str> {
     DOT_COMMANDS
         .iter()
         .flat_map(|c| std::iter::once(c.name).chain(c.aliases.iter().copied()))
+}
+
+/// The spellings of the commands that are not hidden, in registry order —
+/// the projection consumed by tab completion.
+pub fn listed_dot_command_spellings() -> impl Iterator<Item = &'static str> {
+    DOT_COMMANDS
+        .iter()
+        .filter(|c| !c.hidden)
+        .flat_map(|c| std::iter::once(c.name).chain(c.aliases.iter().copied()))
+}
+
+/// The input mode a dot-command spelling — its name or an alias — names,
+/// from its registry row: what dispatch runs a mode command in, and what a
+/// replay reads a one-off's following row as.
+pub fn input_mode_of(spelling: &str) -> Option<InputMode> {
+    DOT_COMMANDS
+        .iter()
+        .find(|cmd| cmd.name == spelling || cmd.aliases.contains(&spelling))
+        .and_then(|cmd| cmd.mode)
 }
 
 /// Handle a dot command, recorded in the one ordered input ledger: the row
@@ -617,17 +656,21 @@ fn dispatch_dot_command(
             Ok(CommandResult::Continue)
         }
 
-        ".query" | ".dql" => input_mode_command(cmd, parts, InputMode::Query, repl_state),
-        ".ddl" => input_mode_command(cmd, parts, InputMode::Definitions, repl_state),
-        ".sql" => input_mode_command(cmd, parts, InputMode::Sql, repl_state),
+        ".dql" | ".ddl" => {
+            let mode =
+                input_mode_of(parts[0]).expect("a mode command's registry row names its mode");
+            input_mode_command(cmd, parts, mode, repl_state)
+        }
 
         ".to" => {
             use clap::ValueEnum;
             // `--to`'s vocabulary: one spelling per stage, `results` the
-            // default that names no stage.
+            // default that names no stage. A hidden stage is accepted but
+            // not listed.
             let stages = Stage::value_variants()
                 .iter()
                 .filter_map(|stage| stage.to_possible_value())
+                .filter(|value| !value.is_hide_set())
                 .map(|value| value.get_name().to_string())
                 .collect::<Vec<_>>()
                 .join(", ");
@@ -716,7 +759,7 @@ fn dispatch_dot_command(
     }
 }
 
-/// `.query`, `.ddl`, `.sql`: alone, switch what the prompt reads; with text
+/// `.dql`, `.ddl`: alone, switch what the prompt reads; with text
 /// after the command, run just that text in the mode the command names —
 /// through the ledger-owning road, the configured mode unchanged.
 fn input_mode_command(
@@ -730,21 +773,19 @@ fn input_mode_command(
         let text = cmd[parts[0].len()..].trim();
         let said = match mode {
             InputMode::Query => Some(Message::QueryOneOff),
-            InputMode::Sql => Some(Message::SqlOneOff),
             InputMode::Definitions => None,
         };
         if let (true, Some(said)) = (show, said) {
             println!("{}", repl_state.say(said, &[("query", text)]));
         }
-        let dummy_flag = std::sync::atomic::AtomicBool::new(false);
-        process_query_in_mode(text, repl_state, &dummy_flag, mode)?;
+        // The REPL's own C-c flag: a one-off is stopped as any submission is.
+        process_query_in_mode(text, repl_state, &super::QUERY_INTERRUPTED, mode)?;
     } else {
         repl_state.set_input_mode(mode, parts[0]);
         if show {
             let said = match mode {
                 InputMode::Query => Message::QueryMode,
                 InputMode::Definitions => Message::DdlMode,
-                InputMode::Sql => Message::SqlMode,
             };
             println!("{}", repl_state.say(said, &[]));
         }
@@ -789,7 +830,7 @@ fn handle_repl_command(parts: &[&str], repl_state: &mut ReplState) {
 /// serialized, and every database and DDL file the session mounted, as
 /// one tarball beside the session files. The words become an info row
 /// so they travel in error.log with the incidents they describe.
-fn handle_bug_command(repl_state: &mut ReplState, description: &str) -> Result<()> {
+pub(crate) fn handle_bug_command(repl_state: &mut ReplState, description: &str) -> Result<()> {
     let Some(db) = repl_state.repl_db.clone() else {
         crate::client::incident::error(
             "dot_command",
@@ -854,7 +895,53 @@ pub fn process_query(
     process_query_in_mode(query, repl_state, interrupted_flag, mode)
 }
 
-/// The same, in a NAMED mode — the `.query`/`.ddl`/`.sql` one-offs execute
+/// How often the wait for a query looks for C-c and for its result.
+const WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// How long a stop waits before saying the query is still stopping.
+const STOP_PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Test hook, bound only under `DQL_TEST_QUERY_STALL` — `compile:<ms>` or
+/// `return:<ms>`: the query thread waits that long before it compiles, as a
+/// slow compile does, or after it finishes, before it returns. Hidden,
+/// test-only: those are the two moments a stop can land where no statement
+/// runs, and only a stall makes them reachable on time.
+fn query_stall_for_tests() -> Option<(bool, std::time::Duration)> {
+    let spec = std::env::var("DQL_TEST_QUERY_STALL").ok()?;
+    let (when, ms) = spec.split_once(':')?;
+    let wait = std::time::Duration::from_millis(ms.parse().ok()?);
+    match when {
+        "compile" => Some((true, wait)),
+        "return" => Some((false, wait)),
+        _ => None,
+    }
+}
+
+/// The identity SQLite's interrupt carries: result code 9, SQLITE_INTERRUPT.
+const SQLITE_INTERRUPT: &str = "delightql-error://target/sqlite/timeout/9";
+
+/// The identity a walk the stop ended answers with.
+const WALK_STOPPED: &str = "delightql-error://runtime/interrupted";
+
+/// Whether a submission's failure is the stop taking effect: the walk
+/// stopped between steps, or SQLite's interrupt landed on a running
+/// statement. The error carries the identity, typed or rendered.
+fn is_interruption(error: &anyhow::Error) -> bool {
+    let stopped = |identity: &str| identity == WALK_STOPPED || identity == SQLITE_INTERRUPT;
+    error.chain().any(
+        |cause| match cause.downcast_ref::<delightql_core::api::ApiError>() {
+            Some(api) => api.identity.as_deref().is_some_and(stopped),
+            None => {
+                let text = cause.to_string();
+                [WALK_STOPPED, SQLITE_INTERRUPT]
+                    .iter()
+                    .any(|identity| text.contains(&format!("[{identity}]")))
+            }
+        },
+    )
+}
+
+/// The same, in a NAMED mode — the `.dql`/`.ddl` one-offs execute
 /// in their own mode without flipping the configuration.
 pub fn process_query_in_mode(
     query: &str,
@@ -864,7 +951,6 @@ pub fn process_query_in_mode(
 ) -> Result<()> {
     use std::sync::{atomic::Ordering, mpsc};
     use std::thread;
-    use std::time::Duration;
 
     let start_time = Instant::now();
 
@@ -872,11 +958,7 @@ pub fn process_query_in_mode(
 
     // The one ordered ledger: the submission opens as `started` and closes
     // with its dispatched outcome below.
-    let ledger_kind = match mode {
-        InputMode::Query => crate::client::database::InputKind::Dql,
-        InputMode::Definitions => crate::client::database::InputKind::Ddl,
-        InputMode::Sql => crate::client::database::InputKind::Sql,
-    };
+    let ledger_kind = mode.ledger_kind();
     let ledger_id = repl_state.repl_db.as_ref().map(|db| {
         let (id, outcome) = db.record_input(ledger_kind, query);
         note_lost_ledger_write(&outcome);
@@ -901,7 +983,7 @@ pub fn process_query_in_mode(
     // replacement) refuses DISTINCTLY, because the in-process parser is
     // unkillable and crossing it without a containment verdict is exactly
     // the freeze this boundary exists to prevent.
-    if mode != InputMode::Sql {
+    {
         use super::parser_worker::ProbeOutcome;
         use super::worker::WorkerResult;
         // The bytes the compiler will take are preflighted: a query behind
@@ -909,7 +991,7 @@ pub fn process_query_in_mode(
         // (`exec_ng::define`).
         let submitted = match mode {
             InputMode::Definitions => std::borrow::Cow::Borrowed(query),
-            InputMode::Query | InputMode::Sql => delightql_cst::prompt_wrap(query),
+            InputMode::Query => delightql_cst::prompt_wrap(query),
         };
         let mut refusal: Option<String> = None;
         for attempt in 0..2 {
@@ -1004,59 +1086,28 @@ pub fn process_query_in_mode(
         }
     }
 
-    // Reset the interrupted flag before starting
     interrupted_flag.store(false, Ordering::Relaxed);
 
-    // Clone what we need for the thread
     let query_str = query.to_string();
     let target_stage = repl_state.config().target_stage();
     let output_format = repl_state.config().output_format();
-    let db_connection = repl_state.db_connection.clone(); // Clone the connection
     let no_headers = repl_state.config().no_headers();
     let dql_handle = Arc::clone(&repl_state.dql_handle); // Clone Arc reference for thread
                                                          // Filled on the query thread, where the client database is out of reach.
     let defined_wording = super::surface::wording(repl_state.repl_db.as_deref(), Message::Defined);
+    let stall = query_stall_for_tests();
 
-    // Get interrupt handle BEFORE spawning thread (SQLite only)
-    // This ensures we can interrupt the actual connection being used
-    let interrupt_handle = match &repl_state.db_connection {
-        ConnectionManager::SQLite(_) => {
-            if let Ok(conn) = repl_state.db_connection.get_connection_arc().lock() {
-                Some(conn.get_interrupt_handle())
-            } else {
-                None
-            }
-        }
-        ConnectionManager::Pipe(_) => {
-            // Pipe connections don't support interrupt handles
-            None
-        }
-        ConnectionManager::Fatboy(_) => {
-            // Fatboy connections don't support interrupt handles
-            None
-        }
-    };
+    super::ready_signal().executing();
 
     // Execute query in a separate thread (stacker grows the stack on demand).
     // Named, so a panic's incident row names its road; caught, so the
     // ledger closes with the panic's own words rather than "disconnected".
     let (tx, rx) = mpsc::channel();
-    let query_thread = thread::Builder::new()
+    thread::Builder::new()
         .name("query".to_string())
         .spawn(move || {
             let run_all = || -> Result<Option<crate::exec_ng::ResultMetadata>> {
-                // Now we can use the cloned connection in the thread
-                let result = if mode == InputMode::Sql {
-                    // For SQL mode, we'll execute directly without thread interruption for now
-                    // This means Ctrl-C won't work for SQL queries yet
-                    execute_sql_directly(
-                        &query_str,
-                        &db_connection,
-                        target_stage.as_ref().or(Some(&Stage::Sql)),
-                    )
-                    .map(|_| None)
-                // SQL doesn't return metadata
-                } else if mode == InputMode::Definitions {
+                let result = if mode == InputMode::Definitions {
                     // Definitions execute whatever the output stage: there is
                     // no compilation of them to inspect.
                     let mut handle = dql_handle.lock().unwrap_or_else(|e| e.into_inner());
@@ -1074,7 +1125,7 @@ pub fn process_query_in_mode(
                 } else {
                     let run = || -> Result<Option<crate::exec_ng::ResultMetadata>> {
                         let mut handle = dql_handle.lock().unwrap_or_else(|e| e.into_inner());
-                        crate::exec_ng::execute_query(
+                        let ran = crate::exec_ng::execute_query(
                             &query_str,
                             &mut **handle,
                             target_stage,
@@ -1085,12 +1136,23 @@ pub fn process_query_in_mode(
                             },
                             crate::exec_ng::ShippedSets::Discarded,
                             false,
-                        )
+                        );
+                        // Raw adds nothing, so its result can end mid-line.
+                        // One newline after the whole result gives the
+                        // prompt a line of its own; the result's bytes are
+                        // untouched, and `dql query` adds nothing.
+                        if ran.is_ok() && output_format == OutputFormat::Raw {
+                            println!();
+                        }
+                        ran
                     };
                     run()
                 };
                 result
             };
+            if let Some((true, wait)) = stall {
+                thread::sleep(wait);
+            }
             let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run_all)) {
                 Ok(result) => result,
                 Err(payload) => {
@@ -1111,98 +1173,56 @@ pub fn process_query_in_mode(
                     ))
                 }
             };
+            if let Some((false, wait)) = stall {
+                thread::sleep(wait);
+            }
             let _ = tx.send(result);
         })
         .expect("the query thread spawns");
 
-    // Wait for query completion or interruption
+    // Wait for the query. C-c stops it: the handle's stop ends its walk
+    // before the next step — rolling back and retiring its staging as any
+    // failure does — and SQLite's interrupt stops the statement it is
+    // running. The prompt comes back only once the query has returned, and
+    // what is said and recorded is what happened.
+    let stop_signal = repl_state.stop_signal.clone();
+    let mut stopping: Option<Instant> = None;
+    let mut warned = false;
     loop {
-        // Check if interrupted
-        if interrupted_flag.load(Ordering::Relaxed) {
-            println!("{}", repl_state.say(Message::QueryInterrupted, &[]));
-            close_ledger(
-                repl_state,
-                crate::client::database::InputOutcome::Interrupted,
-                None,
-                Some(start_time.elapsed().as_secs_f64() * 1000.0),
-            );
-
-            // Interrupt the SQLite connection using the handle we got earlier
-            if let Some(ref handle) = interrupt_handle {
-                handle.interrupt();
-            }
-
-            // Reset the interrupted flag
-            interrupted_flag.store(false, Ordering::Relaxed);
-
-            // Wait a bit for the interrupt to take effect
-            thread::sleep(Duration::from_millis(100));
-
-            // Drop the receiver and abandon the thread
-            drop(rx);
-            drop(query_thread);
-
-            // Clear any remaining interrupt state (SQLite only)
-            if let Some(ref _handle) = interrupt_handle {
-                // Check if still interrupted and clear it
-                if let ConnectionManager::SQLite(_) = &repl_state.db_connection {
-                    if let Ok(conn) = repl_state.db_connection.get_connection_arc().lock() {
-                        if conn.is_interrupted() {
-                            // The interrupt worked
-                        }
-                    }
+        if interrupted_flag.swap(false, Ordering::Relaxed) {
+            if stopping.is_none() {
+                stopping = Some(Instant::now());
+                if let Some(stop) = &stop_signal {
+                    stop.store(true, Ordering::SeqCst);
                 }
+                crate::connection::interrupt_sqlite_statements();
+            } else if warned {
+                // Nothing reaches the query where it is — compiling, or on
+                // an engine the interrupt does not reach — and the next
+                // prompt needs the session it holds: leaving is the way out.
+                eprintln!("{}", repl_state.say(Message::QueryUnstoppable, &[]));
+                close_ledger(
+                    repl_state,
+                    crate::client::database::InputOutcome::Interrupted,
+                    Some("the query could not be stopped; the REPL left".to_string()),
+                    Some(start_time.elapsed().as_secs_f64() * 1000.0),
+                );
+                std::process::exit(130);
             }
-
-            return Ok(());
         }
-
-        // Check if query completed
-        match rx.try_recv() {
-            Ok(result) => {
-                // Process the result
-                let execution_time = start_time.elapsed();
-                repl_state.last_execution_time = Some(execution_time);
-
-                let execution_ms = execution_time.as_secs_f64() * 1000.0;
-
-                match result {
-                    Ok(_metadata) => {
-                        close_ledger(
-                            repl_state,
-                            crate::client::database::InputOutcome::Succeeded,
-                            None,
-                            Some(execution_ms),
-                        );
-
-                        // TODO: revisit repl capture — currently chokes on (~~ddl ~~) annotations
-                        // because it re-parses raw input text without grammar-aware handling.
-                        // if !repl_state.sql_mode {
-                        //     if let Err(e) = capture_query_as_repl_rule(query, repl_state) {
-                        //         eprintln!("  (repl capture failed: {})", e);
-                        //     }
-                        // }
-
-                        return Ok(());
-                    }
-                    Err(e) => {
-                        close_ledger(
-                            repl_state,
-                            crate::client::database::InputOutcome::Failed,
-                            Some(e.to_string()),
-                            Some(execution_ms),
-                        );
-                        return Err(e);
-                    }
+        if let Some(since) = stopping {
+            if !warned && since.elapsed() >= STOP_PATIENCE {
+                println!("{}", repl_state.say(Message::QueryStillStopping, &[]));
+                warned = true;
+            }
+        }
+        let result = match rx.recv_timeout(WAIT_POLL) {
+            Ok(result) => result,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Some(stop) = &stop_signal {
+                    stop.store(false, Ordering::SeqCst);
                 }
-            }
-            Err(mpsc::TryRecvError::Empty) => {
-                // Query still running, sleep a bit and continue
-                thread::sleep(Duration::from_millis(50));
-                continue;
-            }
-            Err(mpsc::TryRecvError::Disconnected) => {
-                // Thread panicked or disconnected
                 close_ledger(
                     repl_state,
                     crate::client::database::InputOutcome::Failed,
@@ -1213,70 +1233,60 @@ pub fn process_query_in_mode(
                     "Query execution thread disconnected unexpectedly"
                 ));
             }
+        };
+        // The query has returned: the next submission must not find the
+        // stop still standing.
+        if let Some(stop) = &stop_signal {
+            stop.store(false, Ordering::SeqCst);
         }
+        let stopped = stopping.is_some();
+        let execution_time = start_time.elapsed();
+        repl_state.last_execution_time = Some(execution_time);
+        let execution_ms = execution_time.as_secs_f64() * 1000.0;
+        return match (result, stopped) {
+            (Ok(_), false) => {
+                close_ledger(
+                    repl_state,
+                    crate::client::database::InputOutcome::Succeeded,
+                    None,
+                    Some(execution_ms),
+                );
+                Ok(())
+            }
+            // It completed before the stop reached it, and whatever it
+            // did stands.
+            (Ok(_), true) => {
+                println!("{}", repl_state.say(Message::QueryFinishedFirst, &[]));
+                close_ledger(
+                    repl_state,
+                    crate::client::database::InputOutcome::Succeeded,
+                    None,
+                    Some(execution_ms),
+                );
+                Ok(())
+            }
+            (Err(e), true) if is_interruption(&e) => {
+                println!("{}", repl_state.say(Message::QueryInterrupted, &[]));
+                close_ledger(
+                    repl_state,
+                    crate::client::database::InputOutcome::Interrupted,
+                    Some(e.to_string()),
+                    Some(execution_ms),
+                );
+                Ok(())
+            }
+            // A failure of its own, before the stop reached it.
+            (Err(e), _) => {
+                close_ledger(
+                    repl_state,
+                    crate::client::database::InputOutcome::Failed,
+                    Some(e.to_string()),
+                    Some(execution_ms),
+                );
+                Err(e)
+            }
+        };
     }
-}
-
-// Helper function to execute query and return metadata
-
-/// Execute SQL directly without DelightQL parsing using the persistent connection
-fn execute_sql_directly(
-    sql: &str,
-    db_connection: &ConnectionManager,
-    target_stage: Option<&crate::args::Stage>,
-) -> Result<()> {
-    // A digest's evidence is the protocol cell. SQL mode prints the
-    // executor's display text, where an absent cell is already the text NULL,
-    // so it has no cells to digest — and refuses before running anything.
-    if target_stage.is_some_and(|stage| stage.digest().is_some()) {
-        return Err(anyhow::anyhow!(
-            "a digest reads the protocol cells of a DQL result; SQL mode prints \
-             display text and has none to digest"
-        ));
-    }
-
-    // Execute the SQL based on connection type
-    // Convert to common QueryResult type (SQLite's version)
-    let results = match db_connection {
-        ConnectionManager::SQLite(conn) => {
-            use delightql_backends::SqliteExecutorImpl;
-            let mut executor = SqliteExecutorImpl::new(conn);
-            executor
-                .execute_query(sql)
-                .map_err(|e| anyhow::anyhow!("SQL execution error: {}", e))?
-        }
-        ConnectionManager::Fatboy(_) => {
-            return Err(anyhow::anyhow!(
-                "Direct SQL execution not supported for fatboy connections"
-            ));
-        }
-        ConnectionManager::Pipe(_mgr) => {
-            return Err(anyhow::anyhow!(
-                "Direct SQL execution not supported for pipe connections"
-            ));
-        }
-    };
-
-    // Get row count before consuming the results
-    let row_count = results.row_count();
-
-    // Print results in table format
-    if !results.columns.is_empty() {
-        println!("{}", results.columns.join("\t"));
-        let sep: Vec<String> = results
-            .columns
-            .iter()
-            .map(|c| "-".repeat(c.len()))
-            .collect();
-        println!("{}", sep.join("\t"));
-        for row in results.rows {
-            println!("{}", row.join("\t"));
-        }
-    }
-
-    println!("({} rows)", row_count);
-
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1326,11 +1336,30 @@ mod registry_tests {
         );
         assert!(!registry.is_empty(), "registry must not be empty");
     }
+
+    /// The arm that runs input modes dispatches exactly the spellings whose
+    /// registry row names a mode, so dispatch and replay, which both read
+    /// the row, cannot disagree about an alias.
+    #[test]
+    fn the_mode_arm_dispatches_exactly_the_rows_that_name_a_mode() {
+        const SRC: &str = include_str!("commands.rs");
+        let arm = SRC
+            .lines()
+            .find(|line| line.contains("=> {") && line.contains("\".dql\""))
+            .expect("the mode arm");
+        let in_arm: std::collections::BTreeSet<&str> = arm.split('"').skip(1).step_by(2).collect();
+        let with_mode: std::collections::BTreeSet<&str> = DOT_COMMANDS
+            .iter()
+            .filter(|cmd| cmd.mode.is_some())
+            .flat_map(|cmd| std::iter::once(cmd.name).chain(cmd.aliases.iter().copied()))
+            .collect();
+        assert_eq!(in_arm, with_mode);
+    }
 }
 
 /// The prompt recovery boundary's host decision, pinned over a scripted
 /// handle. What the core latch does is pinned in core (relay pump tests);
-/// what is pinned HERE is the REPL's ruled behavior on top of the typed
+/// what is pinned HERE is the REPL's behavior on top of the typed
 /// report: healthy → no recovery; quarantined + reset ok → session replaced
 /// and the host's database re-mounted; quarantined + reset failure →
 /// terminal, never another prompt.

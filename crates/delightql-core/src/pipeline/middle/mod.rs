@@ -4,9 +4,8 @@
 //! graph in which every semantic fact of the fragment is decided once.
 //!
 //! It is the query entrance of every road: a statement it does not cover
-//! refuses, and is never handed to the predecessor's middle. `facade` is
-//! the only file under this module that names anything else in the crate; every
-//! other file reaches retained code through it.
+//! refuses. `facade` is the door for most retained code; `elaborate/unread.rs`
+//! also walks the AST directly.
 
 pub(crate) mod api;
 mod core;

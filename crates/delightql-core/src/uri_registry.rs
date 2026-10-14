@@ -13,7 +13,7 @@
 // their own authorities (bootstrap/schema.sql beside their runtime registries).
 //
 // Identifier permanence begins at the first public release, or at an
-// explicit earlier vocabulary freeze (URI-DESIGN.md §3). From that boundary
+// explicit earlier vocabulary freeze. From that boundary
 // on the hierarchy is append-only: an identity is retired into the RETIRED
 // population rather than deleted. Before it, a hierarchy that has appeared
 // in no released version may be deleted outright.
@@ -82,7 +82,7 @@ pub fn kind_from_word(word: &str) -> Option<UriKind> {
 /// Accepted: the badge form (`delightql-error://semantic/cast`), the
 /// canonical URL (`https://delightql.org/uri/error/semantic/cast`), or a
 /// bare hierarchy (searched across all kinds — kind-ambiguous input is
-/// the caller's problem to disambiguate via [`find_bare`]).
+/// the caller's problem to disambiguate).
 pub fn parse_identifier(input: &str) -> Option<(UriKind, String)> {
     for kind in UriKind::all() {
         if let Some(rest) = input.strip_prefix(kind.scheme()) {
@@ -121,7 +121,7 @@ pub fn danger_cli_overridable(hierarchy: &str) -> bool {
 }
 
 /// The mintable top segments of the diagnostic kind — one per provider.
-/// Only `autoload` emits today; the rest are
+/// Only `autoload` and `catalog` emit; the rest are
 /// reserved by the provider inventory so the taxonomy is stable before the
 /// providers land. The soundness test keeps diagnostic rows inside this set.
 pub const DIAGNOSTIC_TOP_SEGMENTS: &[&str] =
@@ -140,8 +140,8 @@ mod tests {
             Some((UriKind::Error, "semantic/cast".to_string()))
         );
         assert_eq!(
-            parse_identifier("https://delightql.org/uri/danger/cardinality/cartesian"),
-            Some((UriKind::Danger, "cardinality/cartesian".to_string()))
+            parse_identifier("https://delightql.org/uri/danger/semantics/min_multiplicity"),
+            Some((UriKind::Danger, "semantics/min_multiplicity".to_string()))
         );
         assert_eq!(parse_identifier("no-scheme-here"), None);
         assert_eq!(parse_identifier("mailto://x"), None);
@@ -204,7 +204,7 @@ mod tests {
         // bare search is unambiguous for this one
         assert_eq!(
             rows.iter()
-                .filter(|(_, h, ..)| h == "cardinality/cartesian")
+                .filter(|(_, h, ..)| h == "semantics/min_multiplicity")
                 .count(),
             1
         );

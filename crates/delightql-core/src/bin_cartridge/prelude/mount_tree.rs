@@ -8,20 +8,20 @@
 //!
 //! ## Behavior
 //!
-//! `mount_tree!` is the WHOLE-DATABASE mount (EFFECTS-ON-TARGETS-PLAN §4.3,
-//! Phase C — `consult_tree!`'s target analog). Where `mount!` binds a single
+//! `mount_tree!` is the WHOLE-DATABASE mount (`consult_tree!`'s target
+//! analog). Where `mount!` binds a single
 //! schema to a namespace, `mount_tree!`:
 //!
-//! 1. Enumerates the target's PERSISTENT schemas (R-S2: `public` + user +
+//! 1. Enumerates the target's PERSISTENT schemas (`public` + user +
 //!    `information_schema` + `pg_catalog` on Postgres, the non-temp/system
 //!    schemas on DuckDB; the engine's transient prefixes excluded);
 //! 2. Opens ONE connection and binds one sub-namespace per schema
-//!    (`namespace::<schema>`), ALL sharing that connection (R-S1: a
+//!    (`namespace::<schema>`), ALL sharing that connection (a
 //!    cross-schema `run!` is a single-connection, one-bracket plan);
-//! 3. Returns a SINGLE-ROW receipt (R-S3): `path, namespace`, plus a
+//! 3. Returns a SINGLE-ROW receipt: `path, namespace`, plus a
 //!    JSON-array column listing the created sub-namespaces.
 //!
-//! Postgres + DuckDB only; a SQLite target refuses (R-S5) — SQLite has no
+//! Postgres + DuckDB only; a SQLite target refuses — SQLite has no
 //! schema concept.
 
 use crate::bin_cartridge::{
@@ -78,7 +78,7 @@ impl EffectExecutable for MountTreePredicate {
     fn execute(
         &self,
         arguments: &[DomainExpression],
-        alias: Option<String>,
+        _alias: Option<String>,
         system: &mut crate::system::DelightQLSystem,
     ) -> Result<EntityResult> {
         if arguments.len() != 2 {
@@ -93,12 +93,11 @@ impl EffectExecutable for MountTreePredicate {
         let db_uri = extract_string_literal(&arguments[0], "db_uri")?;
         let namespace = extract_string_literal(&arguments[1], "namespace")?;
         let returned_rows = mount_tree_act(system, &db_uri, &namespace)?;
-        Ok(EntityResult::Relation(super::descriptor_tree_receipt(
+        Ok(EntityResult::Receipt(super::descriptor_tree_receipt(
             "mount_tree",
             &[Some(db_uri.clone()), Some(namespace.clone())],
             crate::pipeline::asts::effects::ReceiptPayload::Namespaces.heading().unwrap_or_default(),
             &returned_rows,
-            alias,
         )))
     }
 }

@@ -64,7 +64,6 @@ const DEFINITION_TABLES: &[&str] = &[
     "entity_clause",
     "entity_attribute",
     "referenced_entity",
-    "entity_resolution",
     "ho_param",
     "ho_param_column",
     "join_edge",

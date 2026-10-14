@@ -161,7 +161,7 @@ fn stdout_ship_run_is_refused_under_hash_inspection() {
     assert!(stdout.is_empty(), "{stdout:?}");
 }
 
-/// Session-scope sanity (task §3.3 item 5): a second run on the SAME
+/// Session-scope sanity: a second run on the SAME
 /// session must not collide with the first's leftover scratch — the entry
 /// point drops `__r_*`/`__exit` before replaying (fresh scratch per run).
 /// Sequential mode keeps one session across statements, so two

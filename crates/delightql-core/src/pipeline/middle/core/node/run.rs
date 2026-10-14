@@ -154,8 +154,7 @@ impl OpenRun {
     }
 
     /// Push a member: judge its admission and the grades standing in it,
-    /// mint its binder, pair its merges with the run so far (W5 #1, #4,
-    /// #11, #21).
+    /// mint its binder, pair its merges with the run so far.
     pub(crate) fn push_member(
         &mut self,
         b: &mut Builder,
@@ -176,7 +175,7 @@ impl OpenRun {
             binding,
         })?;
         // Two operands carrying one configured value's construction rows
-        // (C4). A row locator reached twice is a statement's affair, judged
+        // (the `CompletionPairing` switch). A row locator reached twice is a statement's affair, judged
         // at its mutation terminal.
         for p in contributed.positions() {
             if let Visibility::Hidden(passenger) = p.visibility {
@@ -266,8 +265,8 @@ impl OpenRun {
     }
 
     /// Close the run: decide each member's mark, join role, dependence and
-    /// gate, each guard's placement and each merged key's value rule (W5
-    /// #9), and construct the node with the heading the run formed as its
+    /// gate, each guard's placement and each merged key's value rule,
+    /// and construct the node with the heading the run formed as its
     /// members were pushed: every decided fact is built into the member or
     /// guard it describes.
     pub(crate) fn close(self, b: &mut Builder) -> Result<RelId, Refusal> {
@@ -372,6 +371,9 @@ impl OpenRun {
                     if let Some(left) = p.answering_name().and_then(left_of) {
                         pairs.push((left, right));
                     }
+                }
+                if pairs.is_empty() {
+                    return Err(refuse::using_no_shared_at_join());
                 }
             }
         }
@@ -547,7 +549,7 @@ pub(crate) fn guard_reads(
     GuardReads { columns, merges }
 }
 
-/// A run's facts decided at its close (W5 #9): per member, per guard, per
+/// A run's facts decided at its close: per member, per guard, per
 /// merged key.
 pub(crate) struct RunFacts {
     pub(crate) members: Vec<MemberFacts>,
@@ -646,9 +648,10 @@ fn boundaries(
 /// member and the members whose value its left operand holds (by the rules
 /// of the merges made before it); a member whose relation reads earlier
 /// members depends on them. Every relation is placed by one rule, so a join
-/// spelled as a merge and as a condition stores one role. Each member's
-/// mark is its written mark, spent where an unmarked dependent member reads
-/// it; its role reads the marks that are not spent.
+/// spelled as a merge and as a condition stores one role. Where the roles
+/// are stored by markedness, a mark on a member an unmarked dependent member
+/// reads refuses: the dependent member has no row without it, so the mark
+/// could only be absorbed.
 pub(crate) fn judge(
     arena: &impl Judging,
     members: &[(BinderId, RelId)],
@@ -682,20 +685,21 @@ pub(crate) fn judge(
         dependence_reads.push((j, kind, read));
     }
     let mut dependent = vec![false; members.len()];
-    let mut pinned = vec![false; members.len()];
     for (j, kind, read) in &dependence_reads {
         if *kind == super::Dependence::Population {
             dependent[*j] = true;
-            if !written[*j] {
-                for i in read.iter().filter(|i| **i != *j) {
-                    pinned[*i] = true;
-                }
+            if !written[*j]
+                && association == decide::run::Association::Markedness
+                && read.iter().any(|i| *i != *j && written[*i])
+            {
+                return Err(refuse::correlation_marked_source());
             }
         }
     }
-    // Every judgment below but the effect fence reads the effective marks.
-    let marked = decide::run::effective(written, association, &pinned);
-    let kinds = decide::run::kinds(&marked, association, &dependent);
+    // Every judgment below reads the written marks: none is absorbed, since
+    // a mark a dependent member would absorb has refused above.
+    let marked = written;
+    let kinds = decide::run::kinds(marked, association, &dependent);
     let mut found = merges_of(arena, outputs);
     found.sort();
     let mut rules: Vec<(MergeId, MergeRule)> = Vec::new();
@@ -716,12 +720,12 @@ pub(crate) fn judge(
     // rules in hand: a merged key is read as its rule takes it.
     let guard_members: Vec<Vec<usize>> = guards.iter().map(|(_, read)| read.members(arena, &binders, &rules)).collect();
     let placements: Vec<super::Placement> =
-        guard_members.iter().map(|read| decide::run::placement(&marked, read, association)).collect();
+        guard_members.iter().map(|read| decide::run::placement(marked, read, association)).collect();
     let truths: Vec<TruthId> = guards.iter().map(|(t, _)| *t).collect();
     judge_join_conditions(arena, &truths, members, &placements)?;
     judge_merged_key_conditions(arena, &truths, &binders, &rules, &placements)?;
     let merge_placements: Vec<super::Placement> =
-        merge_reads.iter().map(|read| decide::run::placement(&marked, read, association)).collect();
+        merge_reads.iter().map(|read| decide::run::placement(marked, read, association)).collect();
     // A population's reading of earlier members is its own join's
     // condition: it is never a preserved operand.
     let dependences: Vec<(usize, super::Dependence, super::Placement)> = dependence_reads
@@ -729,7 +733,7 @@ pub(crate) fn judge(
         .map(|(j, kind, read)| {
             let placement = match kind {
                 super::Dependence::Population => super::Placement::On { member: *j },
-                super::Dependence::Constraint => decide::run::placement(&marked, read, association),
+                super::Dependence::Constraint => decide::run::placement(marked, read, association),
             };
             (*j, *kind, placement)
         })
@@ -738,7 +742,7 @@ pub(crate) fn judge(
     relations.extend(placements.iter().copied().zip(guard_members.iter().cloned()));
     relations.extend(merge_placements.iter().copied().zip(merge_reads.iter().cloned()));
     relations.extend(dependences.iter().map(|(_, _, p)| *p).zip(dependence_reads.iter().map(|(_, _, r)| r.clone())));
-    let roles = decide::run::roles(&marked, &relations, association, &dependent);
+    let roles = decide::run::roles(marked, &relations, association, &dependent);
     if let Some(member) = decide::run::unrelated_full_join(&roles, &relations) {
         return Err(refuse::full_outer_unrelated(member));
     }
@@ -1044,7 +1048,7 @@ pub(crate) fn member_binding(b: &impl Judging, rel: RelId, scoped: bool) -> Memb
     }
 }
 
-/// A member's admission (W5 #4): the fences an inline dependent member
+/// A member's admission: the fences an inline dependent member
 /// must pass, then the grades standing in it. A call whose grade
 /// contradicts its position is refused here when it stands in an
 /// interior: over a dependent population the fence names it; otherwise the
@@ -1222,6 +1226,7 @@ impl Population<'_> {
                 self.bare(arena, *l, reduced);
                 self.bare(arena, *r, reduced);
             }
+            ExprKind::Negate(e) => self.bare(arena, *e, reduced),
             ExprKind::Case { anchor, arms, default } => {
                 if let Some(a) = anchor {
                     self.bare(arena, *a, reduced);

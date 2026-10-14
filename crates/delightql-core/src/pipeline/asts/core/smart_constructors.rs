@@ -84,21 +84,13 @@ impl TruthExpression {
 }
 
 // THE CANONICAL CONSTRUCTORS ARE `all` AND `any`, and they are the only ones.
-// A binary `and`/`or` pair stood here building a two-member `Vec2` directly,
-// which rebuilt the same-operator nesting the n-ary carrier exists to make
-// impossible: handed a conjunction, it produced a conjunction of one. They
-// had no caller; splicing is not an option a second door may decline.
+// A binary `and`/`or` pair building a two-member `Vec2` directly rebuilds
+// the same-operator nesting the n-ary carrier exists to make impossible;
+// splicing is not an option a second door may decline.
 
 // ============================================================================
 // FunctionApplication Builders
 // ============================================================================
-
-// ============================================================================
-// Mini-Kingdom: Binary Predicate Composition
-// ============================================================================
-// REMOVED - The old and/or methods were incorrectly wrapping predicates
-// Now we use the proper TruthExpression::And and TruthExpression::Or variants
-// defined above in the main TruthExpression impl block
 
 // ============================================================================
 // Kingdom 2: Chain builders

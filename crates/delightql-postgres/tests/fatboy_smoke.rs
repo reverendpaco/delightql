@@ -24,10 +24,7 @@ fn pg_reachable() -> bool {
 #[test]
 fn fatboy_full_lifecycle_over_stdio() {
     if !pg_reachable() {
-        eprintln!(
-            "SKIP: postgres not reachable at 127.0.0.1:5433; \
-             start it with: ./new_test_suite/sweep.py postgres"
-        );
+        eprintln!("SKIP: postgres not reachable at 127.0.0.1:5433");
         return;
     }
 

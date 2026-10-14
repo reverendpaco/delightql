@@ -54,7 +54,7 @@ impl BinEntity for GroundPredicate {
                 },
             ],
             // The receipt heading is the DESCRIPTOR's declaration
-            // Core + ruled §8 additions.
+            // Core plus the descriptor's declared echoes.
             output_schema: OutputSchema::Relation(super::descriptor_receipt_schema("ground")),
         }
     }
@@ -72,7 +72,7 @@ impl EffectExecutable for GroundPredicate {
     fn execute(
         &self,
         arguments: &[DomainExpression],
-        alias: Option<String>,
+        _alias: Option<String>,
         system: &mut crate::system::DelightQLSystem,
     ) -> Result<EntityResult> {
         if arguments.len() != 3 {
@@ -96,14 +96,13 @@ impl EffectExecutable for GroundPredicate {
 
         let _count = system.ground_namespace(&data_ns, &lib_ns, &new_ns_name)?;
 
-        Ok(EntityResult::Relation(super::descriptor_core_receipt(
+        Ok(EntityResult::Receipt(super::descriptor_core_receipt(
             "ground",
             &[
                 Some(data_ns.clone()),
                 Some(lib_ns.clone()),
                 Some(new_ns_name.clone()),
             ],
-            alias,
         )))
     }
 }

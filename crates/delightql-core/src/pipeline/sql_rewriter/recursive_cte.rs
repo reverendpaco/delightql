@@ -10,9 +10,9 @@
 // one fact are free to differ.
 //
 // `legalize_recursive_limits` — `#<N` inside a recursive rule.
-//    DQL semantics (ratified): a TOTAL-ROW CAP on the fixpoint unfold —
+//    DQL semantics: a TOTAL-ROW CAP on the fixpoint unfold —
 //    a demand bound, the co-recursive dual of a filter condition.
-//    The transformer lowers it as a `__dql_limit_wrap` subquery, which
+//    The middle lowers it as a limit-wrapper subquery, which
 //    buries the self-reference — illegal on sqlite ("circular
 //    reference") even though sqlite's native spelling (a trailing LIMIT
 //    on the recursive member, applying to the whole compound) implements
@@ -162,7 +162,7 @@ fn legalize_member(
         return Err(limit_bound_error(dialect));
     }
 
-    // The transformer's buried form: FROM (SELECT … FROM <cte> … LIMIT n) AS w
+    // The middle's buried form: FROM (SELECT … FROM <cte> … LIMIT n) AS w
     let Some(wrapper) = find_limit_wrapper(select, cte_scope) else {
         return Ok(());
     };
@@ -202,7 +202,7 @@ fn find_limit_wrapper(
 /// inner FROM/WHERE/ORDER BY, and hoist the LIMIT to the member tail
 /// (where sqlite reads it as the compound-level total cap).
 ///
-/// The shape is strict — the transformer's `__dql_limit_wrap` lowering is
+/// The shape is strict — the middle's limit-wrapper lowering is
 /// the only known producer — and anything unrecognized diagnoses rather
 /// than risking illegal or wrong SQL.
 #[stacksafe::stacksafe]
@@ -374,11 +374,11 @@ fn shape_error(detail: &str) -> DelightQLError {
 // The recursion validator (N1/N3/N4)
 //
 // Refusals of recursive forms the language does not permit, checked
-// structurally per recursive member. These shapes were previously refused
-// by the TARGET's validator (sqlite prepare-time errors: "multiple
+// structurally per recursive member. These shapes are not left to the
+// TARGET's validator (sqlite prepare-time errors: "multiple
 // references to recursive table", "recursive aggregate queries not
 // supported", "circular reference") — unbadged, target-worded, and absent
-// on targets with different validators. The contract owns them now:
+// on targets with different validators. The contract owns them:
 // language-level rules, refused before any target sees SQL, each with its
 // badge and rewrite path.
 // ---------------------------------------------------------------------------
@@ -696,7 +696,7 @@ fn unwrap_transparent_members(q: &mut QueryExpression, cte_scope: crate::names::
                 return;
             };
             // An outer LIMIT is what `#<N` inside a recursive rule lowers
-            // to: a TOTAL-ROW CAP on the fixpoint (ratified). It rides down
+            // to: a TOTAL-ROW CAP on the fixpoint. It rides down
             // onto the member tail, which is
             // SQLite's own spelling for it. Bailing on it left the
             // self-reference buried in the wrapper and the member read as N4
@@ -853,23 +853,23 @@ fn validate_member(
         .map(|from| from.iter().map(|t| count_direct(t, cte_scope)).sum())
         .unwrap_or(0);
 
-    // N1 — non-linear recursion: the frontier cannot join with itself.
+    // LINEARITY — non-linear recursion: the frontier cannot join with itself.
     if direct > 1 {
         return Err(DelightQLError::from(Recursion::Nonlinear {
             message: format!(
                 "the recursive rule references its frontier {direct} times — the \
                  frontier cannot join with itself. Carry the values you need as \
                  columns of one frontier row instead (tupling: fib-style \
-                 `(a, b) -> (b, a+b)`). SEMANTICS/recursion-contract-law.md N1."
+                 `(a, b) -> (b, a+b)`) (recursion-contract-law: LINEARITY)."
             ),
         }));
     }
 
-    // N4 — self-reference buried in a subquery (semi/anti-join, IN, scalar,
+    // NO SUBQUERY AGAINST THE TARGET — self-reference buried in a subquery (semi/anti-join, IN, scalar,
     // or a derived table): the rule would need the accumulated set.
     if total > direct {
         log::debug!(
-            "N4 firing: cte={cte_scope:?} total={total} direct={direct} member={:#?}",
+            "self-subquery refusal: cte={cte_scope:?} total={total} direct={direct} member={:#?}",
             q
         );
         return Err(DelightQLError::from(Recursion::SelfSubquery {
@@ -877,19 +877,19 @@ fn validate_member(
                 "the recursive relation is referenced inside a subquery of its own recursive \
                  rule — a recursive rule sees only the previous iteration's rows, \
                  as a direct source. Track visited state in the frontier row, or \
-                 deduplicate/filter after the fixpoint. SEMANTICS/recursion-contract-law.md N4."
+                 deduplicate/filter after the fixpoint (recursion-contract-law: NO SUBQUERY AGAINST THE TARGET)."
             ),
         }));
     }
 
-    // N3 — aggregation over the frontier.
+    // STRATA ARE TEXTUAL — aggregation over the frontier.
     if member_has_aggregation(select, target) {
         return Err(DelightQLError::from(Recursion::Aggregate {
             message: format!(
                 "aggregation inside the recursive rule would need \
                  the accumulated set. Aggregate after the fixpoint (a later pipe \
                  stage — strata are textual), or carry a running value in the \
-                 frontier row. SEMANTICS/recursion-contract-law.md N3."
+                 frontier row (recursion-contract-law: STRATA ARE TEXTUAL)."
             ),
         }));
     }

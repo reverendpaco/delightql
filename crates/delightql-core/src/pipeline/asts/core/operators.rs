@@ -578,9 +578,9 @@ pub enum PipeOp<P: Phase = Unresolved> {
     #[lispy("pipe_op:map_cover")]
     MapCover(MapCover<P>),
     /// `-( … )` — project out. The payload admits what the GRAMMAR admits
-    /// (selector items, including regex and glob spreads) while SEMANTICS
-    /// writes `'-(' reference+ ')'`; which one governs is the owner's
-    /// pending call, so the wider carrier is kept and no site narrows it.
+    /// (selector items, including regex and glob spreads), as SEMANTICS
+    /// writes `'-(' selector ')'`; the wider carrier is kept and no site
+    /// narrows it.
     #[lispy("pipe_op:project_out")]
     ProjectOut(Vec<super::expressions::SelectorItem<P>>),
     /// `*( … )` — rename cover.

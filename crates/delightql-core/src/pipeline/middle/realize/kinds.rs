@@ -306,6 +306,15 @@ impl KindTable {
                     },
                 }
             }
+            // A negation computes. Whether it yields `-0.0` depends on how
+            // the target reads it (SQLite: a negated REAL literal is `-0.0`,
+            // a negated column is `0 - x`), and SQLite reads a text operand
+            // as a number, so an integer, a NULL and a REAL — one that may
+            // hold `-0.0` — keep their kind and anything else is unknown.
+            ExprKind::Negate(e) => match self.expr(graph, *e).computed() {
+                k @ (Kind::Int | Kind::Null | Kind::Real) => k,
+                _ => Kind::Unknown,
+            },
             ExprKind::Case { arms, default, .. } => {
                 let mut k = default.map(|d| self.expr(graph, d)).unwrap_or(Kind::Null);
                 for (_, result) in arms {
@@ -455,6 +464,7 @@ impl KindTable {
             | ExprKind::Call { .. }
             | ExprKind::Window { .. }
             | ExprKind::Infix(..)
+            | ExprKind::Negate(_)
             | ExprKind::Case { .. }
             | ExprKind::Crossed(_)
             | ExprKind::Collect { .. }

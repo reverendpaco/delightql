@@ -309,8 +309,8 @@ pub(crate) struct Normalizer<'t> {
     /// Whether the walk reads STORED definition source (`ddl::reconstruct`).
     /// Admission is an authoring-time judgment: the text was admitted when
     /// it was authored, and re-materializing it at a call site is not a
-    /// naming position — a companion operation head or a pre-law stored
-    /// spelling must not refuse at use time.
+    /// naming position — a companion operation head or any stored
+    /// spelling admitted when authored must not refuse at use time.
     pub(crate) stored_source: bool,
     /// Whether the walk is inside a COMPANION CELL. THE TWO-ANAPHOR LAW: `@`
     /// is the composition input in a query and the COLUMN SELF-REFERENCE in a

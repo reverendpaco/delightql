@@ -10,7 +10,7 @@ use crate::diagnostic::{DelightQLError, Taxon};
 #[taxon(lineage(DelightQLError::Semantic, Semantic::Ddl))]
 pub enum Ddl {
     /// The head laws: a head is an ordered projection of its body's heading
-    /// (HEADS.md) and a grounding surface. Members refuse heads that
+    /// and a grounding surface. Members refuse heads that
     /// disagree across clauses, mix forms, compute, or conflict with what
     /// the body publishes.
     #[family("head", summary = "A definition head violated a head law.")]

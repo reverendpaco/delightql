@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
 //! A comma run's join roles, its relations' placements and its merged
-//! keys' value rules (W5 #9), decided once every member is known: an early
+//! keys' value rules, decided once every member is known: an early
 //! member's role depends on the members after it.
 //!
 //! A comma run associates left to right: each member joins the members
@@ -41,25 +41,6 @@ pub(crate) fn marked(members: &[Marks]) -> Vec<bool> {
             } else {
                 m.marked
             }
-        })
-        .collect()
-}
-
-/// Each member's effective mark: the mark every judgment of the run reads
-/// (its role, its merges' value rules and the placement of every relation).
-/// Stored by markedness, a marked member is the padded side of its join
-/// with the members it attaches onto; a member an unmarked dependent member
-/// reads (`pinned`) is never padded, since the dependent member has no row
-/// without it, so its mark is spent on nothing and it is required. Under
-/// the written-order fold a dependent member joins the relation accumulated
-/// before it, which it never pads, and the fold's own rule places it.
-pub(crate) fn effective(marked: &[bool], association: Association, pinned: &[bool]) -> Vec<bool> {
-    marked
-        .iter()
-        .enumerate()
-        .map(|(i, m)| match association {
-            Association::Markedness => *m && !pinned.get(i).copied().unwrap_or(false),
-            Association::WrittenOrderFold => *m,
         })
         .collect()
 }

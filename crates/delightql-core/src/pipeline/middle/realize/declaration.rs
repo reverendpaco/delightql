@@ -25,7 +25,7 @@ impl Window<'_, '_> {
         let Statement::Declaration(declaration) = self.graph.statement() else {
             return Err(super::super::core::refuse::contract("a declared table whose graph holds no declaration"));
         };
-        let mut realizer = Realizer::new(self.graph, self.input.output(self.names));
+        let mut realizer = Realizer::new(self.graph, self.input.output(self.names)?);
         realizer.declaration(declaration)
     }
 }

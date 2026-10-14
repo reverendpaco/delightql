@@ -688,21 +688,26 @@ pub fn spend_heads<C: HeadedClause>(
         .map(
             |clause| match clause.head().items.listed().map(<[HeadItem]>::to_vec) {
                 Some(items) => {
-                    // The reference-only law, refused where both facts are
-                    // in hand. Left to resolution it surfaced as a bare
-                    // "Column not found: x" wrapped in a runtime error,
-                    // which names neither the head nor the remedy.
-                    if !clause.body_publishes_names()
-                        && items.iter().any(|item| item.supply.is_reference())
-                    {
-                        return Err(unreachable_head_reference(subject, &items));
-                    }
+                    head_reaches_body(subject, &items, clause.body_publishes_names())?;
                     Ok(clause.spend_head(&items, canonical_names))
                 }
                 None => Ok(clause),
             },
         )
         .collect()
+}
+
+/// THE REFERENCE-ONLY LAW: a head is a REFERENCE into its body, never a
+/// binder, so a listed head naming a position over a body that answers to
+/// no name refuses, with the `@`-header remedy. It is judged on the written
+/// body, before the body is read: left to resolution it surfaces as a bare
+/// "Column not found", which names neither the head nor the remedy, and a
+/// body reading the name the head lists fails for the same reason.
+pub fn head_reaches_body(subject: &str, items: &[HeadItem], body_publishes_names: bool) -> Result<()> {
+    if !body_publishes_names && items.iter().any(|item| item.supply.is_reference()) {
+        return Err(unreachable_head_reference(subject, items));
+    }
+    Ok(())
 }
 
 /// The reference-only law's teaching, with the `@`-header remedy it asks for.

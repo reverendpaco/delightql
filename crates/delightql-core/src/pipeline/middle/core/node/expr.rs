@@ -51,7 +51,7 @@ impl Builder {
         Ok(())
     }
 
-    /// A call, graded where it stands (W5 #11). A grade that contradicts
+    /// A call, graded where it stands. A grade that contradicts
     /// the position is stored as such; the call is refused where its
     /// standing is known (see `decide::grade`). A target function reads its
     /// arguments' bytes.
@@ -284,6 +284,13 @@ impl Builder {
         Ok(self.push_value(ExprKind::Infix(op, left, right)))
     }
 
+    /// Arithmetic negation: an operator, which reads its operand's bytes as
+    /// the infix forms do.
+    pub(crate) fn negate(&mut self, operand: ExprId) -> Result<ExprId, Refusal> {
+        self.observe([operand], "an operator")?;
+        Ok(self.push_value(ExprKind::Negate(operand)))
+    }
+
     /// A case. An anchored case's literal arm compares the anchor with the
     /// literal as a match, consumed as a value; its equality class is
     /// decided here.
@@ -346,7 +353,7 @@ impl Builder {
         self.push_value(ExprKind::Crossed(truth))
     }
 
-    /// A scalar position over a relation, with its cardinality (W5 #17).
+    /// A scalar position over a relation, with its cardinality.
     pub(crate) fn scalar(&mut self, rel: RelId) -> ExprId {
         let cardinality = cardinality(self, rel);
         self.push_value(ExprKind::Scalar { rel, cardinality })
@@ -645,6 +652,7 @@ pub(crate) fn value_facts(arena: &impl Judging, kind: &ExprKind) -> (BinderSet, 
             child(*l, &mut fv, &mut occ);
             child(*r, &mut fv, &mut occ);
         }
+        ExprKind::Negate(e) => child(*e, &mut fv, &mut occ),
         ExprKind::Case {
             anchor,
             arms,
@@ -726,6 +734,7 @@ pub(crate) fn per_row_value(arena: &impl Judging, e: ExprId, keys: &[super::Cell
         },
         ExprKind::Window { .. } => true,
         ExprKind::Infix(_, l, r) => per_row_value(arena, *l, keys, own) || per_row_value(arena, *r, keys, own),
+        ExprKind::Negate(e) => per_row_value(arena, *e, keys, own),
         ExprKind::Case { anchor, arms, default } => {
             anchor.is_some_and(|a| per_row_value(arena, a, keys, own))
                 || arms.iter().any(|(test, result)| {

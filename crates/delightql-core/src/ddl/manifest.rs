@@ -18,7 +18,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use delightql_types::DbValue;
+use delightql_types::StoredValue;
 
 use crate::diagnostic::{Manifest as ManifestDiagnostic, Runtime};
 use crate::error::{DelightQLError, Result};
@@ -31,9 +31,9 @@ pub use super::manifest_contract::{
 /// Reject a manifest entity name that carries a `"`. The imprint DDL path
 /// interpolates entity names into quoted identifiers; the declared-table
 /// branch routes through the DDL generator (`ddl_pipeline::generator`, out of
-/// this module), whose `write_quoted` does NOT double internal quotes, so an
-/// embedded `"` would emit malformed/injected DDL there — `quote_ident` in the
-/// imprint path cannot reach it. Rather than escape theater, we forbid the
+/// this module), whose `write_quoted_scope` / `write_quoted_column` delimit
+/// the name on their own road — `quote_ident` in the imprint path cannot
+/// reach them. Rather than escape theater, we forbid the
 /// character at the source (a triple-quoted DQL literal `"""a"b"""` is the only
 /// way one reaches here). Pinned by
 /// `manifest::tests::entity_name_rejects_embedded_quote`.
@@ -58,10 +58,11 @@ pub(crate) const COMPANIONS: [(&str, &[&str]); 4] = [
     ("defaults", &["entity", "column", "default_val"]),
 ];
 
-/// One companion rule, queried: its published heading and its rows.
+/// One companion rule, queried: its published heading and its rows, each
+/// value as stored, TEXT as its bytes.
 pub(crate) struct CompanionAnswer {
     pub(crate) heading: Vec<Option<String>>,
-    pub(crate) rows: Vec<Vec<DbValue>>,
+    pub(crate) rows: Vec<Vec<StoredValue>>,
 }
 
 /// A library's manifest, read and judged.
@@ -77,8 +78,7 @@ pub struct ManifestRows {
 
 impl ManifestRows {
     /// Read a library's manifest through the whole system. `Ok(None)`: the
-    /// library declares no `_internal` namespace. The caller holds no
-    /// catalog lock — the queries take it.
+    /// library declares no `_internal` namespace.
     pub(crate) fn read(
         system: &crate::system::DelightQLSystem,
         library_fq: &str,
@@ -107,7 +107,7 @@ impl ManifestRows {
         mut answers: HashMap<&'static str, CompanionAnswer>,
     ) -> Result<ManifestRows> {
         let imprinting_present = answers.contains_key("imprinting");
-        let mut read = |companion: &'static str| -> Result<Vec<Vec<DbValue>>> {
+        let mut read = |companion: &'static str| -> Result<Vec<Vec<StoredValue>>> {
             let Some(answer) = answers.remove(companion) else {
                 return Ok(Vec::new());
             };
@@ -156,23 +156,28 @@ impl ManifestRows {
             ));
         }
         let mut constraints = Vec::with_capacity(constraint_rows.len());
-        for row in constraint_rows {
+        for (at, row) in constraint_rows.iter().enumerate() {
             constraints.push((
                 entity_of("constraints", &row[0])?,
                 ConstraintRow {
                     column: text("constraints", "column", &row[1])?,
-                    constraint: text("constraints", "constraint", &row[2])?,
+                    constraint: match &row[2] {
+                        StoredValue::Text(bytes) | StoredValue::Unclassified(bytes) => {
+                            source_cell(library_fq, "constraints", at, "constraint", bytes)?
+                        }
+                        other => text("constraints", "constraint", other)?,
+                    },
                     constraint_name: text("constraints", "constraint_name", &row[3])?,
                 },
             ));
         }
         let mut defaults = Vec::with_capacity(default_rows.len());
-        for row in default_rows {
+        for (at, row) in default_rows.iter().enumerate() {
             defaults.push((
                 entity_of("defaults", &row[0])?,
                 DefaultRow {
                     column: text("defaults", "column", &row[1])?,
-                    default_val: default_value(&row[2]),
+                    default_val: default_value(library_fq, at, &row[2])?,
                 },
             ));
         }
@@ -304,51 +309,91 @@ fn refuse_repeats<T>(
     Ok(())
 }
 
-fn entity_of(companion: &str, value: &DbValue) -> Result<String> {
+/// A text cell's characters, or what the cell holds instead: a stored
+/// TEXT must be UTF-8, and an adapter's unclassified cell is read as its
+/// text.
+fn characters(value: &StoredValue) -> std::result::Result<String, &'static str> {
     match value {
-        DbValue::Text(entity) => Ok(entity.clone()),
-        other => Err(DelightQLError::from(ManifestDiagnostic::CompanionKey {
-            message: format!(
-                "companion rule '{companion}' has a row whose entity is {}, not a name",
-                other.storage_class()
-            ),
-        })),
+        StoredValue::Text(bytes) | StoredValue::Unclassified(bytes) => {
+            String::from_utf8(bytes.clone()).map_err(|_| "text that is not UTF-8")
+        }
+        StoredValue::Null => Err("NULL"),
+        StoredValue::Integer(_) => Err("INTEGER"),
+        StoredValue::Real(_) => Err("REAL"),
+        StoredValue::Blob(_) => Err("BLOB"),
     }
 }
 
-fn text(companion: &str, column: &str, value: &DbValue) -> Result<String> {
-    match value {
-        DbValue::Text(text) => Ok(text.clone()),
-        other => Err(DelightQLError::from(Runtime::General {
+fn entity_of(companion: &str, value: &StoredValue) -> Result<String> {
+    characters(value).map_err(|held| {
+        DelightQLError::from(ManifestDiagnostic::CompanionKey {
             message: format!(
-                "companion rule '{companion}' has a row whose '{column}' is {}, not text",
-                other.storage_class()
+                "companion rule '{companion}' has a row whose entity is {held}, not a name"
+            ),
+        })
+    })
+}
+
+fn text(companion: &str, column: &str, value: &StoredValue) -> Result<String> {
+    characters(value).map_err(|held| {
+        DelightQLError::from(Runtime::General {
+            message: format!(
+                "companion rule '{companion}' has a row whose '{column}' is {held}, not text"
             ),
             details: "Companion cell is not text".to_string(),
-        })),
-    }
+        })
+    })
+}
+
+/// A constraint or default cell is companion-sigil source: its stored
+/// bytes are admitted as source text, so a malformed sequence refuses
+/// before the cell is parsed and is never replaced.
+fn source_cell(
+    library_fq: &str,
+    companion: &str,
+    at: usize,
+    column: &str,
+    bytes: &[u8],
+) -> Result<String> {
+    let input = format!(
+        "companion rule '{library_fq}::_internal.{companion}', row {}, column '{column}'",
+        at + 1
+    );
+    delightql_types::source::text(bytes.to_vec(), &input).map_err(DelightQLError::from)
 }
 
 /// The ordinal as written; the correspondence refuses anything that is not
 /// an integer, naming the column.
-fn ordinal_cell(value: &DbValue) -> OrdinalCell {
+fn ordinal_cell(value: &StoredValue) -> OrdinalCell {
     match value {
-        DbValue::Integer(value) => OrdinalCell::Integer(*value),
-        DbValue::Null => OrdinalCell::Other("NULL".to_string()),
-        DbValue::Real(value) => OrdinalCell::Other(value.to_string()),
-        DbValue::Text(value) => OrdinalCell::Other(value.clone()),
-        DbValue::Blob(_) => OrdinalCell::Other("a BLOB".to_string()),
+        StoredValue::Integer(value) => OrdinalCell::Integer(*value),
+        StoredValue::Real(value) => OrdinalCell::Other(value.to_string()),
+        other => OrdinalCell::Other(match characters(other) {
+            Ok(text) => text,
+            Err("BLOB") => "a BLOB".to_string(),
+            Err(held) => held.to_string(),
+        }),
     }
 }
 
-/// A default cell holds a plain value or a sigil expression; a number is
-/// its own spelling.
-fn default_value(value: &DbValue) -> String {
+/// A default cell holds a plain value or a sigil expression. A number is
+/// its own spelling, and SQL NULL is the literal `null`: the same default a
+/// cell written `null` builds. No literal spells a BLOB, and no text stands
+/// in for one.
+fn default_value(library_fq: &str, at: usize, value: &StoredValue) -> Result<String> {
     match value {
-        DbValue::Text(text) => text.clone(),
-        DbValue::Integer(value) => value.to_string(),
-        DbValue::Real(value) => value.to_string(),
-        other => format!("{:?}", other),
+        StoredValue::Text(bytes) | StoredValue::Unclassified(bytes) => {
+            source_cell(library_fq, "defaults", at, "default_val", bytes)
+        }
+        StoredValue::Integer(value) => Ok(value.to_string()),
+        StoredValue::Real(value) => Ok(value.to_string()),
+        StoredValue::Null => Ok("null".to_string()),
+        StoredValue::Blob(_) => Err(DelightQLError::from(Runtime::General {
+            message: "companion rule 'defaults' has a row whose 'default_val' is a BLOB, which \
+                      spells no default"
+                .to_string(),
+            details: "Companion cell is not text".to_string(),
+        })),
     }
 }
 

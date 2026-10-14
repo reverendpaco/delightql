@@ -205,8 +205,7 @@ pub(crate) enum Referred {
     /// The deciding tier holds several identities; the refusal names them.
     Ambiguous(Refusal),
     /// A name under the reserved target provider `sys::target`: the target
-    /// answers it, and no DQL identity does (THE TARGET SURFACE IS OPEN,
-    /// step 4).
+    /// answers it, and no DQL identity does (THE TARGET SURFACE IS OPEN).
     Provider,
 }
 

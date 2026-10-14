@@ -59,10 +59,6 @@ fn main() {
     serve_stdio(&conninfo);
 }
 
-/// Serve exactly one relay session over stdin/stdout, then exit. stdout
-/// is the protocol channel (binary frames) — nothing else may write to
-/// it; diagnostics go to stderr. When the spawner dies the pipe closes,
-/// read returns EOF, and we exit.
 /// Env-complete a conninfo the way libpq would: rust-postgres reads no
 /// environment, so missing pieces (host/port/user/dbname/password) fill
 /// from PG* variables, falling back to the test-suite sweep container.
@@ -92,6 +88,10 @@ fn complete_config(conninfo: &str) -> Result<postgres::Config, String> {
     Ok(cfg)
 }
 
+/// Serve exactly one relay session over stdin/stdout, then exit. stdout
+/// is the protocol channel (binary frames) — nothing else may write to
+/// it; diagnostics go to stderr. When the spawner dies the pipe closes,
+/// read returns EOF, and we exit.
 fn serve_stdio(conninfo: &str) {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();

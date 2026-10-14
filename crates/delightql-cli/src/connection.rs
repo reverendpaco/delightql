@@ -5,169 +5,14 @@
 /// Provides a unified interface for SQLite, siso, and fatboy connections
 use anyhow::Result;
 use delightql_backends::SqliteConnectionManager;
-use delightql_types::diagnostic::{Client, DelightQLError, Mount};
+use delightql_fatboy_relay::{classify, FatboyManager, Route};
+use delightql_types::diagnostic::{DelightQLError, Mount};
 use delightql_types::DatabaseConnection;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
-/// True when the string is URI-shaped (`scheme://...`) rather than a file
-/// path. One shared test so no caller can fall through to file handling.
-pub fn looks_like_uri(path: &str) -> bool {
-    match path.find("://") {
-        Some(end) if end > 0 => path[..end]
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-')),
-        _ => false,
-    }
-}
-
-/// Split a trailing `#schema` FRAGMENT off a URI-shaped mount target,
-/// CLIENT-SIDE (EFFECTS-ON-TARGETS-PLAN §4.2): a fragment is a locator
-/// WITHIN the resource and is never sent to the server — libpq / the
-/// DuckDB adapter receive only the base. `postgres:///db#production`
-/// → (`postgres:///db`, Some("production")); no fragment → (input, None).
-/// Only URI-shaped inputs are split; a bare file path keeps any `#`
-/// verbatim (a legit filename character), so the fragment surface is a
-/// deliberate URI feature. `?schema=` is NOT a fragment and is never
-/// consulted here — it reads as fake conninfo, and is refused as such.
-pub fn split_schema_fragment(input: &str) -> (String, Option<String>) {
-    if !looks_like_uri(input) {
-        return (input.to_string(), None);
-    }
-    match input.split_once('#') {
-        Some((base, frag)) if !frag.is_empty() => (base.to_string(), Some(frag.to_string())),
-        _ => (input.to_string(), None),
-    }
-}
-
-/// One classified route for a `--db` / `mount!()` input — THE single
-/// scheme-dispatch point (users speak in resources, DelightQL chooses
-/// mechanisms). An unknown scheme teaches; it can never fall through to
-/// file-path handling.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Route {
-    /// A SQLite file — in-process.
-    Sqlite(String),
-    /// A DuckDB file (magic bytes / extension) — the duckdb fatboy.
-    DuckdbFatboy(String),
-    /// A worldly postgres resource — the postgres fatboy, with the URL
-    /// handed to libpq verbatim as conninfo (worldly syntax, worldly
-    /// semantics; `postgres:///db` is libpq's own env-completed form).
-    PostgresFatboy { url: String, display_db: String },
-    /// `delightql-siso://<profile>[/<target>]` — the pipe-coprocess
-    /// residue for resources with no worldly URI (osqueryi and kin).
-    Siso { rest: String },
-}
-
-/// Classify a `--db` / mount input. `via` is the mechanism override
-/// (`--via`); it applies to postgres resources (fatboy | siso).
 /// A locator this session cannot open, as the typed mount refusal.
 fn locator(message: String) -> DelightQLError {
     Mount::Locator { message }.into()
-}
-
-pub fn classify(input: &str, via: Option<&str>) -> delightql_types::Result<Route> {
-    if let Some(v) = via {
-        if !matches!(v, "fatboy" | "siso") {
-            return Err(Client::Argument {
-                message: format!("unknown --via '{v}' (known mechanisms: fatboy, siso)"),
-            }
-            .into());
-        }
-    }
-
-    if let Some(rest) = input.strip_prefix("delightql-siso://") {
-        if rest.is_empty() {
-            return Err(locator(
-                "delightql-siso:// needs a profile: delightql-siso://<profile>[/<target>]"
-                    .to_string(),
-            ));
-        }
-        return Ok(Route::Siso {
-            rest: rest.to_string(),
-        });
-    }
-
-    if looks_like_uri(input) {
-        let scheme_end = input.find("://").expect("looks_like_uri checked");
-        let scheme = input[..scheme_end].to_ascii_lowercase();
-        return match scheme.as_str() {
-            "postgres" | "postgresql" => {
-                let url = url::Url::parse(input)
-                    .map_err(|e| locator(format!("'{input}': not a valid postgres URL: {e}")))?;
-                if url.password().is_some() {
-                    return Err(locator(format!(
-                        "'{input}': passwords are never accepted in connection URLs \
-                         (they would persist into session metadata). Set PGPASSWORD \
-                         in the environment instead."
-                    )));
-                }
-                let display_db = url.path().trim_start_matches('/').to_string();
-                match via {
-                    None | Some("fatboy") => Ok(Route::PostgresFatboy {
-                        url: input.to_string(),
-                        display_db,
-                    }),
-                    Some("siso") => Ok(Route::Siso {
-                        rest: if display_db.is_empty() {
-                            "postgres".to_string()
-                        } else {
-                            format!("postgres/{display_db}")
-                        },
-                    }),
-                    Some(_) => unreachable!("via validated above"),
-                }
-            }
-            "file" => {
-                // RFC 8089: file:///path (empty authority) or file://localhost/path.
-                let url = url::Url::parse(input)
-                    .map_err(|e| locator(format!("'{input}': not a valid file URL: {e}")))?;
-                match url.host_str() {
-                    None | Some("") | Some("localhost") => {}
-                    Some(h) => {
-                        return Err(locator(format!(
-                            "'{input}': file URLs with a remote host ('{h}') are not \
-                             supported — file:///absolute/path only."
-                        )))
-                    }
-                }
-                classify_file_path(url.path(), via)
-            }
-            other => Err(locator(format!(
-                "'{input}': unsupported URI scheme '{other}://'. Known: \
-                 postgres://, file://, delightql-siso://, or a plain file path."
-            ))),
-        };
-    }
-
-    classify_file_path(input, via)
-}
-
-/// Classify a filesystem path by magic bytes / extension.
-fn classify_file_path(path: &str, via: Option<&str>) -> delightql_types::Result<Route> {
-    use std::io::Read;
-
-    if let Some(v) = via {
-        if v != "fatboy" {
-            return Err(Client::Argument {
-                message: format!("--via {v} does not apply to file-backed databases"),
-            }
-            .into());
-        }
-    }
-
-    // DuckDB magic: "DUCK" at offset 8 of the 16-byte header.
-    if let Ok(mut file) = std::fs::File::open(path) {
-        let mut header = [0u8; 16];
-        if file.read_exact(&mut header).is_ok() && &header[8..12] == b"DUCK" {
-            return Ok(Route::DuckdbFatboy(path.to_string()));
-        }
-    }
-    if path.ends_with(".duckdb") || path.ends_with(".ddb") {
-        return Ok(Route::DuckdbFatboy(path.to_string()));
-    }
-
-    // SQLite for .db/.sqlite/anything else (including files to create).
-    Ok(Route::Sqlite(path.to_string()))
 }
 
 /// Connection information structure (unified across all database types)
@@ -184,25 +29,92 @@ pub struct ConnectionInfo {
 pub enum ConnectionManager {
     SQLite(SqliteConnectionManager),
     Pipe(Arc<delightql_cli_siso::PipeConnectionManager>),
-    /// A fatboy process: relay protocol over a Unix socket, foreign
+    /// A fatboy process: relay protocol over its stdin/stdout, foreign
     /// engine behind it (`postgres://host/<db>`, or a DuckDB file).
-    Fatboy(Arc<crate::fatboy_exec::FatboyManager>),
+    Fatboy(Arc<FatboyManager>),
+}
+
+/// One SQLite connection's interrupt handle, held while the connection is.
+struct Interruptible {
+    connection: std::sync::Weak<Mutex<rusqlite::Connection>>,
+    handle: rusqlite::InterruptHandle,
+}
+
+/// The interrupt handles of the live SQLite connections this process opened
+/// through a [`ConnectionManager`]: each one the CLI's factories build for
+/// a handle (its in-memory primary, every mount). A
+/// handle's submission executes on one of these, never on a connection the
+/// REPL holds directly, so C-c interrupts them all; an idle connection
+/// ignores an interrupt.
+///
+/// An entry lives exactly as long as its connection. Managers, handlers and
+/// handler factories share the connection's one `Arc`, so a factory that
+/// drops its manager after building handlers leaves the entry live, and the
+/// last holder's drop retires it at the next registration or interrupt.
+struct InterruptRegistry {
+    entries: Mutex<Vec<Interruptible>>,
+}
+
+impl InterruptRegistry {
+    const fn new() -> Self {
+        InterruptRegistry {
+            entries: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn register(&self, connection: &Arc<Mutex<rusqlite::Connection>>) {
+        let Ok(conn) = connection.lock() else { return };
+        let handle = conn.get_interrupt_handle();
+        drop(conn);
+        if let Ok(mut entries) = self.entries.lock() {
+            entries.retain(|e| e.connection.strong_count() > 0);
+            entries.push(Interruptible {
+                connection: Arc::downgrade(connection),
+                handle,
+            });
+        }
+    }
+
+    /// Interrupt every live connection's running statement; the count of
+    /// live connections.
+    fn interrupt_all(&self) -> usize {
+        let Ok(mut entries) = self.entries.lock() else {
+            return 0;
+        };
+        entries.retain(|e| e.connection.strong_count() > 0);
+        for entry in entries.iter() {
+            entry.handle.interrupt();
+        }
+        entries.len()
+    }
+}
+
+static SQLITE_INTERRUPTS: InterruptRegistry = InterruptRegistry::new();
+
+fn interruptible(manager: SqliteConnectionManager) -> SqliteConnectionManager {
+    SQLITE_INTERRUPTS.register(&manager.get_connection_arc());
+    manager
+}
+
+/// Interrupt whatever statement any of this process's live SQLite
+/// connections is running.
+pub fn interrupt_sqlite_statements() {
+    SQLITE_INTERRUPTS.interrupt_all();
 }
 
 impl ConnectionManager {
     /// Open a classified route (see [`classify`]).
     pub fn open_route(route: Route) -> delightql_types::Result<Self> {
         match route {
-            Route::Sqlite(path) => Ok(ConnectionManager::SQLite(
+            Route::Sqlite(path) => Ok(ConnectionManager::SQLite(interruptible(
                 SqliteConnectionManager::new_file(&path)?,
-            )),
+            ))),
             Route::DuckdbFatboy(path) => {
-                let mgr = crate::fatboy_exec::FatboyManager::connect("duckdb", &path)?;
+                let mgr = FatboyManager::connect("duckdb", &path)?;
                 Ok(ConnectionManager::Fatboy(Arc::new(mgr)))
             }
             Route::PostgresFatboy { url, display_db } => {
-                let mgr =
-                    crate::fatboy_exec::FatboyManager::connect_postgres_url(&url, &display_db)?;
+                let mgr = FatboyManager::connect_postgres_url(&url, &display_db)?;
                 Ok(ConnectionManager::Fatboy(Arc::new(mgr)))
             }
             Route::Siso { rest } => {
@@ -228,9 +140,9 @@ impl ConnectionManager {
 
     /// Create a new in-memory connection (defaults to SQLite)
     pub fn new_memory() -> delightql_types::Result<Self> {
-        Ok(ConnectionManager::SQLite(
+        Ok(ConnectionManager::SQLite(interruptible(
             SqliteConnectionManager::new_memory()?,
-        ))
+        )))
     }
 
     /// Test the connection
@@ -244,7 +156,7 @@ impl ConnectionManager {
                     .map_err(|e| delightql_cli_siso::error::diagnostic("pipe connect", e))?;
                 Ok(())
             }
-            // Fatboy children connect lazily (fatboy_exec FatboyManager::relay);
+            // Fatboy children connect lazily (FatboyManager::relay);
             // there is no eager connection to test here.
             ConnectionManager::Fatboy(_) => Ok(()),
         }
@@ -296,7 +208,7 @@ impl ConnectionManager {
                 Arc::new(Mutex::new(conn))
             }
             ConnectionManager::Fatboy(mgr) => Arc::new(Mutex::new(
-                crate::fatboy_exec::FatboyConnection::new(mgr.clone()),
+                delightql_fatboy_relay::FatboyConnection::new(mgr.clone()),
             )),
         }
     }
@@ -343,11 +255,8 @@ impl ConnectionManager {
         }
     }
 
-    /// Get raw SQLite connection for import operations
+    /// Get raw SQLite connection
     /// Returns the underlying Arc<Mutex<rusqlite::Connection>> for SQLite connections
-    ///
-    /// This is used by import operations that need direct access to the connection
-    /// to work with _bootstrap.* tables.
     pub fn get_raw_sqlite_connection(&self) -> Result<Arc<Mutex<rusqlite::Connection>>> {
         match self {
             ConnectionManager::SQLite(conn) => Ok(conn.get_connection_arc()),
@@ -360,31 +269,15 @@ impl ConnectionManager {
         }
     }
 
-    /// Execute a SQL query against the underlying database connection.
-    ///
-    /// Dispatches to the appropriate backend (SQLite, Pipe, or Fatboy).
-    pub fn execute_query(&self, sql: &str) -> Result<delightql_backends::QueryResults> {
-        match self {
-            ConnectionManager::SQLite(conn) => {
-                delightql_backends::execute_sql_with_connection(sql.to_string(), conn)
-                    .map_err(|e| anyhow::anyhow!("{}", e))
-            }
-            ConnectionManager::Pipe(mgr) => crate::pipe_exec::execute_sql_with_pipe(sql, mgr)
-                .map_err(|e| anyhow::anyhow!("{}", e)),
-            ConnectionManager::Fatboy(mgr) => crate::fatboy_exec::execute_sql_with_fatboy(sql, mgr)
-                .map_err(|e| anyhow::anyhow!("{}", e)),
-        }
-    }
-
     /// Create ConnectionComponents for `open()`.
     ///
     /// The CLI never touches the individual components — it passes the
     /// opaque struct straight to `delightql_core::api::open()`.
     ///
-    /// `mounted_schema` is the client-parsed `#schema` fragment (Phase B):
+    /// `mounted_schema` is the client-parsed `#schema` fragment:
     /// it threads to the recorded `source_ns` AND the introspector/schema
     /// scope (so the recorded fact and the introspected schema agree). A
-    /// fragment on a SQLite target REFUSES (R-S5): SQLite has no schemas.
+    /// fragment on a SQLite target REFUSES: SQLite has no schemas.
     pub fn create_system_components(
         &self,
         mounted_schema: Option<String>,
@@ -422,15 +315,15 @@ impl ConnectionManager {
                     db_type: "sqlite".to_string(),
                     mechanism: "in-process".to_string(),
                     identity,
-                    // SQLite has no schema concept (R-S5); leave unset.
+                    // SQLite has no schema concept; leave unset.
                     mounted_schema: None,
                 })
             }
             // siso (pipe) is a fallback mechanism outside the schema-mount
-            // scope (R-S5: fatboy PG+DuckDB); a fragment on it is ignored.
+            // scope (fatboy PG+DuckDB); a fragment on it is ignored.
             ConnectionManager::Pipe(mgr) => crate::pipe_exec::create_pipe_system_components(mgr),
             ConnectionManager::Fatboy(mgr) => {
-                crate::fatboy_exec::create_fatboy_system_components(mgr, mounted_schema)
+                delightql_fatboy_relay::create_fatboy_system_components(mgr, mounted_schema)
             }
         }
     }
@@ -489,8 +382,14 @@ impl SessionProfile {
                 Box::new(crate::connection_factory::CliConnectionFactory)
             }
         };
-        let mut handle = delightql_core::api::open(factory, Some(mount_factory), boot_settings())
+        let server = matches!(self, SessionProfile::Server);
+        let opened = delightql_core::api::open(factory, Some(mount_factory), boot_settings(server))
             .map_err(anyhow::Error::new)?;
+        let mut handle: Box<dyn delightql_core::api::DqlHandle> = if server {
+            opened
+        } else {
+            Box::new(ClientHandle(opened))
+        };
         // The CLI's embedded database images are BOUND on every profile. A
         // binding is a name→bytes map entry, not a mount: no attachment, no
         // I/O, no cost until a session actually runs
@@ -533,6 +432,88 @@ impl SessionProfile {
     }
 }
 
+/// What `dql` tells core at boot. Only this process knows its working
+/// directory, so it states it; a process whose directory cannot be read
+/// states none, and core then refuses a relative path rather than guessing.
+/// No dialect is stated, for a client or a server: every statement, the
+/// CLI's own and its user's, compiles for the connection its reads reach.
+fn boot_settings(_server: bool) -> delightql_core::api::BootSettings {
+    let base = std::env::current_dir()
+        .ok()
+        .and_then(|dir| dir.to_str().map(str::to_string));
+    delightql_core::api::BootSettings::new().state(delightql_core::api::BASE_DIRECTORY, base.as_deref())
+}
+
+/// A client handle: the handle a client profile opens, every session of
+/// which runs statements on the connections their reads reach.
+struct ClientHandle(Box<dyn delightql_core::api::DqlHandle>);
+
+impl delightql_core::api::DqlHandle for ClientHandle {
+    fn session(&mut self) -> Result<Box<dyn delightql_core::api::DqlSession + '_>, String> {
+        self.0.session()
+    }
+
+    fn session_with_hooks(
+        &mut self,
+        hooks: delightql_core::api::SessionHooks,
+    ) -> Result<Box<dyn delightql_core::api::DqlSession + '_>, String> {
+        self.0.session_with_hooks(hooks)
+    }
+
+    fn observation_session(
+        &mut self,
+    ) -> Result<Box<dyn delightql_core::api::DqlSession + '_>, String> {
+        self.0.observation_session()
+    }
+
+    fn session_stating(
+        &mut self,
+        hooks: delightql_core::api::SessionHooks,
+        settings: &[(&str, Option<&str>)],
+    ) -> Result<Box<dyn delightql_core::api::DqlSession + '_>, String> {
+        self.0.session_stating(hooks, settings)
+    }
+
+    fn observation_session_stating(
+        &mut self,
+        settings: &[(&str, Option<&str>)],
+    ) -> Result<Box<dyn delightql_core::api::DqlSession + '_>, String> {
+        self.0.observation_session_stating(settings)
+    }
+
+    fn create_relay(&mut self) -> Result<Box<dyn delightql_core::api::ServerRelay + '_>, String> {
+        self.0.create_relay()
+    }
+
+    fn stop_signal(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        self.0.stop_signal()
+    }
+
+    fn selftest(&self) -> Vec<delightql_core::diagnostics::DiagnosticFinding> {
+        self.0.selftest()
+    }
+
+    fn bind_static_bytes(&mut self, name: &str, bytes: &'static [u8]) -> Result<(), String> {
+        self.0.bind_static_bytes(name, bytes)
+    }
+
+    fn bind_owned_bytes(&mut self, name: &str, bytes: Vec<u8>) -> Result<(), String> {
+        self.0.bind_owned_bytes(name, bytes)
+    }
+
+    fn set_danger_overrides(&mut self, specs: &[String]) -> Result<(), String> {
+        self.0.set_danger_overrides(specs)
+    }
+
+    fn session_health(&self) -> delightql_core::api::SessionHealthReport {
+        self.0.session_health()
+    }
+
+    fn recover_session(&mut self) -> Result<delightql_core::api::SessionRecovery, String> {
+        self.0.recover_session()
+    }
+}
+
 /// Open a DqlHandle under `profile`.
 ///
 /// Returns `Box<dyn DqlHandle>` — the compiler-enforced API boundary.
@@ -545,37 +526,6 @@ impl SessionProfile {
 /// `mount!` first-query, not by any pre-opened `ConnectionManager`. Keeping
 /// it self-less makes that separation explicit: a `&self` method that
 /// ignores `self` reads as if a manager fed the handle.
-/// What `dql` tells core at boot. Only this process knows its working
-/// directory, so it states it; a process whose directory cannot be read
-/// states none, and core then refuses a relative path rather than guessing.
-/// The dialect this invocation states at boot, fixed by `main` before any
-/// handle opens. Unset in library use: every handle then states none, and
-/// each query takes its connection's dialect.
-static DIALECT: OnceLock<String> = OnceLock::new();
-
-/// Fix the dialect every handle this process opens will state.
-pub fn state_dialect(dialect: Option<String>) {
-    if let Some(dialect) = dialect {
-        let stated = DIALECT.get_or_init(|| dialect.clone());
-        debug_assert_eq!(
-            *stated, dialect,
-            "the invocation's dialect was already stated"
-        );
-    }
-}
-
-fn boot_settings() -> delightql_core::api::BootSettings {
-    let base = std::env::current_dir()
-        .ok()
-        .and_then(|dir| dir.to_str().map(str::to_string));
-    let boot = delightql_core::api::BootSettings::new()
-        .state(delightql_core::api::BASE_DIRECTORY, base.as_deref());
-    match DIALECT.get() {
-        Some(dialect) => boot.state(delightql_core::api::DIALECT, Some(dialect)),
-        None => boot,
-    }
-}
-
 pub fn open_handle(profile: SessionProfile) -> Result<Box<dyn delightql_core::api::DqlHandle>> {
     profile.open().map(|(handle, _)| handle)
 }
@@ -583,6 +533,58 @@ pub fn open_handle(profile: SessionProfile) -> Result<Box<dyn delightql_core::ap
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Opening and dropping connections leaves no registration behind.
+    #[test]
+    fn interrupt_registrations_retire_with_their_connections() {
+        let registry = InterruptRegistry::new();
+        for _ in 0..50 {
+            let manager = SqliteConnectionManager::new_memory().unwrap();
+            registry.register(&manager.get_connection_arc());
+            drop(manager);
+            assert!(registry.entries.lock().unwrap().len() <= 1);
+        }
+        assert_eq!(registry.interrupt_all(), 0);
+    }
+
+    /// A connection the factory's manager no longer holds, but a handler
+    /// still uses, stays registered, and an interrupt reaches the statement
+    /// it is running.
+    #[test]
+    fn a_registration_outlives_the_manager_that_built_its_connection() {
+        let registry = InterruptRegistry::new();
+        let manager = SqliteConnectionManager::new_memory().unwrap();
+        let connection = manager.get_connection_arc();
+        registry.register(&connection);
+        drop(manager);
+        assert_eq!(registry.entries.lock().unwrap().len(), 1);
+
+        let running = Arc::clone(&connection);
+        let statement = std::thread::spawn(move || {
+            let conn = running.lock().unwrap();
+            conn.query_row(
+                "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) \
+                 SELECT count(*) FROM c",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+        });
+        // The statement never ends on its own: only an interrupt that
+        // reaches it lets the thread finish. Repeating it removes any race
+        // with the statement's start.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !statement.is_finished() && std::time::Instant::now() < until {
+            assert_eq!(registry.interrupt_all(), 1);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let result = statement.join().unwrap();
+        assert!(
+            matches!(&result, Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::OperationInterrupted),
+            "{result:?}"
+        );
+        drop(connection);
+        assert_eq!(registry.interrupt_all(), 0);
+    }
 
     /// The contract binds every host: one that states nothing is refused
     /// before any connection or catalog exists, and the refusal names what
@@ -604,7 +606,8 @@ mod tests {
         assert!(refused.contains("state it as none"), "{refused}");
     }
 
-    /// `dql` states its working directory, and core publishes it.
+    /// `dql` states its working directory at boot, and core publishes it;
+    /// no dialect is stated on any session.
     #[test]
     fn dql_states_its_working_directory_at_boot() {
         let mut handle = open_handle(SessionProfile::client()).expect("handle");
@@ -617,11 +620,13 @@ mod tests {
         let here = std::env::current_dir().expect("cwd");
         assert_eq!(
             rows.rows,
-            [[
-                "base_directory".to_string(),
-                "boot".to_string(),
-                here.to_str().expect("utf-8 cwd").to_string()
-            ]]
+            [
+                [
+                    "base_directory".to_string(),
+                    "boot".to_string(),
+                    here.to_str().expect("utf-8 cwd").to_string()
+                ],
+            ]
         );
     }
 
@@ -912,20 +917,22 @@ mod tests {
     }
 
     /// imprint! must target the REQUESTED namespace's mount, not the
-    /// newest same-source cartridge. One owned image mounted twice (same
-    /// locator → same source_path → two independent deserialized copies):
-    /// imprinting into `ia` must land the table in ia's image and leave
-    /// ib's untouched — an ORDER BY c.id DESC source-match fallback would
-    /// route the imprint into `ib` instead.
+    /// newest same-source cartridge. One database file mounted twice (same
+    /// locator, same source): imprinting into `ia` must create the table as
+    /// ia's — the receipt names ia, ia reads it, ib holds no such object —
+    /// where an ORDER BY c.id DESC source-match fallback would route the
+    /// imprint into `ib` instead. An embedded image, which would mount as two
+    /// independent copies, cannot stand in: it is immutable, and creation
+    /// there refuses.
     #[test]
     fn imprint_targets_the_requested_mount_not_the_newest() {
-        let image = {
-            let conn = rusqlite::Connection::open_in_memory().unwrap();
-            conn.execute_batch("CREATE TABLE seed(x); DROP TABLE seed;")
-                .unwrap();
-            conn.serialize("main").unwrap().to_vec()
-        };
         let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("x.sqlite");
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch("CREATE TABLE seed(x); DROP TABLE seed;")
+            .unwrap();
+        let db_s = db.to_string_lossy().to_string();
         let lib = dir.path().join("lib.dql");
         std::fs::write(
             &lib,
@@ -941,31 +948,27 @@ mod tests {
         let lib_path = lib.to_string_lossy().to_string();
 
         let mut handle = open_handle(SessionProfile::client()).unwrap();
-        handle.bind_owned_bytes("imprintimg", image).unwrap();
         let mut session = handle.session().unwrap();
-        crate::exec_ng::query(
-            &mut *session,
-            "mount!(\"delightql-bytes://imprintimg\", \"ia\")(*)",
-        )
-        .expect("mount ia");
-        crate::exec_ng::query(
-            &mut *session,
-            "mount!(\"delightql-bytes://imprintimg\", \"ib\")(*)",
-        )
-        .expect("second same-source mount ib is legal under the link");
+        crate::exec_ng::query(&mut *session, &format!("mount!(\"{db_s}\", \"ia\")(*)"))
+            .expect("mount ia");
+        crate::exec_ng::query(&mut *session, &format!("mount!(\"{db_s}\", \"ib\")(*)"))
+            .expect("second same-source mount ib is legal under the link");
         crate::exec_ng::query(
             &mut *session,
             &format!("consult!(\"{lib_path}\", \"lib::imp\")(*)"),
         )
         .expect("consult");
-        crate::exec_ng::query(&mut *session, "imprint!(\"lib::imp\", \"ia\")(*)")
-            .expect("imprint into ia");
+        let receipt = rows_of(&mut *session, "imprint!(\"lib::imp\", \"ia\")(*)");
+        assert!(
+            receipt[0].iter().any(|cell| cell == "ia")
+                && !receipt[0].iter().any(|cell| cell == "ib"),
+            "the receipt names the requested target: {receipt:?}"
+        );
 
-        crate::exec_ng::query(&mut *session, "ia.t(*)")
-            .expect("the imprinted table must live in ia's image");
+        crate::exec_ng::query(&mut *session, "ia.t(*)").expect("the imprinted table must be ia's");
         crate::exec_ng::query(&mut *session, "ib.t(*)")
             .err()
-            .expect("ib's image must be untouched");
+            .expect("ib must hold no imprinted object");
     }
 
     /// Rows of an in-process query, decoded as text.
@@ -995,9 +998,6 @@ mod tests {
     /// fresh target, and nothing resolvable there. The data half (the files)
     /// is pinned by tests/blueprint_inertness.rs; the ball runner cannot
     /// observe either, because a sequence ends at its first error.
-    ///
-    /// RED-BEFORE: the archive materialized into `second` and was moved to
-    /// `second::_0_blueprint`, vacating `main::_0_blueprint`.
     #[test]
     fn refused_reimprint_leaves_the_catalog_as_the_lawful_imprint_left_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -1102,10 +1102,6 @@ mod tests {
     /// manifest namespace beneath it has gone, and refuses and names that
     /// child before then. None of it takes the catalog down: the same session
     /// reads the catalog and the imprinted table afterward.
-    ///
-    /// RED-BEFORE: both verbs panicked on the archive's kind while holding
-    /// the catalog lock, and `reconsult!` of the manifest namespace inside
-    /// the archive reloaded it from the replacement file.
     #[test]
     fn archive_removal_and_refused_reconsult_leave_the_session_whole() {
         let dir = tempfile::tempdir().unwrap();
@@ -1222,102 +1218,6 @@ mod tests {
                 vec!["3".to_string()]
             ],
             "the imprinted table still answers"
-        );
-    }
-
-    #[test]
-    fn postgres_urls_route_to_the_fatboy() {
-        let r = classify("postgres://alice@db.example:5432/prod", None).unwrap();
-        assert_eq!(
-            r,
-            Route::PostgresFatboy {
-                url: "postgres://alice@db.example:5432/prod".into(),
-                display_db: "prod".into()
-            }
-        );
-        // libpq's env-completed form
-        let r = classify("postgres:///dql_core", None).unwrap();
-        assert_eq!(
-            r,
-            Route::PostgresFatboy {
-                url: "postgres:///dql_core".into(),
-                display_db: "dql_core".into()
-            }
-        );
-        // postgresql:// spelling too
-        assert!(matches!(
-            classify("postgresql://h/d", None).unwrap(),
-            Route::PostgresFatboy { .. }
-        ));
-        // --via siso reroutes to the pipe coprocess
-        assert_eq!(
-            classify("postgres:///dql_core", Some("siso")).unwrap(),
-            Route::Siso {
-                rest: "postgres/dql_core".into()
-            }
-        );
-    }
-
-    #[test]
-    fn secrets_never_enter_connection_urls() {
-        let err = classify("postgres://alice:hunter2@h/d", None)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("passwords are never accepted"), "{err}");
-        assert!(err.contains("PGPASSWORD"), "{err}");
-    }
-
-    #[test]
-    fn file_urls_and_paths_classify_by_content() {
-        assert_eq!(
-            classify("some/dir/data.db", None).unwrap(),
-            Route::Sqlite("some/dir/data.db".into())
-        );
-        assert_eq!(
-            classify("weird:name.db", None).unwrap(),
-            Route::Sqlite("weird:name.db".into())
-        );
-        // duckdb by extension routes to the fatboy — no teaching error
-        assert_eq!(
-            classify("analytics.duckdb", None).unwrap(),
-            Route::DuckdbFatboy("analytics.duckdb".into())
-        );
-        assert_eq!(
-            classify("file:///data/x.duckdb", None).unwrap(),
-            Route::DuckdbFatboy("/data/x.duckdb".into())
-        );
-        let err = classify("file://remotehost/x.db", None)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("remote host"), "{err}");
-    }
-
-    #[test]
-    fn unknown_schemes_teach_the_supported_set() {
-        for input in ["mysql://host/db", "oracle://host/db", "delightql://x"] {
-            let err = classify(input, None).unwrap_err().to_string();
-            let scheme = &input[..input.find("://").unwrap()];
-            assert!(
-                err.contains(&format!("unsupported URI scheme '{scheme}://'")),
-                "{input}: {err}"
-            );
-            assert!(err.contains("Known: postgres://"), "{input}: {err}");
-        }
-    }
-
-    #[test]
-    fn siso_scheme_routes() {
-        assert_eq!(
-            classify("delightql-siso://osqueryi", None).unwrap(),
-            Route::Siso {
-                rest: "osqueryi".into()
-            }
-        );
-        assert_eq!(
-            classify("delightql-siso://postgres/dql_core", None).unwrap(),
-            Route::Siso {
-                rest: "postgres/dql_core".into()
-            }
         );
     }
 }

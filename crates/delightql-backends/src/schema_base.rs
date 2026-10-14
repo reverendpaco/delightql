@@ -37,29 +37,24 @@ impl Default for DatabaseSchema {
 }
 
 impl DatabaseSchema {
-    /// Create a new empty schema
     pub fn new() -> Self {
         Self {
             tables: HashMap::new(),
         }
     }
 
-    /// Add a table to the schema
     pub fn add_table(&mut self, table: TableInfo) {
         self.tables.insert(table.name.clone(), table);
     }
 
-    /// Get a table by name
     pub fn get_table(&self, name: &str) -> Option<&TableInfo> {
         self.tables.get(name)
     }
 
-    /// Get all table names
     pub fn table_names(&self) -> Vec<String> {
         self.tables.keys().cloned().collect()
     }
 
-    /// Check if a table exists
     pub fn has_table(&self, name: &str) -> bool {
         self.tables.contains_key(name)
     }

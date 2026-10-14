@@ -82,17 +82,8 @@ pub enum Resolution {
     #[error(transparent)]
     Ho(Ho),
 
-    /// The trailing access group on a parameterized-rule call is ordinary
-    /// argumentative access over the declared heading: bare names bind, _
-    /// discards, a repeated name self-unifies (null-safe), a literal
-    /// filters. Other element shapes (qualified references, expressions)
-    /// are not access patterns — compute in a pipe stage instead.
-    #[leaf("ho_access/pattern_shape", class = Syntax, summary = "An access-pattern element has an unsupported shape.")]
-    #[error("Validation error: {message}")]
-    HoAccessPatternShape { message: String },
-
     /// A pipe stage publishes a relation with no authored name, and `_`
-    /// POINTS at it (LVARS.md). It is deixis, not a name: it performs no
+    /// POINTS at it. It is deixis, not a name: it performs no
     /// name lookup, and it requires exactly one visible unnamed pipe output.
     #[family(
         "pipe",
@@ -116,30 +107,12 @@ pub enum Resolution {
     #[error(transparent)]
     Anon(AnonBinding),
 
-    /// A context marker (`::ctx`) stood in a position that takes none.
-    #[leaf("context/marker_position", class = Syntax, summary = "A context marker stood where none is admitted.")]
-    #[error("Validation error: {message}")]
-    ContextMarkerPosition { message: String },
-
-    /// A predicate in a correlated position reads no column of the row it
-    /// is correlated with, so it constrains nothing about that row.
-    #[leaf("correlation/uncorrelated_predicate", class = Syntax, summary = "A correlated predicate reads nothing of its row.")]
-    #[error("Validation error: {message}")]
-    CorrelationUncorrelatedPredicate { message: String },
-
     /// A correspondence must be exact: every position on one side answers
     /// exactly one on the other. The message names the position that does
     /// not.
     #[leaf("correspondence/not-exact", class = Syntax, summary = "A correspondence is not exact.")]
     #[error("Validation error: {message}")]
     CorrespondenceNotExact { message: String },
-
-    /// The live semantic relation environment could not answer for a scope
-    /// a qualified reference named: the relation the scope stood for is no
-    /// longer in the environment.
-    #[leaf("scope/stale", class = Syntax, summary = "A qualified reference named a scope no longer live.")]
-    #[error("Validation error: {message}")]
-    ScopeStale { message: String },
 }
 
 /// `semantic/resolution/ho/…`
@@ -156,11 +129,11 @@ pub enum Ho {
     #[error("Validation error: {message}")]
     IncompleteApplication { message: String },
 
-    /// R8, strict: a piped relation lands at the FIRST formal parameter, or
-    /// at exactly one explicit @ — never a search for a table parameter
-    /// elsewhere, never displacement of a supplied argument. If the first
-    /// parameter is already occupied, say where the pipe goes: f("arg", @).
-    /// Two @ placeholders refuse — one pipe, one landing.
+    /// A piped relation lands at the call's first formal parameter, or at
+    /// the one place an explicit `@` marks. It never searches for a table
+    /// parameter elsewhere and never displaces a supplied argument. When the
+    /// first parameter is already supplied, mark where the pipe goes:
+    /// `f("arg", @)`. Two `@` placeholders refuse: one pipe has one landing.
     #[leaf("pipe_landing", class = Syntax, summary = "The pipe's landing at this call is ill-formed.")]
     #[error("Validation error: {message}")]
     PipeLanding { message: String },
@@ -224,34 +197,11 @@ pub enum Ho {
     #[error("Validation error: {message}")]
     ResidualFrontier { message: String },
 
-    /// A residual rule value's remaining inputs were supplied out of the
-    /// order its signature declares.
-    #[leaf("residual-order", class = Syntax, summary = "A residual rule value's inputs were supplied out of order.")]
-    #[error("Validation error: {message}")]
-    ResidualOrder { message: String },
-
     /// The complete left prefix a residual rule value seals must be
     /// supplied; a gap in it leaves nothing to close.
     #[leaf("residual-prefix", class = Syntax, summary = "A residual rule value's sealed prefix is incomplete.")]
     #[error("Validation error: {message}")]
     ResidualPrefix { message: String },
-
-    /// A residual rule value stood in a role its signature does not
-    /// declare: a scalar where a relation was closed, or the reverse.
-    #[leaf("residual-role", class = Syntax, summary = "A residual rule value stood in the wrong role.")]
-    #[error("Validation error: {message}")]
-    ResidualRole { message: String },
-
-    /// A rule-valued formal was used as something other than a rule value
-    /// inside the body that declares it.
-    #[leaf("rule-formal", class = Syntax, summary = "A rule-valued formal was misused in its body.")]
-    #[error("Validation error: {message}")]
-    RuleFormal { message: String },
-
-    /// A rule value must be pure; an effect rule cannot close into one.
-    #[leaf("rule-value-effect", class = Syntax, summary = "An effect rule cannot be a rule value.")]
-    #[error("Validation error: {message}")]
-    RuleValueEffect { message: String },
 
     /// A rule-valued actual must be a rule reference or a closed residual
     /// application; the form written is neither.
@@ -312,12 +262,6 @@ pub enum ResolutionSetop {
     #[leaf("minus_heading", class = Syntax, summary = "A minus's two operands do not publish the same exact heading.")]
     #[error("Validation error: {message}")]
     MinusHeading { message: String },
-
-    /// A correlation shared by both arms of a set operation would bind one
-    /// reference to two operands.
-    #[leaf("correlation/shared", class = Syntax, summary = "A set-operation correlation is shared by both arms.")]
-    #[error("Validation error: {message}")]
-    CorrelationShared { message: String },
 }
 
 /// `semantic/resolution/anon/…`

@@ -186,6 +186,13 @@ impl<'t> Formatter<'t> {
         if opens(&next.text) && value_like(&prev.text) && !self.is_keyword(prev) {
             return false;
         }
+        // Between two signs the gap is the author's even beside an infix
+        // operator: a subtraction glued to a negation (`x--y`) refuses as
+        // the comment it spells, while `x - -y` subtracts, so opening the
+        // gap would change the query.
+        if prev.text == "-" && next.text == "-" {
+            return prev.end < next.start;
+        }
         // An infix operator takes room on both sides whatever the author
         // wrote: `age>=30` and `age >= 30` are the same term.
         if self.is_infix(prev) || self.is_infix(next) {

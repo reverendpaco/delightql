@@ -42,7 +42,7 @@ impl BinEntity for UnconsultPredicate {
                 _is_optional: false,
             }],
             // The receipt heading is the DESCRIPTOR's declaration
-            // Core + ruled §8 additions.
+            // Core plus the descriptor's declared echoes.
             output_schema: OutputSchema::Relation(super::descriptor_receipt_schema("unconsult")),
         }
     }
@@ -60,7 +60,7 @@ impl EffectExecutable for UnconsultPredicate {
     fn execute(
         &self,
         arguments: &[DomainExpression],
-        alias: Option<String>,
+        _alias: Option<String>,
         system: &mut crate::system::DelightQLSystem,
     ) -> Result<EntityResult> {
         if arguments.len() != 1 {
@@ -82,10 +82,9 @@ impl EffectExecutable for UnconsultPredicate {
 
         system.unconsult_namespace(&namespace)?;
 
-        Ok(EntityResult::Relation(super::descriptor_core_receipt(
+        Ok(EntityResult::Receipt(super::descriptor_core_receipt(
             "unconsult",
             &[Some(namespace.clone())],
-            alias,
         )))
     }
 }

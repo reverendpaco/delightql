@@ -26,7 +26,7 @@
 //!
 //! - selection reaches derivatives through the rewired edges, and a
 //!   qualified reference from inside the world maps its target through the
-//!   world's closure (`DeclarationReach::derivative_of`), so a body opened
+//!   world's closure, so a body opened
 //!   from a derivative reaches derivatives, never a source;
 //! - body opening binds a derivative's holes to the data world its OWN
 //!   namespace row publishes — no opener hands a data world down, and a
@@ -37,7 +37,7 @@
 //!   this same derivation and admission.
 //!
 //! ADMISSION judges every recorded reference of every derivative by THE
-//! judgment body opening applies — the new middle's selection
+//! judgment body opening applies — the middle's selection
 //! (`pipeline::middle::api`) at the derivative family's own body
 //! site, its link/hole judgment for a bare name — so a name
 //! the reach answers is a lexical link, a name nothing answers is a data

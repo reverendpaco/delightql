@@ -54,9 +54,13 @@ CREATE TABLE connection_type_enum (
 --                  label 'session:primary' for the pre-mount placeholder)
 --   mechanism    — HOW DelightQL reaches it (in-process | fatboy | siso | attach)
 --   identity     — what the resource ASSERTS about itself, obtained at
---                  connect, method-prefixed (pg-system-id:…, realpath:…).
--- Identity is the unique key when present; resource/mechanism need not be
--- unique (two spellings may reach one server — identity catches that).
+--                  connect, method-prefixed (pg-system-id:…/db:…, realpath:…).
+-- A row is a LIVE SESSION (or the primary's record of an attached schema),
+-- never a resource: two sessions reaching one database are two rows with
+-- one identity, each with its own temporary objects, options and
+-- transaction. Identity is therefore recorded, not a key — it lets the
+-- catalog show which rows reach one resource and lets a namespace mounted
+-- again from another spelling of its resource be recognized.
 CREATE TABLE connection (
     id INTEGER PRIMARY KEY,
     resource_uri TEXT NOT NULL,
@@ -72,7 +76,7 @@ CREATE TABLE connection (
     FOREIGN KEY (connection_type) REFERENCES connection_type_enum(id),
     FOREIGN KEY (shadow_namespace_id) REFERENCES namespace(id)
 );
-CREATE UNIQUE INDEX connection_identity_uq ON connection(identity)
+CREATE INDEX connection_identity ON connection(identity)
     WHERE identity IS NOT NULL;
 
 -- ============================================================================
@@ -257,17 +261,6 @@ WHEN NEW.child_interior_entity_id IS NOT NULL
 BEGIN
     SELECT RAISE(ABORT, 'interior_child_shares_its_entity: a nested interior belongs to the entity of the interior that holds it');
 END;
-
--- ============================================================================
--- Entity Resolution: Tracks when a reference resolves to a definition.
--- The row relates two entities and retires with either.
-CREATE TABLE entity_resolution (
-    entity_id INTEGER NOT NULL,
-    referenced_entity_id INTEGER NOT NULL,
-    FOREIGN KEY (entity_id) REFERENCES entity(id) ON DELETE CASCADE,
-    FOREIGN KEY (referenced_entity_id) REFERENCES referenced_entity(id) ON DELETE CASCADE,
-    PRIMARY KEY (entity_id, referenced_entity_id)
-);
 
 -- ============================================================================
 -- NAMESPACE TABLES (Namespace hierarchy and entity activation)
@@ -542,25 +535,28 @@ CREATE TABLE namespace_alias (
     FOREIGN KEY (target_namespace_id) REFERENCES namespace(id)
 );
 
--- Liminal Receipt: THE LIMINAL RELATION's storage (EFFECT-ALGEBRA §8).
--- One row per executed liminal directive of the namespace's OWN file, in
--- file-appearance order — rowid IS the insertion order (the engine-courtesy
--- ordering contract; the presented ledger carries no sequence column).
--- `receipt` is the receipt row as a JSON object (success, operation, then
--- the directive's echo columns); `echoes` is the ordered JSON array of this
--- receipt's echo column names, from which the ledger's corresponding-union
--- presentation schema is computed at drill time.
+-- Liminal Receipt: THE LIMINAL RELATION's storage, in its one fixed heading
+-- (operation, success, met, goal, name, receipt), which the catalog functor's
+-- `liminal` interior reads as it is. One row per top-level form of the
+-- namespace's OWN file, in file-appearance order — rowid IS the insertion
+-- order (the engine-courtesy ordering contract; the presented ledger carries
+-- no sequence column). A directive's row holds its whole receipt row as a
+-- JSON object in `receipt`; a GOAL row its witness in `met` and `goal`; a
+-- DEFINE row the defined entity in `name`; a column a form has no value for
+-- is NULL.
 -- Session-scoped catalog state: rows are written inside the consult
 -- transaction (abort rolls the ledger away with the namespace), die with the
 -- namespace (destroy_namespace) and are replaced whole on reconsult
--- (clear_namespace_contents). Pinned by effects/liminal--43, --45 and the
--- liminal_ledger_* tests in bin_cartridge/prelude/consult.rs.
+-- (clear_namespace_contents).
 CREATE TABLE liminal_receipt (
     id INTEGER PRIMARY KEY,
     namespace_id INTEGER NOT NULL,
     operation TEXT NOT NULL,
-    echoes TEXT NOT NULL,
-    receipt TEXT NOT NULL,
+    success INTEGER NOT NULL,
+    met INTEGER,
+    goal TEXT,
+    name TEXT,
+    receipt TEXT,
     FOREIGN KEY (namespace_id) REFERENCES namespace(id)
 );
 
@@ -583,34 +579,6 @@ CREATE TABLE grounding (
     FOREIGN KEY (lib_namespace_id) REFERENCES namespace(id),
     FOREIGN KEY (root_namespace_id) REFERENCES namespace(id)
 );
-
--- ============================================================================
--- VIEWS (Derived/computed data)
--- ============================================================================
-
--- Grounded Entity: Entities where all references (direct and transitive) are resolved
--- An entity is grounded when it has no dangling references
-CREATE VIEW GroundedEntity AS
-SELECT DISTINCT e.id as entity_id, e.cartridge_id
-FROM entity e
-WHERE NOT EXISTS (
-    -- Has no unresolved references
-    SELECT 1 FROM referenced_entity re
-    WHERE re.containing_entity_id = e.id
-      AND NOT EXISTS (
-          -- Reference is resolved
-          SELECT 1 FROM entity_resolution er
-          WHERE er.referenced_entity_id = re.id
-      )
-);
-
--- External Namespaces: All external namespaces mentioned in entity definitions
--- Shows which external cartridges need to be loaded
-CREATE VIEW ExternalNamespaces AS
-SELECT DISTINCT re.namespace, e.id as entity_id, e.cartridge_id
-FROM referenced_entity re
-JOIN entity e ON re.containing_entity_id = e.id
-WHERE re.namespace IS NOT NULL;
 
 -- ============================================================================
 -- EXECUTION DIAGNOSTICS TABLES (sys::execution)
@@ -1062,8 +1030,6 @@ CREATE TABLE identifier (
 );
 
 INSERT INTO identifier (kind, hierarchy, summary, explanation) VALUES
-    ('danger', 'cardinality/cartesian', 'Unrestricted cartesian product.', 'DECLARED, NOT YET ENFORCED (2026-07-17, R-1): the intended OFF behavior — a join with no usable key refuses (the classic accidental row explosion) — is not built; today a condition-less join compiles and runs as a cartesian product regardless of this gate. When enforcement lands, OFF will refuse and ON will allow. Guardrail-class: may be opened from the CLI (--danger cardinality/cartesian=ON) or inline.'),
-    ('danger', 'termination/unbounded', 'Unbounded recursive query.', 'DECLARED, NOT YET ENFORCED (2026-07-17, R-1): the intended OFF behavior — recursive queries must be provably bounded — is not built; today an unbounded recursion compiles without warning (and may not terminate). When enforcement lands, OFF will refuse and ON will allow. Guardrail-class: CLI-overridable.'),
     ('danger', 'semantics/min_multiplicity', 'True INTERSECT ALL via ROW_NUMBER (min-multiplicity).', 'Changes what a set operator MEANS (bag semantics via minimum multiplicity), so it is semantic-class: inline-only ((~~danger://semantics/min_multiplicity ON~~)), never a CLI flag — a flag that silently changes query meaning would make the same text mean different things in different shells.'),
     ('config', 'generation/rule/inlining/view', 'Inline consulted view rules instead of emitting CTEs.', 'Strategy selection, not meaning: with this ON the compiler inlines view-rule bodies as subqueries rather than emitting CTEs. Results are identical either way; generated SQL shape differs. Inline: (~~config://generation/rule/inlining/view ON~~); CLI: --config.'),
     ('config', 'generation/rule/inlining/fact', 'Inline consulted fact rules instead of emitting CTEs.', 'As generation/rule/inlining/view, for fact rules.'),

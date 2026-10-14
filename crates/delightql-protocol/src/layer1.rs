@@ -4,7 +4,7 @@
 //
 // Control operations that live outside the data term vocabulary.
 // The DQL compiler produces ClientTerm (layer0) — it *cannot* produce
-// a ControlOp. Only programmatic clients (pack-man) can send Control
+// a ControlOp. Only programmatic clients (the ball runner and the CLI) can send Control
 // messages. Safety by construction: no REPL footgun.
 
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,7 @@ pub enum ControlOp {
     Reset,
     Shutdown,
     /// Set per-session base path for relative file resolution (mount!, consult!, etc.).
-    /// Cleared by Reset. Only meaningful over socket transport (pack-man → dql server).
+    /// Cleared by Reset. Only meaningful over socket transport (the ball runner and the CLI → dql server).
     Cwd(String),
 }
 
@@ -41,6 +41,7 @@ pub enum ControlResponse {
 }
 
 impl ControlResponse {
+    #[cfg(any(unix, test))]
     pub(crate) fn of_result(result: ControlResult) -> ControlResponse {
         match result {
             ControlResult::Ok => ControlResponse::Ok,

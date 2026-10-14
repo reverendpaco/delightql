@@ -1,0 +1,22 @@
+# Shared build inputs. Developer-specific job counts, linkers and compiler
+# wrappers belong in the environment or $CARGO_HOME/config.toml.
+
+# WASM: the generated parser.c is compiled by the C compiler cc-rs finds
+# (`CC_wasm32_unknown_unknown`, else `clang`), which must carry the wasm32
+# backend; its C headers come from the tree-sitter-language crate and every
+# libc symbol the runtime needs is defined in the module, so the link
+# tolerates no undefined symbol. `make wasm` passes the pinned zig's clang
+# (.tools/bin/zig-wasm-cc); Apple's system clang lacks the backend.
+
+[env]
+# SQLite's math functions (sqrt, cos, …) on the native build: libsqlite3-sys
+# reads this list while compiling its bundled amalgamation. The browser's
+# SQLite has them by sqlite-wasm-rs's default; the Makefile's
+# WASM_SQLITE_CFLAGS keeps the two option sets equal. A plain `cargo build`
+# enables these functions too.
+LIBSQLITE3_FLAGS = "SQLITE_ENABLE_MATH_FUNCTIONS"
+
+# Every test process — cargo test binaries and the dql binaries they
+# spawn — writes its session files (error.log / context / replay-script)
+# under target/, never into the developer's real state directory.
+DQL_STATE_DIR = { value = "target/test-state", relative = true }

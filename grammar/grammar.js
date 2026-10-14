@@ -85,6 +85,7 @@ module.exports = grammar({
     $.domain_expression,
     $.function_application,
     $.non_infix_application,
+    $.primary,
     $.ground,
     $.literal,
     $.mention,
@@ -148,8 +149,8 @@ module.exports = grammar({
     // DelightQL, and the façade maps every span back past them so no caller
     // sees a coordinate it did not write.
     // =====================================================================
-    // A canonical file declaring nothing declares nothing: `consult_file` is a
-    // Kleene star, so blank and comments-only sources stand. Emptiness lives
+    // A canonical file declaring nothing declares nothing: the root is
+    // optional, so blank and comments-only sources stand. Emptiness lives
     // on the start rule because that is the one place Tree-sitter admits it;
     // an unmarked source with no forms IS the canonical branch, having simply
     // nothing to show.
@@ -200,19 +201,12 @@ module.exports = grammar({
     // Basics — names
     // =====================================================================
 
-    // THE ENGINE'S CATALOG IS THE ENGINE'S: the dot is DQL's catalog, the
-    // slash is the engine's. An engine reference heads a pure relation access
-    // and is excluded by construction from effect names and DML targets.
-    //
-    // WHEREVER A RELATION IS ACCESSED, and nowhere else. This is the head of
-    // every pure relation access — the functor family, the outer-marked one,
-    // existence, relational membership, the inner form, the piped invocation.
-    // A CALLABLE's name is `callee`, which stays narrow: `main/upper:(x)`
-    // names no function, so the exclusion is by construction there too. The
-    // narrower spelling in the relational positions was not: a `main/orders`
-    // in value position then read as `main` divided by a scalar subquery, and
-    // resolution reported a missing column named `main`.
-    relation_name: $ => choice($.predicate_identifier, $.engine_reference),
+    // WHEREVER A RELATION IS ACCESSED: the head of every pure relation
+    // access — the functor family, the outer-marked one, existence,
+    // relational membership, the inner form, the piped invocation. A name is
+    // DQL's: a target's own catalog reaches a user through `sys::target`,
+    // never through a spelling of the engine's schema.
+    relation_name: $ => $.predicate_identifier,
 
     predicate_identifier: $ => seq(
       optional(field('namespace', $.namespace_qual)),
@@ -235,24 +229,6 @@ module.exports = grammar({
     ),
 
     self_relative: $ => '.::',
-
-    // THE SLASH RIDES THE NAME, and it has to. A `/` of its own wins the
-    // lexer race against division on length, so `x/2.2` — which no engine
-    // reference can derive, `2.2` being no identifier — would have no reading
-    // at all. Matching the whole `/name` lets longest-match decide: where a
-    // name follows, this is the reference; where a number does, the `/` is
-    // division, as the law says it is.
-    engine_reference: $ => seq(
-      field('engine', $.identifier),
-      field('name', $.engine_name),
-    ),
-
-    // ONE token, slash included. Split into `/` plus a name, the immediate
-    // slash would still win on preference before the name was ever seen.
-    engine_name: $ => token.immediate(seq(
-      '/',
-      choice(/[a-zA-Z_][a-zA-Z0-9_]*/, seq('`', /[^`\n]*/, '`')),
-    )),
 
     // WORDS ARE NOT RESERVED. Every keyword token is an identifier where the
     // grammar reaches one; a keyword's own production is preferred only where
@@ -350,7 +326,7 @@ module.exports = grammar({
     // THE IMPLICIT STAR: an interior continuation always starts realised, so
     // `p(C) ≡ p(*) C` and the `*` in `users(*)` is the qualify postfix, not a
     // second glob carrier. ONE authority for `*`-in-an-interior; the head
-    // positions (`glob_head`, `ho_param`) keep their own literal glob because
+    // positions (`glob_heading`, `ho_param`) keep their own literal glob because
     // no continuation is admitted there.
     interior_functor: $ => seq(
       field('relation', $.relation_name),
@@ -514,7 +490,7 @@ module.exports = grammar({
       choice(
         // `;`-rows left of `&` are one lifted relation, rows right of it
         // another: `f(1, 100; 2, 200 & 1, "x"; 2, "y")(*)` supplies two.
-        // Disambiguating exactly that is why `&` was adopted (FN.9).
+        // `&` is what tells the two apart (top-grammar.md FN.9).
         seq(
           field('lifted', $.data_row),
           repeat1(seq(';', field('lifted', $.data_row))),
@@ -582,7 +558,7 @@ module.exports = grammar({
       $.renamed_slot,
     ),
 
-    // THE WRITTEN NAME IS THE NAMING (FN.12), so a positional slot has nothing
+    // THE WRITTEN NAME IS THE NAMING (top-grammar.md FN.12), so a positional slot has nothing
     // for `as` to rename. Recognized here so the ruled teaching can name the
     // alias the author wrote and point at the projection that does rename,
     // rather than a generic syntax error at the `as`. Nothing normalizes it:
@@ -631,8 +607,8 @@ module.exports = grammar({
 
     // ONE let block. A pure let block and an effect one would accept the same
     // items until an effect CTE's '!' appeared, so two repeat nonterminals over
-    // the same alternatives fork at EVERY item and the stacks multiply — five
-    // preamble bindings was enough to exhaust them. The relex/effrelex split is
+    // the same alternatives fork at EVERY item and the stacks multiply — a
+    // handful of preamble bindings exhausts them. The relex/effrelex split is
     // carried by the BODY, which is where it is decidable; whether an effect
     // CTE may stand in a pure query is a judgment over the built block.
     let_block: $ => repeat1(choice($.cte, $.cfe, $.effect_cte, $.ddl_annotation)),
@@ -793,9 +769,9 @@ module.exports = grammar({
     // "k": {…} nests; "k": ~> {…} iterates.
     nested_pattern: $ => seq($.key, choice($.tree_pattern, $.iteration)),
 
-    // FN.22 (amended): a metadata group may stand as an induced member's
-    // body — `"by_country": ~> country:~> {sales}` iterates into the keyed
-    // group.
+    // domain-expressions-grammar.md FN.22: a metadata group may stand as an
+    // induced member's body — `"by_country": ~> country:~> {sales}` iterates
+    // into the keyed group.
     iteration: $ => seq($.reduction_sigil, choice($.iteration_pattern, $.metadata_binding)),
 
     // The target an iteration licenses. Structural patterns are lawful both
@@ -1244,7 +1220,7 @@ module.exports = grammar({
     scalar_param: $ => $.identifier,
 
     // THE PARAMETER LIST MAY BE EMPTY: `pi:() :- 3.14159` and the paren-less
-    // `pi :- 3.14159` define one zero-argument value function (FN.28), and
+    // `pi :- 3.14159` define one zero-argument value function (top-grammar.md FN.28), and
     // `:pi` / `pi:()` invoke either.
     function_rule: $ => seq(
       field('name', $.predicate_identifier),
@@ -1259,7 +1235,7 @@ module.exports = grammar({
     // CCAFE — THE CONTEXT-CAPTURING FUNCTION, at definition scope. `..`
     // captures enclosing-row columns exactly as it does in a query-scoped CFE;
     // a consulted function and a query-scoped one are the same kind of thing,
-    // so the parameter list is the same list. (FN.38)
+    // so the parameter list is the same list. (top-grammar.md FN.38)
     function_param: $ => choice(
       $.context_marker,
       $.callable_param,
@@ -1271,10 +1247,10 @@ module.exports = grammar({
 
     // A CLAUSE BODY IS A COMPLETE EXPRESSION OF ITS CATEGORY. The relational
     // rule's body is a `relex` — a let block and the chain it feeds — and the
-    // effect rule's is the effectual twin, `effrelex`. Narrowing it to the
-    // bare chain made a labelled CTE unspellable in an effect rule while the
-    // same block is spellable in every other effect position, which is a
-    // shape accident and not a distinction the effect algebra draws.
+    // effect rule's is the effectual twin, `effrelex`. Narrowed to the bare
+    // chain, a labelled CTE would be unspellable in an effect rule while the
+    // same block is spellable in every other effect position — a shape
+    // accident, not a distinction the effect algebra draws.
     //
     // The block is ONE production carrying pure and effectual bindings alike,
     // and the body after it is still an `effect_chain`: an effect rule's body
@@ -1804,6 +1780,23 @@ module.exports = grammar({
       $.enclyph_like,
       $.json_access,
       $.parameter_reference,
+      $.unary_negation,
+    ),
+
+    // ARITHMETIC NEGATION OF AN IMMEDIATE PRIMARY. The primary derives no
+    // infix form, so `-x / y` is `(-x) / y` and `-x + y` is `(-x) + y` with
+    // no precedence to consult, and a compound is negated through its own
+    // parentheses: `-(x + y)`. A negation is not a primary — `-(-x)` spells
+    // the double — while a signed NUMBER is one token and stays a literal.
+    // Frame-bound `-` is a different production in a different position.
+    unary_negation: $ => seq('-', $.primary),
+
+    primary: $ => choice(
+      $.reference,
+      $.parameter_reference,
+      $.ground,
+      $.functor_like,
+      $.parenthesized_operand,
     ),
 
     // Every callable has exactly ONE open slot — a BUILD JUDGMENT over one CST
@@ -2054,7 +2047,7 @@ module.exports = grammar({
 
     // CARDINALITY IS AUTHORED, DEGREE IS JUDGED: a relation enters value
     // position only through an inner form ending in a declared compression.
-    // COLON-FIRST (FN.41, reversed by ruling): `foo:(, continuation)` when
+    // COLON-FIRST: `foo:(, continuation)` when
     // the callee takes no arguments, `foo:(args)(, continuation)` when it
     // does. A continuation begins with its connective and an argument row
     // never does, so the two groups cannot be confused.
@@ -2165,8 +2158,8 @@ module.exports = grammar({
     // zero members, values in their own right. The PATTERN curlies below
     // stay nonempty — an empty pattern binds no heading.
     record: $ => seq('{', optional(commaSep1($, $.record_member)), '}'),
-    // A tuple position takes the record's spread spellings (FN.28),
-    // expanding as FN.35 states.
+    // A tuple position takes the record's spread spellings, expanding as
+    // domain-expressions-grammar.md FN.28 and FN.35 state.
     tuple: $ => seq('[', optional(commaSep1($, choice($.domain_expression, $.spread))), ']'),
 
     record_member: $ => choice(
@@ -2177,8 +2170,8 @@ module.exports = grammar({
       $.self_keyed_reference,
     ),
 
-    // FN.22 (amended): a metadata group may stand as an induced member's
-    // body, under a fixed key: `"by_order_status": o.status:~> {…}`. The
+    // domain-expressions-grammar.md FN.22: a metadata group may stand as an
+    // induced member's body, under a fixed key: `"by_order_status": o.status:~> {…}`. The
     // key is the name, so the group's own naming has no place here.
     keyed_metadata: $ => seq(
       $.key,
@@ -2214,9 +2207,9 @@ module.exports = grammar({
     // THE NAME BELONGS TO WHAT THE REDUCTION PUBLISHES, so only the OUTERMOST
     // level of a chain takes one: `g:~> k:~> {v} as n` publishes one column
     // and names it. A nested level has nothing of its own to publish, and a
-    // grammar that let it take the naming anyway left both readings derivable
-    // — the name then landed on the interior and the group published a mint
-    // nobody had written.
+    // grammar that lets it take the naming anyway leaves both readings
+    // derivable — the name lands on the interior and the group publishes a
+    // mint nobody wrote.
     metadata_group: $ => seq(
       field('key_column', $.key_column),
       $.metadata_sigil,
@@ -2456,7 +2449,7 @@ module.exports = grammar({
     // The column self-reference `@` reaches this sub-language through
     // `operand`'s composition_input: the bytes and the position are identical
     // to a value-level hole, so the CST records one node and the ROOT supplies
-    // the category — which is exactly what FN.3 asks for.
+    // the category — which is exactly what ddl-grammar.md FN.3 asks for.
     // =====================================================================
 
     companion_cell_root: $ => choice(

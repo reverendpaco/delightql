@@ -8,8 +8,8 @@
 //!
 //! ## Behavior
 //!
-//! `mount_new!` is the create-intent counterpart of `mount!` (EFFECT-ALGEBRA
-//! §6). Where `mount!` attaches an EXISTING database and rejects a missing,
+//! `mount_new!` is the create-intent counterpart of `mount!`.
+//! Where `mount!` attaches an EXISTING database and rejects a missing,
 //! empty, or invalid path, `mount_new!`:
 //!
 //! 1. PROVISIONS a fresh, valid, empty SQLite database at the specified path
@@ -57,7 +57,7 @@ impl BinEntity for MountNewPredicate {
                 },
             ],
             // The receipt heading is the DESCRIPTOR's declaration
-            // Core + ruled §8 additions.
+            // Core plus the descriptor's declared echoes.
             output_schema: OutputSchema::Relation(super::descriptor_receipt_schema("mount_new")),
         }
     }
@@ -75,10 +75,9 @@ impl EffectExecutable for MountNewPredicate {
     fn execute(
         &self,
         arguments: &[DomainExpression],
-        alias: Option<String>,
+        _alias: Option<String>,
         system: &mut crate::system::DelightQLSystem,
     ) -> Result<EntityResult> {
-        // Validate argument count
         if arguments.len() != 2 {
             return Err(DelightQLError::from(DirectiveBinding::Arity {
                 message: format!(
@@ -88,13 +87,10 @@ impl EffectExecutable for MountNewPredicate {
             }));
         }
 
-        // Extract db_path from first argument (must be string literal)
         let db_path = extract_string_literal(&arguments[0], "db_path")?;
 
-        // Extract namespace from second argument (must be string literal)
         let namespace = extract_string_literal(&arguments[1], "namespace")?;
 
-        // Validate namespace name (basic validation for MVP)
         if namespace.is_empty() {
             return Err(DelightQLError::from(DirectiveBinding::Value {
                 message: "mount_new!() namespace cannot be empty".to_string(),
@@ -107,10 +103,9 @@ impl EffectExecutable for MountNewPredicate {
         // badges (e.g. the namespace/name/reserved guard).
         system.mount_new_database(&db_path, &namespace)?;
 
-        Ok(EntityResult::Relation(super::descriptor_core_receipt(
+        Ok(EntityResult::Receipt(super::descriptor_core_receipt(
             "mount_new",
             &[Some(db_path.clone()), Some(namespace.clone())],
-            alias,
         )))
     }
 }

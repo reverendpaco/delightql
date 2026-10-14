@@ -10,10 +10,9 @@
 //!
 //! Environment gating: DuckDB tests need the
 //! `dql-fatboy-duckdb` binary next to the dql under test AND a `duckdb`
-//! CLI on PATH; Postgres tests need TCP 127.0.0.1:5433 (the sweep
-//! lane's container `dql-sweep-pg`, new_test_suite/sweep.py), the
-//! `dql-fatboy-postgres` sibling, and a `psql` on PATH. Each test SKIPS
-//! with an eprintln when its environment is absent. Every PG test
+//! CLI on PATH; Postgres tests need TCP 127.0.0.1:5433 (user postgres,
+//! trust auth), the `dql-fatboy-postgres` sibling, and a `psql` on PATH.
+//! Each test SKIPS with an eprintln when its environment is absent. Every PG test
 //! creates its own scratch DATABASE (`probe_e5_<test>`) and drops it
 //! panic-safely — nothing outside the
 //! scratch databases is ever touched.
@@ -143,8 +142,7 @@ fn duckdb_durable_tables(db: &Path) -> String {
 
 // ── Postgres gating, psql door, panic-safe scratch databases ────────────
 
-/// The sweep lane's conninfo (new_test_suite/sweep.py: container
-/// `dql-sweep-pg`, trust auth, published on 127.0.0.1:5433).
+/// A local PostgreSQL: user postgres, trust auth.
 const PG_HOST: &str = "127.0.0.1:5433";
 
 fn pg_uri(db: &str) -> String {
@@ -158,10 +156,7 @@ fn pg_env_or_skip(test: &str) -> bool {
     )
     .is_ok();
     if !reachable {
-        eprintln!(
-            "SKIP {}: no PG at {} (start with new_test_suite/sweep.py postgres)",
-            test, PG_HOST
-        );
+        eprintln!("SKIP {}: no PG at {}", test, PG_HOST);
         return false;
     }
     if !fatboy_present("dql-fatboy-postgres") {
@@ -1341,7 +1336,7 @@ fn pg_stdout_mid_pipe_ships_live() {
     );
 }
 
-/// The RULED liminal-ledger answer: consult-then-run against a PG
+/// The liminal-ledger answer: consult-then-run against a PG
 /// mount records the ledger normally — ON THE HUB's internal SQLite
 /// (the sys::ns bootstrap table), never on the customer's engine. The
 /// ledger read works after the run, and the target database gained no

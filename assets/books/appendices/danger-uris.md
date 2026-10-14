@@ -150,20 +150,10 @@ text.** CLI flags may change SQL *shape* (via `config://`) or
 *execution policy* (via guardrail `danger://`), but never *language
 meaning*.
 
-### Session Baseline (CLI) {.dqlh}
+### Session Baseline {.dqlh}
 
-The CLI can shift the baseline for guardrail dangers:
-
-```bash
-dql query --danger delightql-danger://cardinality/cartesian=ON --db test.db "..."
-```
-
-Attempting to override a semantic danger from the CLI is an error:
-
-```{.bash .bad}
-# REJECTED: nulljoin is a semantic danger -- use inline annotation
-dql query --danger delightql-danger://cardinality/nulljoin=ON --db test.db "..."
-```
+Every danger starts OFF. Only an annotation in the source text opens one,
+for its query; no command-line flag shifts the baseline.
 
 ### Override Precedence {.dqlh}
 

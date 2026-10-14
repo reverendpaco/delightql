@@ -22,8 +22,6 @@ use super::origin::{
 };
 use super::sink::IdentSink;
 
-/// The spelling that POINTS at the one visible anonymous pipe stage.
-///
 /// One authored spelling and the canonical identity it folds to.
 struct SpellingRecord {
     text: String,
@@ -425,8 +423,8 @@ impl Registry {
         self.inner.borrow().functions[function.0 as usize].origin
     }
 
-    /// Return the category only for a canonical callable record. Compatibility
-    /// records minted by the pre-category callers intentionally return None.
+    /// Return the category only for a canonical callable record. Returns None
+    /// for records minted without a category.
     pub fn callable_category(&self, callable: CallableId) -> Option<CallableCategory> {
         self.inner.borrow().functions[callable.0 as usize].category
     }
@@ -823,12 +821,6 @@ impl Registry {
 
     // ---- write: the only road to characters ----------------------------
 
-    /// Spell a user-authored symbol into a sink.
-    ///
-    /// Compiler-minted scopes and columns are deliberately not spellable
-    /// here — they have no name until baptism. A diagnostic that needs to
-    /// talk about one gets [`describe`](Self::describe) instead, which is
-    /// better teaching than a wrap alias would have been.
     /// The spelling AS AN IDENTIFIER: its characters with its strop bit.
     /// `SqlIdentifier`'s own equality is the identifier law, so this is the
     /// arena-free identity a map may be keyed by.
@@ -842,6 +834,12 @@ impl Registry {
         }
     }
 
+    /// Spell a user-authored symbol into a sink.
+    ///
+    /// Compiler-minted scopes and columns are deliberately not spellable
+    /// here — they have no name until baptism. A diagnostic that needs to
+    /// talk about one gets [`describe`](Self::describe) instead, which is
+    /// better teaching than a wrap alias would have been.
     pub fn write<W: IdentSink>(&self, s: Spelling, w: &mut W) {
         let (text, stropped) = self.spelling_text(s);
         w.push_ident(&text, stropped);

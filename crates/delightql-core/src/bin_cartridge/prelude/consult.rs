@@ -10,7 +10,7 @@
 //!
 //! 1. Reads a DQL file containing definitions (functions and views)
 //! 2. Parses the file using the DDL parser
-//! 3. Stores definitions in the system's consult store under the given namespace
+//! 3. Registers definitions in the catalog under the given namespace
 //! 4. Returns a single-row result table indicating success
 
 use crate::bin_cartridge::{
@@ -47,80 +47,32 @@ pub(crate) fn resolve_ns_prefix(name: &str, consulting_ns: &str) -> Result<Strin
     }
 }
 
-/// Build the receipt row for one executed liminal directive. `name` is the
-/// directive name WITHOUT the `!`
-/// (as the narrowed extraction delivers it); `args` are the arguments as
-/// written in the file — receipts ECHO parameters, they never measure.
-/// Echo column names follow the ruled table exactly: a namespace argument
-/// is `namespace` (role-prefixed when a directive takes several), a file
-/// argument is `path`; optional echoes are present with NULL (`reconsult!`'s
-/// same-file `path`, `enlist!`'s plain-form `into`); `expose!`'s variadic
-/// echoes take the glob-join convention (`namespace`, `namespace_2`, …).
-/// Pinned by `liminal_receipt_columns_follow_the_ruled_table` and the
-/// effects-ball liminal--45 baseline.
-pub(crate) fn liminal_receipt_for(name: &str, args: &[String]) -> crate::system::LiminalReceipt {
-    let arg = |i: usize| args.get(i).cloned();
-    let echoes: Vec<(String, Option<String>)> = match name {
-        // The interior-echo directive: consult!'s DIRECT receipt carries
-        // `input ⟦path, namespace⟧`, but the liminal LEDGER row stays FLAT
-        // pending the ledger's interior adoption — path, namespace.
-        "consult" => vec![
-            ("path".to_string(), arg(0)),
-            ("namespace".to_string(), arg(1)),
-        ],
-        // doc!'s direct receipt is the interior `input` echo; its ledger
-        // row stays flat (target, doc) like consult's.
-        "doc" => vec![("target".to_string(), arg(0)), ("doc".to_string(), arg(1))],
-        // mount!'s and enlist!'s direct receipts carry the interior `input`
-        // echo; their ledger rows stay flat.
-        "mount" => vec![
-            ("path".to_string(), arg(0)),
-            ("namespace".to_string(), arg(1)),
-        ],
-        "enlist" => vec![
-            ("namespace".to_string(), arg(0)),
-            ("into".to_string(), arg(1)),
-        ],
-        // expose!'s variadic echoes take the glob-join convention
-        // (`namespace`, `namespace_2`, …) — genuinely runtime-shaped.
-        "expose" => args
+/// `consult!`'s receipt: the `input` echo of its path and namespace, and the
+/// namespace it established as `returned`.
+pub(crate) fn consult_receipt(path: &str, namespace: &str) -> crate::system::DirectiveReceipt {
+    super::interior_receipt_result(
+        "consult!",
+        &["path", "namespace"],
+        &[vec![Some(path.to_string()), Some(namespace.to_string())]],
+        &["namespace"],
+        &[vec![Some(namespace.to_string())]],
+    )
+}
+
+/// `expose!`'s receipt: one echo per exposed child, glob-join named
+/// (`namespace`, `namespace_2`, …), its descriptor declaring none.
+fn expose_receipt(children: &[String]) -> crate::system::DirectiveReceipt {
+    crate::system::DirectiveReceipt {
+        operation: "expose!".to_string(),
+        echoes: children
             .iter()
             .enumerate()
-            .map(|(i, a)| {
-                let col = if i == 0 {
-                    "namespace".to_string()
-                } else {
-                    format!("namespace_{}", i + 1)
-                };
-                (col, Some(a.clone()))
+            .map(|(i, child)| {
+                let column = if i == 0 { "namespace".to_string() } else { format!("namespace_{}", i + 1) };
+                (column, Some(child.clone()))
             })
             .collect(),
-        // EVERY other session directive derives its ledger echoes from the
-        // DESCRIPTOR's declared `receipt_echoes` — a new directive supplies
-        // its ledger representation inductively, never a second per-name
-        // vocabulary. Optional echoes absent from the call are present
-        // with NULL. (mount_tree!'s created sub-namespace enumeration still
-        // rides only the SURFACE receipt — threading post-execution results
-        // into this pure builder stays deferred.)
-        other => match crate::pipeline::asts::effects::descriptor(other) {
-            Some(desc) if !desc.receipt_echoes.is_empty() => desc
-                .receipt_echoes
-                .iter()
-                .enumerate()
-                .map(|(i, e)| (e.name.to_string(), arg(i)))
-                .collect(),
-            // No descriptor or no declared echoes: echo the raw arguments
-            // positionally so nothing is silently dropped.
-            _ => args
-                .iter()
-                .enumerate()
-                .map(|(i, a)| (format!("arg_{}", i + 1), Some(a.clone())))
-                .collect(),
-        },
-    };
-    crate::system::LiminalReceipt {
-        operation: format!("{}!", name),
-        echoes,
+        interiors: Vec::new(),
     }
 }
 
@@ -169,10 +121,9 @@ impl EffectExecutable for ConsultPredicate {
     fn execute(
         &self,
         arguments: &[DomainExpression],
-        alias: Option<String>,
+        _alias: Option<String>,
         system: &mut crate::system::DelightQLSystem,
     ) -> Result<EntityResult> {
-        // Validate argument count
         if arguments.len() != 2 {
             return Err(DelightQLError::from(DirectiveBinding::Arity {
                 message: format!(
@@ -182,10 +133,8 @@ impl EffectExecutable for ConsultPredicate {
             }));
         }
 
-        // Extract file_path from first argument
         let file_path = extract_string_literal(&arguments[0], "file_path")?;
 
-        // Extract namespace from second argument
         let namespace = extract_string_literal(&arguments[1], "namespace")?;
 
         if namespace.is_empty() {
@@ -199,14 +148,7 @@ impl EffectExecutable for ConsultPredicate {
         // (success, operation,
         // input, returned) — input echoes the lifted argument row,
         // returned carries the consulted namespaces.
-        Ok(EntityResult::Relation(super::interior_receipt_result(
-            "consult!",
-            &["path", "namespace"],
-            &[vec![Some(file_path.clone()), Some(namespace.clone())]],
-            &["namespace"],
-            &[vec![Some(namespace.clone())]],
-            alias,
-        )))
+        Ok(EntityResult::Receipt(consult_receipt(&file_path, &namespace)))
     }
 }
 
@@ -215,16 +157,15 @@ impl EffectExecutable for ConsultPredicate {
 /// binder, arity teachings, and execution the top level uses. The only
 /// liminal-specific policy is DECLARED, not hand-spelled: parameters of
 /// kind `Namespace` take `.::`/`::` prefix resolution relative to the
-/// consulting namespace. This deletes the per-name dispatch arms (the
-/// "second directive vocabulary"): any registered session entity works
-/// embedded automatically — a directive can no longer be accepted by
-/// the registry and forgotten by a separate liminal match.
+/// consulting namespace. Any registered session entity works embedded
+/// automatically: a directive cannot be accepted by the registry and
+/// forgotten by a separate liminal match.
 pub(crate) fn execute_liminal_via_entity(
     system: &mut crate::system::DelightQLSystem,
     name: &str,
     args: &[String],
     consulting_ns: &str,
-) -> Result<()> {
+) -> Result<crate::system::DirectiveReceipt> {
     let bound: Vec<DomainExpression> = bind_liminal_args(name, args, consulting_ns)?
         .into_iter()
         .map(|value| {
@@ -249,10 +190,13 @@ pub(crate) fn execute_liminal_via_entity(
             format!("liminal directive '{name}!' is not executable"),
         )
     })?;
-    // The liminal ledger records this statement separately
-    // (liminal_receipt_for); the direct receipt has no liminal reader.
-    let _receipt = executable.execute(&bound, None, system)?;
-    Ok(())
+    match executable.execute(&bound, None, system)? {
+        EntityResult::Receipt(receipt) => Ok(receipt),
+        EntityResult::Relation(_) => Err(Internal::invariant(
+            "bin_cartridge::prelude::consult",
+            format!("liminal directive '{name}!' answered a relation, not its receipt"),
+        )),
+    }
 }
 
 /// THE ONE LIMINAL ARGUMENT BINDER: the directive's declared descriptor
@@ -307,7 +251,8 @@ struct SavedLiminalState {
     aliases: Vec<(String, i32)>,
 }
 
-/// The ONE program-level lifecycle for consult, concat, and reconsult.
+/// The ONE program-level lifecycle for consult, concat, reconsult, and the
+/// admission of an inline block at the prompt.
 ///
 /// It owns the outer catalog savepoint, caller-state restoration, and
 /// typed external-effect journal. Nested loads inherit the outer savepoint while
@@ -454,10 +399,12 @@ pub(crate) fn execute_liminal_forms(
             ConsultedForm::Directive(directive) => directive,
         };
         let directive = &directive;
-        prepared.settle(PreparedRow::Settled(crate::system::LiminalRow::Directive(
-            liminal_receipt_for(&directive.name, &directive.args),
-        )));
-        {
+        // A directive's row is the receipt its act answers, whole: its
+        // echoes of the arguments the act was bound to, and what the act
+        // computed (`consult!`'s `returned`). It is settled once the act has
+        // run; the row's place is the form's all the same, nothing being
+        // settled in this load while the act runs.
+        let receipt = {
             match directive.name.as_str() {
                 // THE LEXICAL-EDGE DIRECTIVES ARE THE LOAD'S OWN ACTS: each
                 // performs the session effect the entity would and records
@@ -468,10 +415,12 @@ pub(crate) fn execute_liminal_forms(
                 "enlist" => {
                     let bound = bind_liminal_args("enlist", &directive.args, namespace)?;
                     prepared.enlist(system, &bound[0])?;
+                    super::enlist::receipt(&bound[0])
                 }
                 "alias" => {
                     let bound = bind_liminal_args("alias", &directive.args, namespace)?;
                     prepared.alias(system, &bound[1], &bound[0])?;
+                    super::descriptor_core_receipt("alias", &[Some(bound[0].clone()), Some(bound[1].clone())])
                 }
                 "consult" => {
                     if directive.args.len() != 2 {
@@ -490,6 +439,7 @@ pub(crate) fn execute_liminal_forms(
                     } else {
                         execute_consult(system, &directive.args[0], &resolved_ns, Some(namespace))?;
                     }
+                    consult_receipt(&directive.args[0], &resolved_ns)
                 }
                 "expose" => {
                     if directive.args.is_empty() {
@@ -501,10 +451,13 @@ pub(crate) fn execute_liminal_forms(
                     // An exposure selects its child NOW, as the child stands
                     // after the directives before it (a nested consult! has
                     // created it); the identity is what publication exposes.
+                    let mut children = Vec::with_capacity(directive.args.len());
                     for arg in &directive.args {
                         let child = resolve_ns_prefix(arg, namespace)?;
                         prepared.expose(system, &child)?;
+                        children.push(child);
                     }
+                    expose_receipt(&children)
                 }
                 "doc" => {
                     if directive.args.len() != 2 {
@@ -516,10 +469,15 @@ pub(crate) fn execute_liminal_forms(
                         }));
                     }
                     prepared.doc(directive.args[0].clone(), directive.args[1].clone());
+                    super::descriptor_core_receipt(
+                        "doc",
+                        &[Some(directive.args[0].clone()), Some(directive.args[1].clone())],
+                    )
                 }
                 other => execute_liminal_via_entity(system, other, &directive.args, namespace)?,
             }
-        }
+        };
+        prepared.settle(PreparedRow::Settled(crate::system::LiminalRow::Directive(receipt)));
     }
 
     Ok(prepared)
@@ -559,7 +517,7 @@ pub(crate) fn prove_witnesses(
 }
 
 /// Prove one relational goal: YES when the body holds of any row. The goal
-/// is the new middle's to compile and run, in the consulted namespace; a
+/// is the middle's to compile and run, in the consulted namespace; a
 /// failure to prove it aborts the load.
 fn prove_goal(
     system: &mut crate::system::DelightQLSystem,
@@ -603,7 +561,7 @@ pub(crate) fn execute_consult(
     namespace: &str,
     _consulting_ns: Option<&str>,
 ) -> Result<usize> {
-    // System name guard (catechism Deviation #3): a USER-TYPED consult target
+    // System name guard: a USER-TYPED consult target
     // may not land on a reserved system name. Applied to the already-resolved
     // namespace, so surface `consult!`, embedded `consult!` directives, and
     // `consult_tree!`'s per-file namespaces all pass through here.
@@ -638,12 +596,7 @@ pub(crate) fn execute_consult(
     let file_path = resolved_path.display().to_string();
     let file_path = file_path.as_str();
 
-    // Read the file
-    let source = std::fs::read_to_string(file_path).map_err(|e| {
-        DelightQLError::from(Runtime::Io {
-            message: format!("consult!() failed to read file '{}': {}", file_path, e),
-        })
-    })?;
+    let source = read_source_file(file_path, "consult!")?;
 
     // ONE PARSE PER CONSULTED SUBMISSION. Parse errors get the consult!()
     // wrapper (and its error class); categorized validation errors — the
@@ -656,6 +609,20 @@ pub(crate) fn execute_consult(
         crate::system::LiminalProgramKind::Consult,
         |system| consult_body(system, consulted, file_path, namespace),
     )
+}
+
+/// A consulted file's source, as `verb` reads it: the file's bytes admitted
+/// as source text. A file that cannot be read is an I/O failure; a file
+/// that is not UTF-8 refuses whole, before anything in it is parsed or any
+/// of its liminal space runs.
+pub(crate) fn read_source_file(file_path: &str, verb: &str) -> Result<String> {
+    let bytes = std::fs::read(file_path).map_err(|e| {
+        DelightQLError::from(Runtime::Io {
+            message: format!("{verb}() failed to read file '{file_path}': {e}"),
+        })
+    })?;
+    delightql_types::source::text(bytes, &format!("{verb}() file '{file_path}'"))
+        .map_err(DelightQLError::from)
 }
 
 /// The abortable middle of `execute_consult`: executes the file's liminal
@@ -687,7 +654,7 @@ fn consult_body(
     // namespace, no concat additions, no ledger. The result propagates
     // IMMEDIATELY: inline blocks must not run after a failed registration.
     let published = system.publish(load)?;
-    crate::pipeline::middle::api::judge_declared_heads(system, namespace, published.relational_families())?;
+    crate::pipeline::middle::api::judge_declared_bodies(system, namespace, published.declared_families())?;
     let definitions_loaded = published.definitions_loaded();
 
     // Nested consultations share the outer program savepoint. There is no
@@ -997,7 +964,7 @@ fn admit_liminal_declarations(goal: &crate::pipeline::normalize::Goal) -> Result
 ///
 /// Which world a goal belongs to was settled by the production the grammar
 /// admitted it under and carried here, so this reads only what an effect
-/// goal must be: THE RULED LIMINAL FORM IS `name!(args)(*)` — the chain's
+/// goal must be: a liminal directive is exactly `name!(args)(*)` — the chain's
 /// head is an effect-marked functor call, its scalar arguments are the
 /// directive's, and a let block, a continuation, or an alias means the
 /// author wrote a relation rather than a session directive.
@@ -1045,8 +1012,8 @@ fn liminal_directive(query: &Query) -> Result<EmbeddedDirective> {
             "a liminal '{bare}!' statement is a session directive, not a relation"
         )));
     };
-    // THE RULED LIMINAL FORM IS `name!(args)(*)`. FN.24 gives the lone group
-    // to receipt access, and only the WHOLE receipt is licensed here: every
+    // A liminal directive is exactly `name!(args)(*)`: the lone group is
+    // receipt access, and only the WHOLE receipt is licensed here: every
     // other access reshapes the receipt as a relation, and running the effect
     // while discarding the shaping performs something the author did not
     // write. Read off the typed access, not off a second look at the source.
@@ -1143,7 +1110,7 @@ mod tier1_tests {
     #[test]
     fn shared_front_end_parses_clean_source_and_normalizes_whitespace() {
         // A trailing newline must not matter, and both definitions must
-        // survive — the shape that started this thread.
+        // survive.
         let src = "sm:(v) :- _:(v @ \"a\" -> \"X\"; _ -> \"Y\")\n\
                    myview(*) :- _(z @ 1) |> (z)\n";
         let consulted =
@@ -1197,12 +1164,10 @@ mod liminal_abort_tests {
             .expect("fresh in-memory system should build")
     }
 
-    /// A liminal doc! (session directive, R9-exempt)
+    /// A liminal doc! (a session directive, liminal-eligible)
     /// must load: it is deferred until the file's entities exist, and an
     /// unqualified target resolves against this file's namespace (with the
-    /// `!` suffix fallback for effect rules). RED before 2.2: the doc! line
-    /// aborted the consult with "pseudo-predicate doc!() is not supported in
-    /// DDL files" — the TORTURE-TEST.dql liminal space could never load.
+    /// `!` suffix fallback for effect rules).
     #[test]
     fn liminal_doc_documents_this_files_effect_rule() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1221,9 +1186,8 @@ mod liminal_abort_tests {
 
     /// A consulted file whose liminal space enlists (and aliases) and THEN
     /// aborts (missing file on the next line) must leave the session's
-    /// enlist/alias state exactly as it was before the consult. RED before
-    /// the all-paths restore: the early `?` return skipped the restore and
-    /// the partial mutations leaked into the global session.
+    /// enlist/alias state exactly as it was before the consult: every
+    /// abort path, including an early `?` return, runs the restore.
     #[test]
     fn liminal_abort_restores_enlist_and_alias_state() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1272,9 +1236,8 @@ mod liminal_abort_tests {
 #[cfg(test)]
 mod name_collision_tests {
     //! foo/foo! name collision.
-    //! Both directions are pinned red-first by effects-ball
-    //! rules--47/rules--48 (views vs effect rules). This module pins the
-    //! scope: colon-functions (`foo:(x)`) register plain-named
+    //! Both directions (views vs effect rules) collide. This module pins
+    //! the scope: colon-functions (`foo:(x)`) register plain-named
     //! into the SAME entity table/namespace as relations, so they share the
     //! functor namespace and the collision rule covers them too — in both
     //! directions.
@@ -1405,13 +1368,13 @@ mod directive_goal_tests {
 
     /// ONLY THE WHOLE RECEIPT IS A LIMINAL DIRECTIVE.
     ///
-    /// FN.24 gives the lone group to receipt access, and `?- name!(args)(*)`
-    /// is the ruled form. A caller pattern and the two dequalifying accesses
+    /// A liminal directive is exactly `?- name!(args)(*)`: the lone group is
+    /// receipt access. A caller pattern and the two dequalifying accesses
     /// are relational shaping and therefore outside the liminal form. The
     /// liminal classifier owns that distinction before any directive runs.
     #[test]
     fn only_the_whole_receipt_is_a_liminal_directive() {
-        // The positive control: the ruled form is still a directive.
+        // The positive control: the liminal form is still a directive.
         let src = format!("?- enlist!(\"std::string\")(*)\n{VIEW}");
         let consulted = Consulted::read(&src).expect("the ruled form is a directive");
         assert_eq!(consulted.directives().count(), 1);
@@ -1560,9 +1523,9 @@ mod directive_goal_tests {
 mod liminal_ledger_tests {
     //! THE LIMINAL RELATION's persistence pins.
     //! The presentation half (the catalog's `liminal` drill, corresponding
-    //! union, insertion order) is pinned end-to-end by the effects-ball
-    //! liminal--43/45 baselines; this module pins the ledger's LIFECYCLE:
-    //! receipt schema per the ruled table, file-order collection (doc!'s
+    //! union, insertion order) is pinned end-to-end by the suite; this
+    //! module pins the ledger's LIFECYCLE:
+    //! receipt schema per the receipt table, file-order collection (doc!'s
     //! deferral keeps its file position), abort leaving no ledger, reconsult
     //! replacing whole, unconsult killing it, and the empty liminal of a
     //! namespace created by other means.
@@ -1597,94 +1560,66 @@ mod liminal_ledger_tests {
         path.to_str().expect("utf8 path").to_string()
     }
 
-    /// The receipt schema follows the ruled table: `operation` carries the
-    /// name as written with `!`; echoes are named per the table, present-with-
-    /// NULL for the optional forms, glob-join suffixed for expose!'s variadics.
+    /// A directive's ledger row is the receipt its act answered, whole: the
+    /// echoes of the arguments it was bound to and what it computed. A nested
+    /// `consult!` carries the namespace it established as `returned`, and
+    /// `consult_tree!` the file it consulted; the lexical directives carry
+    /// their echoes as the prompt's receipt does.
     #[test]
-    fn liminal_receipt_columns_follow_the_ruled_table() {
-        let s = |v: &str| v.to_string();
-        let cases: Vec<(&str, Vec<String>, Vec<(&str, Option<&str>)>)> = vec![
-            (
-                "consult",
-                vec![s("a.dql"), s("ns")],
-                vec![("path", Some("a.dql")), ("namespace", Some("ns"))],
+    fn liminal_ledger_receipts_are_the_acts_own() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let child = write_file(&dir, "child.dql", "item(x) :- _(x @ 7)\n");
+        std::fs::create_dir(dir.path().join("tree")).expect("tree dir");
+        let leaf = write_file(&dir, "tree/leaf.dql", "leaf(x) :- _(x @ 1)\n");
+        let tree = dir.path().join("tree").to_str().expect("utf8 path").to_string();
+        let parent = write_file(
+            &dir,
+            "parent.dql",
+            &format!(
+                "?- consult!(\"{child}\", \"review_child\")(*)\n\
+                 ?- consult_tree!(\"{tree}\", \"review_tree\")(*)\n\
+                 ?- enlist!(\"main\")(*)\n\
+                 ?- alias!(\"main\", \"m0\")(*)\n\
+                 ?- doc!(\"r\", \"documented\")(*)\n\n\
+                 r(*) :- _(x @ 1)\n"
             ),
-            (
-                "mount",
-                vec![s("db.sqlite"), s("ns")],
-                vec![("path", Some("db.sqlite")), ("namespace", Some("ns"))],
-            ),
-            // mount_new! takes the mount! row.
-            (
-                "mount_new",
-                vec![s("fresh.db"), s("ns")],
-                vec![("path", Some("fresh.db")), ("namespace", Some("ns"))],
-            ),
-            (
-                "reconsult",
-                vec![s("ns")],
-                vec![("namespace", Some("ns")), ("path", None)],
-            ),
-            (
-                "reconsult",
-                vec![s("ns"), s("b.dql")],
-                vec![("namespace", Some("ns")), ("path", Some("b.dql"))],
-            ),
-            ("unconsult", vec![s("ns")], vec![("namespace", Some("ns"))]),
-            ("unmount", vec![s("ns")], vec![("namespace", Some("ns"))]),
-            ("refresh", vec![s("ns")], vec![("namespace", Some("ns"))]),
-            ("delist", vec![s("ns")], vec![("namespace", Some("ns"))]),
-            (
-                "ground",
-                vec![s("d"), s("l"), s("g")],
-                vec![
-                    ("data_namespace", Some("d")),
-                    ("lib_namespace", Some("l")),
-                    ("namespace", Some("g")),
-                ],
-            ),
-            (
-                "enlist",
-                vec![s("ns")],
-                vec![("namespace", Some("ns")), ("into", None)],
-            ),
-            (
-                "alias",
-                vec![s("ns"), s("st")],
-                vec![("namespace", Some("ns")), ("shorthand", Some("st"))],
-            ),
-            (
-                "expose",
-                vec![s("a"), s("b"), s("c")],
-                vec![
-                    ("namespace", Some("a")),
-                    ("namespace_2", Some("b")),
-                    ("namespace_3", Some("c")),
-                ],
-            ),
-            (
-                "doc",
-                vec![s("main"), s("the doc")],
-                vec![("target", Some("main")), ("doc", Some("the doc"))],
-            ),
-        ];
-        for (name, args, expected) in cases {
-            let r = liminal_receipt_for(name, &args);
-            assert_eq!(
-                r.operation,
-                format!("{name}!"),
-                "operation echoes the name as written"
-            );
-            let got: Vec<(&str, Option<&str>)> = r
-                .echoes
-                .iter()
-                .map(|(k, v)| (k.as_str(), v.as_deref()))
-                .collect();
-            assert_eq!(
-                got, expected,
-                "{name}!'s echo columns must follow the §8 table"
-            );
-        }
+        );
+        let mut system = fresh_system();
+        execute_consult(&mut system, &parent, "review_parent", None).expect("consult must load");
+        let ledger = system.liminal_ledger_receipts("review_parent");
+        let receipt = |i: usize| ledger[i].1.clone().expect("a directive's row holds its receipt");
+        let quoted = |text: &str| serde_json::to_string(text).expect("a path quotes");
+        assert_eq!(
+            receipt(0),
+            format!(
+                "{{\"success\":1,\"operation\":\"consult!\",\"input\":[{{\"path\":{},\"namespace\":\"review_child\"}}],\
+                 \"returned\":[{{\"namespace\":\"review_child\"}}]}}",
+                quoted(&child)
+            )
+        );
+        let tree_receipt = receipt(1);
+        assert!(
+            tree_receipt.starts_with(&format!(
+                "{{\"success\":1,\"operation\":\"consult_tree!\",\"path\":{},\"namespace\":\"review_tree\",\
+                 \"returned\":[{{\"path\":{},\"namespace\":\"review_tree::leaf\",",
+                quoted(&tree),
+                quoted(&leaf)
+            )),
+            "{tree_receipt}"
+        );
+        assert_eq!(
+            receipt(2),
+            "{\"success\":1,\"operation\":\"enlist!\",\"input\":[{\"namespace\":\"main\",\"into\":null}]}"
+        );
+        assert_eq!(
+            receipt(3),
+            "{\"success\":1,\"operation\":\"alias!\",\"namespace\":\"main\",\"shorthand\":\"m0\"}"
+        );
+        assert_eq!(
+            receipt(4),
+            "{\"success\":1,\"operation\":\"doc!\",\"target\":\"r\",\"doc\":\"documented\"}"
+        );
+        assert_eq!((ledger[5].0.as_str(), ledger[5].1.as_deref()), ("DEFINE", None));
     }
 
     /// doc! executes AFTER registration (deferred) but its receipt keeps its
@@ -1766,7 +1701,7 @@ mod liminal_ledger_tests {
         let mut system = fresh_system();
         let before = system.liminal_receipt_row_count();
         execute_consult(&mut system, &path, "refusens", None)
-            .expect_err("R1 refusal must abort the load");
+            .expect_err("a refused liminal statement must abort the load");
         assert!(
             system
                 .liminal_ledger_operations("refusens")

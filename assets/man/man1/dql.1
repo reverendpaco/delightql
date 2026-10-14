@@ -13,9 +13,10 @@ dql \- DelightQL query language transpiler and runner
 .B dql
 compiles DelightQL \(em a query language with left-to-right pipe flow
 (\fB|>\fR) \(em to SQL and optionally executes it. SQLite is spoken
-natively; other engines (postgres, duckdb) are reached through separate
-per-engine adapter binaries ("fatboys") managed by
-.BR dql-target (1).
+natively; other engines (duckdb) are reached through separate
+per-engine adapter binaries ("fatboys"), found where
+.BR dql-target (1)
+says.
 .PP
 Invoked with no command,
 .B dql
@@ -26,7 +27,10 @@ with piped stdin it reads and executes the piped source, so
 .B "dql < queries.dql"
 and
 .B "dql query < queries.dql"
-are the same command.
+are the same command. In the REPL, Enter adds a line to the query
+and an empty line runs it;
+.B .help
+lists the commands and keys.
 .PP
 Without a
 .B \-\-db
@@ -45,11 +49,6 @@ workhorse. See
 Format/prettify DelightQL source. See
 .BR dql-format (1).
 .TP
-.BR tools ", " t
-Ad-hoc data munging: query JSON or CSV piped on stdin, or files loaded
-as tables. See
-.BR dql-tools (1).
-.TP
 .B explain
 Explain a DelightQL identifier (error, danger gate, or config) from the
 built-in registry. See
@@ -58,10 +57,6 @@ built-in registry. See
 .B target
 Manage per-engine adapter binaries. See
 .BR dql-target (1).
-.TP
-.B server
-Serve the relay protocol on a Unix socket. See
-.BR dql-server (1).
 .TP
 .B version
 Print build identity; machine-readable with
@@ -102,11 +97,6 @@ pipe or file, the embedded plain text is emitted directly \(em
 byte-identical on every platform \(em so
 .B dql man query | bat
 composes as expected.
-.B \-\-dump
-.I DIR
-writes every embedded troff page into
-.I DIR
-(for packaging and MANPATH installs).
 .TP
 .B book
 With no name, list the books embedded in this binary. With a name, mount
@@ -150,52 +140,38 @@ and
 .B \-\-error\-format
 apply everywhere;
 .B \-\-db
-applies to query and server;
-.B \-\-make\-new\-db\-if\-missing
+applies to query and book;
+.B \-\-create\-db
 to query (and bare
 .BR dql ,
-which is query);
-.B \-\-dialect
-to query, tools, and server;
-.B \-\-via
-to query.
+which is query).
 .TP
 .BI \-\-db " DATABASE"
 SQLite database file to operate on. Optional; the default is an
 in-memory database. If the named file does not exist, query refuses
 unless
-.B \-\-make\-new\-db\-if\-missing
+.B \-\-create\-db
 is given \(em a typo'd path silently opening an empty database is a
-silent wrong.
+silent wrong. Every statement, executed or shown with
+.BR \-\-to " sql,"
+is written in the SQL dialect of the connection its reads reach (a
+statement reading nothing: the connection backing
+.BR main );
+no option or variable selects another dialect. The retired
+.B \-\-dialect
+and
+.B DQL_DIALECT
+refuse by name rather than being ignored.
 .TP
-.B \-\-make\-new\-db\-if\-missing
+.B \-\-create\-db
 With
 .BR \-\-db :
 create the database file if it does not exist. Requires
 .B \-\-db
 (alone it configures nothing and is refused). Works at the bare door
 too:
-.B "dql --db new.db --make-new-db-if-missing"
+.B "dql --db new.db --create-db"
 starts the REPL on a freshly created database.
-.TP
-.BI \-\-dialect " DIALECT"
-Target SQL dialect for generated SQL: one of
-.BR sqlite " (default, canonical), " postgres ", " mysql ", " sqlserver ", " duckdb .
-Spellings come from the dialect_render targeting table. Equivalent to
-setting
-.BR DQL_DIALECT .
-An unrecognized value is a hard usage error;
-.B postgresql
-is accepted as an alias for postgres.
-.TP
-.BI \-\-via " MECHANISM"
-Mechanism override for reaching a postgres resource:
-.B fatboy
-(adapter co-process, default) or
-.B siso
-(pipe-wrapped psql). Resources name WHAT to reach;
-.B \-\-via
-chooses HOW.
 .TP
 .BI \-\-error\-prefix " PREFIX"
 Prefix for structured error records on stderr. Default is a single
@@ -246,22 +222,43 @@ Dedicated gate flags may document additional codes \(em see
 2 = cannot verify).
 .SH ENVIRONMENT
 .TP
-.B DQL_DIALECT
-Same effect as
-.BR \-\-dialect .
-An unrecognized value refuses at startup with exit 1 \(em an ignored
-explicit override would be a silent wrong.
+.B DQL_FORMAT
+Default output format when
+.B \-f
+is absent; the same values as
+.BR \-\-format .
 .TP
 .B DQL_FATBOY_DIR
 Hard-pins the directory searched for adapter binaries, overriding all
 other resolution steps. See
 .BR dql-target (1).
 .TP
+.B DQL_STATE_DIR
+Names the directory for session files, and is the consent to write
+them: with it set, an interactive session writes its error log, context
+and replay script there when it exits, and any other run does so after
+a crash or a client-side error. Unset, nothing is written unless the
+user asks \(em the REPL's
+.B .bug
+command, or a yes to its question at exit after a crash or a
+client-side error \(em and then into the platform's state directory
+.RI ( ~/.local/state/delightql
+under XDG). The files hold every input typed, the arguments, the
+working directory and the values of the variables
+.B dql
+reads.
+.TP
 .B NO_COLOR
-When set (any value), color auto-detection yields no color
-(no-color.org convention). An explicit
-.B \-\-color always
+When set (any value),
+.BR "dql format" 's
+color auto-detection yields no color (no-color.org convention); an
+explicit
+.B "dql format \-\-color always"
 still wins.
+.B \-\-color
+is an option of
+.B dql format
+alone.
 .SH FILES
 .TP
 .I ~/.local/share/delightql/fatboys/<version>
@@ -284,22 +281,37 @@ Show the SQL a query compiles to:
 $ dql query --db app.db --to sql 'users(*), age > 30'
 .EE
 .PP
-Query a CSV from stdin:
-.PP
-.EX
-$ cat people.csv | dql tools csvstruct --has-headers 'c(*), age > 26'
-.EE
-.PP
 Ask what an error identifier means:
 .PP
 .EX
 $ dql explain semantic/resolution/table
 .EE
+.PP
+List the tables of a database, then one table's columns in order (the
+order a positional pattern such as
+.B "users(_, name, _)"
+follows):
+.PP
+.EX
+$ dql query --db app.db 'ls(*), namespace = "main"'
+$ dql query --db app.db 'users(^)'
+.EE
 .SH SEE ALSO
-.BR dql-query (1),
-.BR dql-format (1),
-.BR dql-tools (1),
+Every page of this manual, each shown by
+.B dql man
+.IR NAME :
+.BR dql-query (1)
+(running queries; the REPL),
+.BR dql-examples (1)
+(runnable examples),
 .BR dql-explain (1),
+.BR dql-format (1),
 .BR dql-target (1),
-.BR dql-server (1),
-.BR dql-version (1)
+.BR dql-version (1),
+.BR dql-editor (1),
+and
+.BR dql-server (1)
+(an internal command that
+.B dql \-\-help
+does not list). The language reference is a book:
+.BR "dql book reference" .

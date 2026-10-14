@@ -42,7 +42,7 @@ impl BinEntity for DelistPredicate {
                 _is_optional: false,
             }],
             // The receipt heading is the DESCRIPTOR's declaration
-            // Core + ruled §8 additions.
+            // Core plus the descriptor's declared echoes.
             output_schema: OutputSchema::Relation(super::descriptor_receipt_schema("delist")),
         }
     }
@@ -63,7 +63,6 @@ impl EffectExecutable for DelistPredicate {
         _alias: Option<String>,
         system: &mut crate::system::DelightQLSystem,
     ) -> Result<EntityResult> {
-        // Validate argument count
         if arguments.len() != 1 {
             return Err(DelightQLError::from(DirectiveBinding::Arity {
                 message: format!(
@@ -73,23 +72,19 @@ impl EffectExecutable for DelistPredicate {
             }));
         }
 
-        // Extract namespace from first argument (must be string literal)
         let namespace = extract_string_literal(&arguments[0], "namespace")?;
 
-        // Validate namespace name
         if namespace.is_empty() {
             return Err(DelightQLError::from(DirectiveBinding::Value {
                 message: "delist!() namespace cannot be empty".to_string(),
             }));
         }
 
-        // Execute the side effect - delegate to system
         system.delist_namespace(&namespace)?;
 
-        Ok(EntityResult::Relation(super::descriptor_core_receipt(
+        Ok(EntityResult::Receipt(super::descriptor_core_receipt(
             "delist",
             &[Some(namespace.clone())],
-            _alias,
         )))
     }
 }

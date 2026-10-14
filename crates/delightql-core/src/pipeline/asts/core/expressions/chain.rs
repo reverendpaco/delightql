@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! The chain spine — DESIGN-CORE-AST §2.2's relational carrier, shaped for
+//! The chain spine — the relational carrier, shaped for
 //! the phase-marker tree the compiler runs today.
 //!
 //! A relational expression is a HEAD and the continuations that consume it.
@@ -8,7 +8,7 @@
 //! `head ++ continuations[..i]`, so left-associativity is structural: there
 //! is no `source` field to nest, and pipe order is the vector's order.
 //!
-//! The payloads are the compiler's own carriers (`SigmaCondition`,
+//! The payloads are the compiler's own carriers (`SigmaApplication`,
 //! `TruthExpression`, `PipeOp`, `Relation`). The head's
 //! reference-versus-literal split is the taxonomy `Grelex` states.
 
@@ -27,7 +27,7 @@ use crate::pipeline::asts::vocabulary::ArmIx;
 use crate::{lispy::ToLispy, ToLispy};
 use delightql_types::SqlIdentifier;
 
-/// §2.2 — the chain: a ground relational expression and the continuations
+/// The chain: a ground relational expression and the continuations
 /// applied to it, in authored order.
 ///
 /// PRIVATE FIELDS. A bound step's relation is its prefix's answer, so a
@@ -89,7 +89,7 @@ impl<P: Phase<Scope = ()>> Chain<P> {
     /// the single right operand this step owns; `a ; b ; c` is a SEQUENCE of
     /// these steps, never one grouped node. There is no grouped constructor
     /// because a group has nowhere to record which pair a correlation
-    /// relates (ruling 3).
+    /// relates.
     pub fn bag_op(self, operator: SetOperator, arm: Chain<P>, correlation: P::Corr) -> Self {
         self.then(Step::authored(Continuation::BagOp {
             operator,
@@ -296,7 +296,7 @@ pub enum Standing {
 /// these onto a different operand is safe where moving any other step is
 /// not — the result is RESTATED from the prefix it lands on, never carried
 /// over from the prefix it came off. Attaching is still the authority's act
-/// ([`Chain::transparently`] takes its token): a restriction READS, and
+/// ([`Chain::then`] lands it): a restriction READS, and
 /// what it reads of the standing relation's obligations is spent by the
 /// act that lands it, nowhere else.
 ///
@@ -304,7 +304,7 @@ pub enum Standing {
 /// operand's relation too, but attaching it records what that relation
 /// owes, so it is an act of the relation authority and not a payload a
 /// caller may put on a chain: [`Transparent::of`] refuses it, and the one
-/// road that attaches one is [`Chain::correlated`].
+/// road that attaches one is the relation authority's.
 pub enum Transparent<P: Phase = Unresolved> {
     Restrict {
         condition: TruthExpression<P>,
@@ -609,7 +609,7 @@ impl<P: Phase> Chain<P> {
     ///
     /// No step comes out — only the payloads — so what a caller holds
     /// cannot be put back carrying an old result. Putting them back is
-    /// [`Chain::transparently`], which restates the relation from the
+    /// [`Chain::then`], which restates the relation from the
     /// prefix they land on. A step past `from` that publishes a heading of
     /// its own REFUSES: it is not a form this road may move.
     pub fn split_transparent_tail(
@@ -772,7 +772,7 @@ impl<P: Phase> Chain<P> {
             .find_map(|continuation| match continuation {
                 Continuation::BagOp { .. } => Some(true),
                 // A predicate and a correlation both stand ON the step
-                // below: they are what `claim_bag_correlations` reads, so
+                // below: they are what `Chain::bag_correlation_at` reads, so
                 // the chain they stand on is still the bag's. A correlated
                 // restriction stands on it the same way.
                 Continuation::Restrict { .. }
@@ -936,8 +936,8 @@ impl<P: Phase> Chain<P> {
     /// The relation this chain READS: its head, when nothing past the head's
     /// own access has consumed it.
     ///
-    /// The question `as_bare_relation` used to answer before an access was a
-    /// continuation. A caller that also needs what the read asked for takes
+    /// Not [`Chain::as_bare_relation`], which refuses a chain whose head
+    /// takes an access. A caller that also needs what the read asked for takes
     /// [`Chain::head_access`] beside this.
     pub fn as_read_relation(&self) -> Option<&Relation<P>> {
         match (self.head.form(), self.has_steps()) {
@@ -1217,7 +1217,7 @@ impl<P: Phase> Clone for Step<P> {
 /// prefix, so a walk cannot carry a bound step to a chain it was not
 /// derived over — the two roads out are putting it back exactly
 /// ([`Peel::rejoin`]) and taking it apart into halves that carry no
-/// pairing ([`Peel::take_apart`]).
+/// pairing ([`Peel::split`]).
 pub struct Peel<P: Phase> {
     prefix: Chain<P>,
     last: Step<P>,
@@ -1255,7 +1255,7 @@ impl<P: Phase> Peel<P> {
     /// A restriction, a bound and a correlation publish their operand's
     /// relation by law, so what comes off here is the payload ALONE — there
     /// is no relation to hand back, and the road that puts one on
-    /// ([`Chain::transparently`]) restates the result from the prefix it
+    /// ([`Chain::then`]) restates the result from the prefix it
     /// lands on. `Err` says the step publishes a heading of its own, which
     /// is a refusal for whoever wanted to move it.
     #[allow(clippy::result_large_err)]
@@ -1322,7 +1322,7 @@ impl<P: Phase> Run<P> {
     }
 
     /// The run's steps, by value, for a pass that lands each one back
-    /// through [`Chain::relanded`].
+    /// through [`Chain::then`].
     pub fn into_parts(self) -> (Chain<P>, Vec<Step<P>>) {
         (self.prefix, self.steps)
     }
@@ -1443,8 +1443,8 @@ impl<P: Phase> Chain<P> {
 }
 
 impl<P: Phase> Chain<P> {
-    /// Fold over the ENDING of a chain, per the effect-algebra ledger tail
-    /// (EFFECT-ALGEBRA §3/§10): a member ends where its right-hand chain
+    /// Fold over the ENDING of a chain, per the effect-algebra ledger tail:
+    /// a member ends where its right-hand chain
     /// ends, a bag operation ends in `set_fold` over every arm's ending —
     /// the left operand first — and anything else is handed WHOLESALE to
     /// `leaf`, so no field is silently dropped.
@@ -1500,7 +1500,7 @@ impl<'a, P: Phase> ChainPrefix<'a, P> {
     }
 }
 
-/// §2.2 — THE CHAIN'S HEAD: the ground relational expression, and the
+/// THE CHAIN'S HEAD: the ground relational expression, and the
 /// relation it publishes.
 ///
 /// Private fields, exactly as a [`Step`]'s are, and for the same reason: a
@@ -1635,7 +1635,7 @@ impl<P: Phase> Clone for Grelex<P> {
     }
 }
 
-/// The two alternatives are the owner's taxonomy: R-REFERENCE names
+/// The two alternatives are the taxonomy: R-REFERENCE names
 /// something, R-LITERAL writes rows out. Which one a head is gets decided
 /// where the head is built, and is never rediscovered by inspecting a
 /// payload downstream.
@@ -1938,7 +1938,7 @@ impl<P: Phase> Datum<P> {
     }
 }
 
-/// §2.5 — the anonymous table's literal contents.
+/// The anonymous table's literal contents.
 #[derive(Debug, Clone, PartialEq, ToLispy)]
 #[lispy("anon_table")]
 pub struct AnonTable<P: Phase = Unresolved> {
@@ -1990,7 +1990,7 @@ impl<P: Phase> AnonTable<P> {
     }
 }
 
-/// §2.2 — one frame of the chain: a function Relation → Relation awaiting
+/// One frame of the chain: a function Relation → Relation awaiting
 /// its left operand.
 #[derive(Debug, PartialEq, ToLispy)]
 pub enum Continuation<P: Phase = Unresolved> {
@@ -2042,7 +2042,7 @@ pub enum Continuation<P: Phase = Unresolved> {
     /// the correlation act, which records what the relation it stands on
     /// owes, so no road moves, drops, or re-attaches one — the classifier
     /// takes it off whole and spends it at the interior boundary. The one
-    /// attachment road is [`Chain::correlated`], which the act alone holds
+    /// attachment road is the relation authority's, which the act alone holds
     /// the capability for.
     #[lispy("continuation:correlated")]
     Correlated(P::Correlated),
@@ -2054,7 +2054,7 @@ pub enum Continuation<P: Phase = Unresolved> {
     /// never a step beside it.
     #[lispy("continuation:bound")]
     Bound { bound: TupleOrdinalClause },
-    /// `col ~= {…}` / `col ~= ~> {…}` — top-grammar's `destructure_relex`,
+    /// `col ~= {…}` / `col ~= ~> {…}` — the grammar's `destructure_relex`,
     /// an EXPANSION continuation. The scalar mode reads fields out of one
     /// document; the aggregate mode iterates and explodes rows.
     #[lispy("continuation:destructure")]
@@ -2066,7 +2066,7 @@ pub enum Continuation<P: Phase = Unresolved> {
         /// publishes.
         pattern: super::patterns::DestructurePattern<P>,
     },
-    /// §5 — the comma's relation case: another relation joined to the
+    /// The comma's relation case: another relation joined to the
     /// chain-so-far. The member's role and what correlates the pair are
     /// member data; the relation in `rhs` carries neither.
     #[lispy("continuation:member")]
@@ -2075,12 +2075,12 @@ pub enum Continuation<P: Phase = Unresolved> {
         correlation: P::MemberCorr,
         join: P::MemberJoin,
     },
-    /// §6 — the `;` `|;|` `||` `-` family, BINARY: the chain-so-far is the
+    /// The `;` `|;|` `||` `-` family, BINARY: the chain-so-far is the
     /// left operand and this step owns exactly one right arm. `a ; b ; c` is
     /// two steps, so a correlation can name the pair it constrains instead
     /// of standing over an anonymous group.
     ///
-    /// Correlation is a FIELD — bare and correlated are one carrier (H4),
+    /// Correlation is a FIELD — bare and correlated are one carrier,
     /// and there is no `distinct` field: the multiset law is an absent
     /// capability, not a flag set to false.
     #[lispy("continuation:bag_op")]
@@ -2099,7 +2099,7 @@ pub enum Continuation<P: Phase = Unresolved> {
     /// chain is read rather than reaching a lowering with no arm for it.
     #[lispy("continuation:correlate")]
     Correlate { whole: WholeHeading<P> },
-    /// §4 — everything written after a pipe that is not a call.
+    /// Everything written after a pipe that is not a call.
     #[lispy("continuation:pipe")]
     Pipe {
         operator: PipeOp<P>,
@@ -2348,7 +2348,7 @@ impl<P: Phase> Clone for Continuation<P> {
     }
 }
 
-/// §6 — the correlation a bag operation carries once the refiner has
+/// The correlation a bag operation carries once the refiner has
 /// settled it. Not a predicate variant: a correlation relates arms, so it
 /// can never be classified as an ordinary non-participating predicate.
 ///
@@ -2521,7 +2521,7 @@ impl<P: Phase> CorrPred<P> {
     }
 }
 
-/// §2.1/§2.2 — one `&`/`&&` edge. The context is total: the normalizer
+/// One `&`/`&&` edge. The context is total: the normalizer
 /// writes `normal` for an omitted `&(::ctx)`, so no consumer decides what
 /// an absence means.
 ///

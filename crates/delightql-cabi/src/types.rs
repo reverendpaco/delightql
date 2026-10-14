@@ -26,6 +26,30 @@ pub struct DqlCabiHandle {
     pub(crate) next_query_id: u64,
 }
 
+/// What `dql_open_with` is given. Every pointer is borrowed for the call
+/// and may be null, which states nothing; `size` is `sizeof(DqlOpenOptions)`
+/// as the caller compiled it, so a library that knows more fields than the
+/// caller reads only the ones it was given.
+#[repr(C)]
+pub struct DqlOpenOptions {
+    pub size: usize,
+    /// The database to mount as `main`: a file path (a SQLite or DuckDB
+    /// file, told apart by content and extension) or a `postgres://` URL,
+    /// either with an optional `#schema` fragment. Required.
+    pub db: *const std::os::raw::c_char,
+    /// Retired: a statement compiles and runs in the dialect of the
+    /// connection its reads reach, and alpha has no facility to render for
+    /// another engine's dialect. Null is the only value that opens; any
+    /// text, the database's own engine named included, refuses by name.
+    /// The field stays so the struct's layout does not change; it grants
+    /// nothing.
+    pub dialect: *const std::os::raw::c_char,
+    /// The one directory the adapters (`dql-fatboy-<engine>`) are looked
+    /// for in: a hard pin for this handle. Null: `DQL_FATBOY_DIR` when set,
+    /// else next to the running executable, the adapter store, then PATH.
+    pub adapter_dir: *const std::os::raw::c_char,
+}
+
 /// Column info returned to C callers.
 #[repr(C)]
 pub struct DqlColumnInfo {

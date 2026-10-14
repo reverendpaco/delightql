@@ -303,7 +303,6 @@ pub struct Ref {
     ns: Namespace,
     name: Spelling,
     mark: Mark,
-    resolution: ResolutionMode,
     origin: RefOrigin,
 }
 
@@ -314,14 +313,12 @@ impl Ref {
         ns: Namespace,
         name: Spelling,
         mark: Mark,
-        resolution: ResolutionMode,
     ) -> Self {
         Ref {
             registry,
             ns,
             name,
             mark,
-            resolution,
             origin: RefOrigin::Authored,
         }
     }
@@ -339,7 +336,6 @@ impl Ref {
             ns,
             name,
             mark: Mark::Plain,
-            resolution: ResolutionMode::Normal,
             origin: RefOrigin::Synthetic(reason),
         }
     }
@@ -369,9 +365,6 @@ impl Ref {
     }
     pub fn mark(&self) -> Mark {
         self.mark
-    }
-    pub fn resolution(&self) -> &ResolutionMode {
-        &self.resolution
     }
 
     /// The callee's name as the identifier it is — characters plus strop
@@ -416,7 +409,6 @@ impl PartialEq for Ref {
             && self.registry.canonical(self.name) == self.registry.canonical(other.name)
             && namespace_eq(&self.registry, &self.ns, &other.ns)
             && self.mark == other.mark
-            && self.resolution == other.resolution
             && self.origin == other.origin
     }
 }
@@ -443,7 +435,6 @@ impl std::fmt::Debug for Ref {
             .field("ns", &self.ns)
             .field("name", &self.name)
             .field("mark", &self.mark)
-            .field("resolution", &self.resolution)
             .field("origin", &self.origin)
             .finish()
     }
@@ -457,10 +448,9 @@ impl crate::lispy::ToLispy for Ref {
             Some(qualifier) => format!("{}.{name}", qualifier.spelled()),
         };
         format!(
-            "(ref {} {:?} {:?})",
+            "(ref {} {:?})",
             crate::lispy::ToLispy::to_lispy(&qualified),
-            self.mark,
-            self.resolution
+            self.mark
         )
     }
 }
@@ -578,14 +568,6 @@ impl Qualifier {
             segments: path.split("::").map(str::to_string).collect(),
         }
     }
-}
-
-/// Semantic reference routing selected by the authored namespace separator.
-/// The CST may preserve the character; the AST preserves only its meaning.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ResolutionMode {
-    Normal,
-    TargetPassthrough,
 }
 
 /// The marks that are part of a NAME. The `!` is effect identity (`stdout!`
@@ -875,7 +857,6 @@ mod tests {
             "enum Never",
             "enum QualifierRoute",
             "enum RefOrigin",
-            "enum ResolutionMode",
             "enum SyntheticReason",
             "struct ArmIx",
             "struct FunctorMarks",
@@ -909,8 +890,6 @@ mod tests {
             "QualifierRoute::SelfRelative",
             "RefOrigin::Authored",
             "RefOrigin::Synthetic",
-            "ResolutionMode::Normal",
-            "ResolutionMode::TargetPassthrough",
             "SyntheticReason::EffectReceipt",
             "SyntheticReason::RowNumber",
         ];
@@ -960,12 +939,11 @@ mod tests {
             namespace,
             registry.intern("apply", false),
             Mark::Plain,
-            ResolutionMode::Normal,
         );
 
         assert_eq!(
             crate::lispy::ToLispy::to_lispy(&reference),
-            "(ref \"lib::math.apply\" Plain Normal)"
+            "(ref \"lib::math.apply\" Plain)"
         );
     }
 

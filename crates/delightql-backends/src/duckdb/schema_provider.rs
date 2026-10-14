@@ -18,7 +18,7 @@ pub struct DuckDBSchemaProvider {
 }
 
 impl DuckDBSchemaProvider {
-    /// Create a new SQLite schema provider from a database path
+    /// Create a new DuckDB schema provider from a database path
     pub fn new(database_path: &Path) -> Result<Self> {
         let connection = Connection::open(database_path).map_err(|e| {
             DelightQLError::from(DuckDb::Engine {
@@ -31,7 +31,7 @@ impl DuckDBSchemaProvider {
         })
     }
 
-    /// Create a new SQLite schema provider from an existing connection
+    /// Create a new DuckDB schema provider from an existing connection
     pub fn from_connection(connection: Arc<Mutex<Connection>>) -> Self {
         Self { connection }
     }

@@ -26,82 +26,18 @@ fn main() {
     build_man_database(&repo_root, &out_dir.join("man.sqlite"));
     build_editor_database(&repo_root, &out_dir.join("editor.sqlite"), &target);
 
-    // Capture version from Cargo.toml
     let version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "unknown".to_string());
     println!("cargo:rustc-env=BUILD_VERSION={}", version);
-
-    // Capture jj change ID (first 8 chars for brief display)
-    // Commented out to speed up builds - jj operations are slow with large history
-    /*
-    let change_id = Command::new("jj")
-        .args(["log", "-r", "@", "-T", "change_id.short()"])
-        .output()
-        .ok()
-        .and_then(|output| {
-            if output.status.success() {
-                String::from_utf8(output.stdout).ok()
-            } else {
-                None
-            }
-        })
-        .unwrap_or_else(|| "unavailable".to_string());
-
-    let change_id_full = Command::new("jj")
-        .args(["log", "-r", "@", "-T", "change_id"])
-        .output()
-        .ok()
-        .and_then(|output| {
-            if output.status.success() {
-                String::from_utf8(output.stdout).ok()
-            } else {
-                None
-            }
-        })
-        .unwrap_or_else(|| "unavailable".to_string());
-
-    // Capture jj commit ID
-    let commit_id = Command::new("jj")
-        .args(["log", "-r", "@", "-T", "commit_id"])
-        .output()
-        .ok()
-        .and_then(|output| {
-            if output.status.success() {
-                String::from_utf8(output.stdout).ok()
-            } else {
-                None
-            }
-        })
-        .unwrap_or_else(|| "unavailable".to_string());
-
-    // Capture jj description
-    let description = Command::new("jj")
-        .args(["log", "-r", "@", "-T", "description"])
-        .output()
-        .ok()
-        .and_then(|output| {
-            if output.status.success() {
-                String::from_utf8(output.stdout)
-                    .ok()
-                    .map(|s| s.lines().next().unwrap_or("").to_string())
-            } else {
-                None
-            }
-        })
-        .unwrap_or_else(|| "unavailable".to_string());
-    */
 
     let change_id = "unavailable".to_string();
     let change_id_full = "unavailable".to_string();
     let commit_id = "unavailable".to_string();
     let description = "unavailable".to_string();
 
-    // Capture build timestamp
     let build_time = chrono::Utc::now().to_rfc3339();
 
-    // Capture build date (for brief display)
     let build_date = chrono::Utc::now().format("%Y-%m-%d").to_string();
 
-    // Set environment variables for use in the code
     println!("cargo:rustc-env=BUILD_CHANGE_ID_SHORT={}", change_id.trim());
     println!("cargo:rustc-env=BUILD_CHANGE_ID={}", change_id_full.trim());
     println!("cargo:rustc-env=BUILD_COMMIT_ID={}", commit_id.trim());
@@ -109,15 +45,12 @@ fn main() {
     println!("cargo:rustc-env=BUILD_TIME={}", build_time);
     println!("cargo:rustc-env=BUILD_DATE={}", build_date);
 
-    // Target triple
     let target = env::var("TARGET").unwrap_or_else(|_| "unknown".to_string());
     println!("cargo:rustc-env=BUILD_TARGET={}", target);
 
-    // Profile (debug/release)
     let profile = env::var("PROFILE").unwrap_or_else(|_| "unknown".to_string());
     println!("cargo:rustc-env=BUILD_PROFILE={}", profile);
 
-    // Capture rustc version
     let rustc_version = Command::new("rustc")
         .arg("--version")
         .output()
@@ -133,9 +66,6 @@ fn main() {
         .unwrap_or_else(|| "unknown".to_string());
     println!("cargo:rustc-env=BUILD_RUSTC_VERSION={}", rustc_version);
 
-    // Rebuild if .jj directory changes
-    // Commented out to avoid watching large .jj directory
-    // println!("cargo:rerun-if-changed=../../.jj");
     println!("cargo:rerun-if-changed=build.rs");
 }
 
@@ -147,12 +77,30 @@ fn main() {
 fn run_asset_front_door(repo_root: &Path, target: &str) {
     let assets_dir = repo_root.join("assets");
     // TARGET pins the platform recorded in the editor bundle's
-    // parser_artifact; build_editor_database refuses a mismatch, so a
-    // cross-compile without a target-capable cc fails here, loudly.
+    // parser_artifact. The parser is compiled with the C compiler the cc
+    // crate picks for TARGET, as every other C source in this build is
+    // (CC_<target>: zig under cargo-zigbuild), and build_editor_database
+    // refuses a parser whose machine code is another platform's.
+    // parser.c is generated; its warnings are nobody's to fix.
+    let compiler = cc::Build::new().warnings(false).get_compiler();
+    let words: Vec<&str> = std::iter::once(compiler.path().as_os_str())
+        .chain(compiler.args().iter().map(|arg| arg.as_os_str()))
+        .map(|word| {
+            word.to_str()
+                .expect("the C compiler's path and flags are UTF-8")
+        })
+        .collect();
+    assert!(
+        !words.iter().any(|word| word.contains(char::is_whitespace)),
+        "the C compiler's path or a flag holds a space, which make would split: {words:?}"
+    );
     let status = Command::new("make")
         .arg("-C")
         .arg(&assets_dir)
         .arg(format!("TARGET={target}"))
+        .arg(format!("PARSER_CC={}", words[0]))
+        .arg(format!("PARSER_CFLAGS={}", words[1..].join(" ")))
+        .envs(compiler.env().iter().cloned())
         .status()
         .expect("run the assets front door (needs make + uv + tree-sitter + cc; the bundler declares its own python deps)");
     assert!(
@@ -161,7 +109,7 @@ fn run_asset_front_door(repo_root: &Path, target: &str) {
         assets_dir.display()
     );
     // Watch the inputs, not the products: rerun-if-changed on bundled/
-    // (or on grammar/src, grammar/delightql.so) would re-trigger cargo
+    // (or on grammar/src) would re-trigger cargo
     // after every make run.
     for input in ["books", "man", "bin/bundle.py", "Makefile"] {
         println!(
@@ -364,10 +312,11 @@ fn build_man_database(repo_root: &Path, output: &Path) {
 
 /// The editor bundle's side of the seam: same ask-and-refuse shape as
 /// book and man, plus the platform check no other bundle needs — the
-/// compiled parser is target-specific, so the artifact's recorded triple
-/// must be the one this binary is being built for.
+/// compiled parser is target-specific, so both the artifact's recorded
+/// triple and its machine code must be the target this binary is being
+/// built for.
 fn build_editor_database(repo_root: &Path, output: &Path, target: &str) {
-    let bundled = repo_root.join("assets/bundled/editor.sqlite");
+    let bundled = repo_root.join(format!("assets/bundled/{target}/editor.sqlite"));
     let conn = Connection::open(&bundled)
         .unwrap_or_else(|e| panic!("open bundled editor {}: {e}", bundled.display()));
     validate_database(
@@ -445,23 +394,37 @@ fn build_editor_database(repo_root: &Path, output: &Path, target: &str) {
         .query_row("SELECT COUNT(*) FROM parser_artifact", [], |row| row.get(0))
         .expect("count parser artifacts");
     assert_eq!(artifacts, 1, "exactly one parser artifact per binary");
-    let (artifact_target, abi_version, magic): (String, i64, Vec<u8>) = conn
+    let (artifact_target, abi_version, content): (String, i64, Vec<u8>) = conn
         .query_row(
-            "SELECT target, abi_version, substr(content, 1, 4) FROM parser_artifact",
+            "SELECT target, abi_version, content FROM parser_artifact",
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .expect("read parser artifact");
     assert_eq!(
         artifact_target, target,
-        "parser artifact was compiled for a different platform than this binary"
+        "parser artifact was recorded for a different platform than this binary"
     );
     assert!(abi_version >= 1, "parser artifact abi_version");
-    let is_shared_lib = magic.starts_with(b"\x7fELF")
-        || magic.starts_with(&[0xcf, 0xfa, 0xed, 0xfe])
-        || magic.starts_with(&[0xca, 0xfe, 0xba, 0xbe])
-        || magic.starts_with(b"MZ");
-    assert!(is_shared_lib, "parser artifact is not a shared library");
+    // The recorded triple is only a label; the header says what the code
+    // is. A parser for another CPU embeds and exports without complaint,
+    // and no editor on the target can load it.
+    let expected_format = match (
+        env::var("CARGO_CFG_TARGET_VENDOR").as_deref(),
+        env::var("CARGO_CFG_TARGET_OS").as_deref(),
+    ) {
+        (Ok("apple"), _) => "Mach-O",
+        (_, Ok("windows")) => "PE",
+        _ => "ELF",
+    };
+    let expected_arch = env::var("CARGO_CFG_TARGET_ARCH").expect("CARGO_CFG_TARGET_ARCH");
+    let found = shared_library_platform(&content);
+    assert_eq!(
+        found,
+        Some((expected_format, expected_arch.clone())),
+        "the parser artifact's header names {found:?}, but this binary is for \
+         {expected_arch} ({expected_format}); assets/Makefile compiles it with PARSER_CC"
+    );
     drop(conn);
 
     let temp = output.with_extension("sqlite.tmp");
@@ -469,6 +432,62 @@ fn build_editor_database(repo_root: &Path, output: &Path, target: &str) {
     fs::copy(&bundled, &temp)
         .unwrap_or_else(|e| panic!("stage bundled editor into OUT_DIR: {e}"));
     publish(&temp, output);
+}
+
+/// A shared library's container (ELF, Mach-O or PE) and the CPU its code
+/// is for, named as CARGO_CFG_TARGET_ARCH names it (an unlisted machine as
+/// its number); None when the bytes are none of the three, or a Mach-O
+/// universal file, which holds more than one CPU's code.
+fn shared_library_platform(bytes: &[u8]) -> Option<(&'static str, String)> {
+    let u16_at = |at: usize, big_endian: bool| {
+        let pair: [u8; 2] = bytes.get(at..at + 2)?.try_into().ok()?;
+        Some(if big_endian {
+            u16::from_be_bytes(pair)
+        } else {
+            u16::from_le_bytes(pair)
+        })
+    };
+    let u32_le_at = |at: usize| Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+    let (format, arch) = if bytes.starts_with(b"\x7fELF") {
+        let wide = *bytes.get(4)? == 2;
+        let machine = u16_at(18, *bytes.get(5)? == 2)?;
+        let arch = match (machine, wide) {
+            (62, true) => "x86_64",
+            (183, true) => "aarch64",
+            (3, false) => "x86",
+            (40, false) => "arm",
+            (243, true) => "riscv64",
+            (21, true) => "powerpc64",
+            (22, true) => "s390x",
+            (258, true) => "loongarch64",
+            _ => return Some(("ELF", format!("machine {machine}"))),
+        };
+        ("ELF", arch)
+    } else if bytes.starts_with(&[0xcf, 0xfa, 0xed, 0xfe]) {
+        let cputype = u32_le_at(4)?;
+        let arch = match cputype {
+            0x0100_0007 => "x86_64",
+            0x0100_000c => "aarch64",
+            _ => return Some(("Mach-O", format!("cputype {cputype:#x}"))),
+        };
+        ("Mach-O", arch)
+    } else if bytes.starts_with(b"MZ") {
+        let header = usize::try_from(u32_le_at(0x3c)?).ok()?;
+        if bytes.get(header..header + 4)? != b"PE\0\0" {
+            return None;
+        }
+        let machine = u16_at(header + 4, false)?;
+        let arch = match machine {
+            0x8664 => "x86_64",
+            0xaa64 => "aarch64",
+            0x014c => "x86",
+            _ => return Some(("PE", format!("machine {machine:#x}"))),
+        };
+        ("PE", arch)
+    } else {
+        return None;
+    };
+    Some((format, arch.to_string()))
 }
 
 /// Assert a table's exact column shape: (name, declared type, position in

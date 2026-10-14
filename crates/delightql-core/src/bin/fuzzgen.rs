@@ -129,10 +129,8 @@ impl<'a, R: Rng> Generator<'a, R> {
     /// Check if we're at a CPR boundary (where we can safely stop)
     /// Returns true if this is an optional relational_continuation
     fn is_cpr_boundary(&self, rule: &Rule) -> bool {
-        // Check if this is a CHOICE between a relational_continuation and BLANK
         if let Rule::Choice { members } = rule {
             if members.len() == 2 {
-                // Check if one option is relational_continuation and the other is BLANK
                 let has_continuation = members.iter().any(
                     |m| matches!(m, Rule::Symbol { name } if name == "relational_continuation"),
                 );
@@ -178,8 +176,6 @@ impl<'a, R: Rng> Generator<'a, R> {
             Rule::String { value } => value.clone(),
 
             Rule::Pattern { value } => {
-                // Generate a string matching the pattern
-                // For now, use simple heuristics
                 self.generate_from_pattern(value)
             }
 
@@ -454,7 +450,6 @@ impl<'a, R: Rng> Generator<'a, R> {
             }
             // Whitespace pattern
             "\\s" | r"\s" => {
-                // Generate a space (could be tab/newline but space is simpler)
                 " ".to_string()
             }
             // String content patterns (inside quotes)
@@ -638,8 +633,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         args.count
     };
 
-    // We need to consume the RNG to get to the right position
-    // Generate and discard queries before the start_index
     for _ in 0..start_index {
         let mut generator = Generator::new(&grammar, &mut rng, args.max_depth);
         if let Some(source_rule) = grammar.rules.get("source_file") {

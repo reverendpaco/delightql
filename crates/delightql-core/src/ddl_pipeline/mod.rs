@@ -17,13 +17,15 @@ pub struct ManifestCreateResult {
 }
 
 /// Produce CREATE TEMP TABLE SQL for one entity of a judged manifest, its
-/// cells compiled by the new middle where the companion rules stand.
+/// cells compiled by the middle where the companion rules stand, written
+/// for `connection`, the one that creates the table.
 ///
 /// Returns `Ok(Some(result))` if the entity has schema rows, `Ok(None)` if not.
 pub(crate) fn create_temp_table_from_manifest(
     system: &crate::system::DelightQLSystem,
     companions: &manifest::ManifestRows,
     entity_name: &str,
+    connection: i64,
 ) -> Result<Option<ManifestCreateResult>> {
     let declared = companions.schema(entity_name);
     if declared.is_empty() {
@@ -43,7 +45,7 @@ pub(crate) fn create_temp_table_from_manifest(
         &default_rows,
     )?;
     Ok(Some(ManifestCreateResult {
-        create_sql: crate::pipeline::middle::api::declared_table(system, companions.namespace(), &table)?,
+        create_sql: crate::pipeline::middle::api::declared_table(system, companions.namespace(), &table, connection)?,
         schema_rows,
     }))
 }

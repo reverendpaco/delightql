@@ -42,7 +42,7 @@ impl BinEntity for UnmountPredicate {
                 _is_optional: false,
             }],
             // The receipt heading is the DESCRIPTOR's declaration
-            // Core + ruled §8 additions.
+            // Core plus the descriptor's declared echoes.
             output_schema: OutputSchema::Relation(super::descriptor_receipt_schema("unmount")),
         }
     }
@@ -60,7 +60,7 @@ impl EffectExecutable for UnmountPredicate {
     fn execute(
         &self,
         arguments: &[DomainExpression],
-        alias: Option<String>,
+        _alias: Option<String>,
         system: &mut crate::system::DelightQLSystem,
     ) -> Result<EntityResult> {
         if arguments.len() != 1 {
@@ -82,10 +82,9 @@ impl EffectExecutable for UnmountPredicate {
 
         system.unmount_database(&namespace)?;
 
-        Ok(EntityResult::Relation(super::descriptor_core_receipt(
+        Ok(EntityResult::Receipt(super::descriptor_core_receipt(
             "unmount",
             &[Some(namespace.clone())],
-            alias,
         )))
     }
 }

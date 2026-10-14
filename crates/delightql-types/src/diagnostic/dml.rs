@@ -52,12 +52,6 @@ pub enum Dml {
     #[error("Validation error: {message}")]
     InsertUnnamedColumn { message: String },
 
-    /// The plan compiled an obligation the runtime cannot evaluate on the
-    /// routed connection, so the statement it guards may not run.
-    #[leaf("plan/unrunnable_obligation", class = Syntax, summary = "A DML obligation cannot be evaluated where its statement runs.")]
-    #[error("Validation error: {message}")]
-    PlanUnrunnableObligation { message: String },
-
     /// update! and delete! reach the exact rows the `!!` occurrence
     /// selected through the target's own row identity; this target exposes
     /// none to a statement, so the mutation cannot be lowered for it.
@@ -110,17 +104,6 @@ pub enum DmlShape {
     #[error("Validation error: {message}")]
     DeleteWithCover { message: String },
 
-    /// One statement ends in one DML terminal.
-    #[leaf("multi_terminal", class = Syntax, summary = "More than one DML terminal in one statement.")]
-    #[error("Validation error: {message}")]
-    MultiTerminal { message: String },
-
-    /// The update's cover assigns one target column from more than one
-    /// source column.
-    #[leaf("update_ambiguous_assignment", class = Syntax, summary = "update! assigns a column twice.")]
-    #[error("Validation error: {message}")]
-    UpdateAmbiguousAssignment { message: String },
-
     /// The source offers more than one row for a row of the relation being
     /// updated, so the statement does not say what that row becomes. Two
     /// rows that agree are still two rows — agreement is not evidence of
@@ -129,24 +112,6 @@ pub enum DmlShape {
     #[leaf("update_ambiguous_source", class = Permission, summary = "update!'s source describes a target row more than once.")]
     #[error("Validation error: {message}")]
     UpdateAmbiguousSource { message: String },
-
-    /// update! changes columns; without a cover naming what changes there
-    /// is nothing to write.
-    #[leaf("update_no_cover", class = Syntax, summary = "update! has no cover to write.")]
-    #[error("Validation error: {message}")]
-    UpdateNoCover { message: String },
-
-    /// The update's cover transforms nothing: every assignment writes a
-    /// column back to itself.
-    #[leaf("update_no_transform", class = Syntax, summary = "update! changes nothing.")]
-    #[error("Validation error: {message}")]
-    UpdateNoTransform { message: String },
-
-    /// The update's cover publishes an unnamed column, so no target column
-    /// can be addressed for it. Name every assigned value.
-    #[leaf("update_unnamed_column", class = Syntax, summary = "update! received an unnamed cover column.")]
-    #[error("Validation error: {message}")]
-    UpdateUnnamedColumn { message: String },
 
     /// The incoming heading of update! is not the target's heading: every
     /// column of the target, by name, once, and nothing else.

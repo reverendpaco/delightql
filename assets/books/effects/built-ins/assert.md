@@ -31,7 +31,7 @@ and runs the input relation through the judgment rule.  If the judgement returns
 
 > Example Failing
 >
-> ```{.delightql .bad}
+> ```{.delightql .bad error=authored/abort}
 > _(a@10;22;42)
 >   !> assert!(
 >        same_bag(

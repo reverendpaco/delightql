@@ -7,6 +7,7 @@ pub mod db_adapter;
 pub mod executor;
 pub mod introspect;
 pub mod introspection;
+pub mod result;
 pub mod value;
 
 pub use db_adapter::SqliteConnection;
@@ -15,7 +16,6 @@ pub use introspection::SqliteIntrospector;
 pub mod error;
 pub use error::engine_error;
 
-// Re-export the schema from the parent module (it was already here as the original mod.rs)
 use delightql_types::diagnostic::Runtime;
 use delightql_types::schema::{ColumnInfo, DatabaseSchema};
 use delightql_types::Result;

@@ -433,13 +433,13 @@ impl<'t> Normalizer<'t> {
             )),
         };
         match node.interior() {
-            None => Ok(self.mention_read(identifier, false, Access::Unasked)),
+            None => Ok(self.mention_read(identifier, Access::Unasked)),
             Some(cst::CatalogFunctorInterior::ArgumentativeForm(form)) => {
                 let access = self.slot_access(form)?;
-                Ok(self.mention_read(identifier, false, access))
+                Ok(self.mention_read(identifier, access))
             }
             Some(cst::CatalogFunctorInterior::Interior(interior)) => {
-                self.interior_relation_of(identifier, false, interior)
+                self.interior_relation_of(identifier, interior)
             }
         }
     }
@@ -453,8 +453,8 @@ impl<'t> Normalizer<'t> {
         name: cst::RelationName<'t>,
         access: Access<Unresolved>,
     ) -> Result<Chain<Unresolved>> {
-        let (identifier, passthrough) = self.relation_identifier(name)?;
-        Ok(self.mention_read(identifier, passthrough, access))
+        let identifier = self.relation_identifier(name)?;
+        Ok(self.mention_read(identifier, access))
     }
 
     /// A written ground read, with the call-site substitutions that belong to
@@ -464,7 +464,6 @@ impl<'t> Normalizer<'t> {
     pub(crate) fn mention_read(
         &mut self,
         identifier: QualifiedName,
-        passthrough: bool,
         access: Access<Unresolved>,
     ) -> Chain<Unresolved> {
         ground_read(
@@ -472,7 +471,6 @@ impl<'t> Normalizer<'t> {
                 identifier,
                 alias: None,
                 mutation_target: false,
-                passthrough,
             },
             access,
         )
@@ -483,21 +481,20 @@ impl<'t> Normalizer<'t> {
         name: cst::RelationName<'t>,
         interior: cst::Interior<'t>,
     ) -> Result<Chain<Unresolved>> {
-        let (identifier, passthrough) = self.relation_identifier(name)?;
-        self.interior_relation_of(identifier, passthrough, interior)
+        let identifier = self.relation_identifier(name)?;
+        self.interior_relation_of(identifier, interior)
     }
 
     fn interior_relation_of(
         &mut self,
         identifier: QualifiedName,
-        passthrough: bool,
         interior: cst::Interior<'t>,
     ) -> Result<Chain<Unresolved>> {
         let (access, rest) = self.fold_interior(interior)?;
         // Nothing but the dequalifying run: the parens said what the mention
         // asks and no derived table is needed.
         if rest.is_empty() {
-            return Ok(self.mention_read(identifier, passthrough, access));
+            return Ok(self.mention_read(identifier, access));
         }
         // SNEAKY PARENTHESES: a shaping interior is a derived table, and THE
         // IMPLICIT STAR says an interior continuation always starts
@@ -507,7 +504,7 @@ impl<'t> Normalizer<'t> {
             Access::Unasked => Access::All,
             other => other,
         };
-        let mut subquery = self.mention_read(identifier.clone(), passthrough, access);
+        let mut subquery = self.mention_read(identifier.clone(), access);
         for continuation in rest {
             subquery = self.continuation(continuation, subquery)?;
         }
@@ -618,8 +615,8 @@ impl<'t> Normalizer<'t> {
             let reference = self.relation_reference(callee)?;
             return self.higher_order_call(reference, part, access, rest, FunctorMarks::default());
         }
-        let (identifier, passthrough) = self.relation_identifier(callee)?;
-        let mut chain = self.mention_read(identifier, passthrough, access);
+        let identifier = self.relation_identifier(callee)?;
+        let mut chain = self.mention_read(identifier, access);
         for continuation in rest {
             chain = self.continuation(continuation, chain)?;
         }
@@ -682,32 +679,8 @@ impl<'t> Normalizer<'t> {
         Ok(chain)
     }
 
-    pub(crate) fn relation_identifier(
-        &self,
-        node: cst::RelationName<'t>,
-    ) -> Result<(QualifiedName, bool)> {
-        match self.require(node.child(), "a relation name has a spelling")? {
-            cst::RelationNameChild::PredicateIdentifier(name) => {
-                Ok((self.qualified_reference_name(name)?, false))
-            }
-            // THE ENGINE'S CATALOG IS THE ENGINE'S: the slash routes past
-            // DQL's catalog, so the engine segment travels as the namespace
-            // and the read is marked as one DQL never cataloged.
-            cst::RelationNameChild::EngineReference(engine) => {
-                let namespace =
-                    self.require(engine.engine(), "an engine reference names an engine")?;
-                let name = self.require(engine.name(), "an engine reference names a relation")?;
-                Ok((
-                    QualifiedName {
-                        namespace_path: NamespacePath::single(
-                            self.identifier(namespace).as_str().to_string(),
-                        ),
-                        name: self.engine_name(name),
-                    },
-                    true,
-                ))
-            }
-        }
+    pub(crate) fn relation_identifier(&self, node: cst::RelationName<'t>) -> Result<QualifiedName> {
+        self.qualified_reference_name(self.require(node.child(), "a relation name has a spelling")?)
     }
 
     // -----------------------------------------------------------------

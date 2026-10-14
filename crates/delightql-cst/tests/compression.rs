@@ -18,7 +18,7 @@ use delightql_cst::cst::*;
 use support::{admits, count, first, refuses};
 
 /// The two ratified spellings, both compressed, both exposing the compression
-/// as a typed accessor rather than as a position G.2 would have to recompute.
+/// as a typed accessor rather than as a position.
 #[test]
 fn a_compressed_interior_names_its_compression() {
     // `users:( ~> count:(*))` — the reduction closes it.
@@ -61,8 +61,7 @@ fn the_sourceless_inner_form_shares_the_carrier() {
     ));
 }
 
-/// An uncompressed inner form refuses. This is the case that silently answered
-/// an arbitrary first row: an actor with nineteen films "answering" one.
+/// An uncompressed inner form refuses.
 #[test]
 fn an_uncompressed_inner_form_refuses() {
     refuses("users(*) |> (orders:(, id = 1) as n)");

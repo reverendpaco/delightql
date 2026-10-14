@@ -22,6 +22,7 @@
 (number)@number
 (cmp_op) @function.method
 (binary_op) @function.method
+(unary_negation "-" @function.method)
 (path) @string.special.path
 
 (existence (polarity)@keyword.special)

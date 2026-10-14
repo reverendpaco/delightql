@@ -20,9 +20,7 @@ impl DelightQLSystem {
         input: Option<&str>,
         provider: &str,
     ) {
-        let Ok(conn) = self.bootstrap_connection.lock() else {
-            return;
-        };
+        let conn = &self.bootstrap_connection;
         // The engine stamps the row: RFC 3339 UTC to the millisecond, the
         // same shape the client's tables use, without a time dependency.
         let _ = conn.execute(
@@ -51,9 +49,7 @@ impl DelightQLSystem {
     /// not fail the compilation, because publishing the policy is not the
     /// policy. The guards themselves read no SQLite.
     pub(crate) fn publish_compiler_limits(&self, armed: &crate::compiler_limits::ArmedLimits) {
-        let Ok(conn) = self.bootstrap_connection.lock() else {
-            return;
-        };
+        let conn = &self.bootstrap_connection;
         for kind in crate::compiler_limits::ALL.iter().copied() {
             let limit = kind.descriptor();
             let _ = conn.execute(
@@ -91,13 +87,7 @@ impl DelightQLSystem {
         typed: &crate::pipeline::compiled_query::TypedEffectPlan,
     ) -> Result<()> {
         use crate::pipeline::compiled_query::GuardPolarity;
-        let conn = self.get_bootstrap_connection();
-        let guard = conn.lock().map_err(|e| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap lock for effect-plan materialization",
-                format!("Connection was poisoned: {}", e),
-            )
-        })?;
+        let guard = &self.bootstrap_connection;
         let step = |msg: &str, e: rusqlite::Error| {
             Runtime::catalog(format!("{msg}: {e}"), "effect-plan materialization")
         };
@@ -113,7 +103,7 @@ impl DelightQLSystem {
                  DELETE FROM effect_plan;",
             )
             .map_err(|e| step("clearing the prior plan", e))?;
-        let finish = |guard: &std::sync::MutexGuard<'_, Connection>, r: Result<()>| match r {
+        let finish = |guard: &Connection, r: Result<()>| match r {
             Ok(()) => guard
                 .execute_batch("COMMIT")
                 .map_err(|e| step("committing", e)),
@@ -170,7 +160,7 @@ impl DelightQLSystem {
             }
             Ok(())
         })();
-        finish(&guard, body)
+        finish(guard, body)
     }
 
     /// Materialize the run's per-step outcomes:
@@ -182,13 +172,7 @@ impl DelightQLSystem {
         &self,
         outcomes: &[(&'static str, Option<String>)],
     ) -> Result<()> {
-        let conn = self.get_bootstrap_connection();
-        let guard = conn.lock().map_err(|e| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap lock for effect-run materialization",
-                format!("Connection was poisoned: {}", e),
-            )
-        })?;
+        let guard = &self.bootstrap_connection;
         // Atomic: a bookkeeping failure must not leave
         // a PARTIAL post-mortem behind — same boundary discipline as the
         // plan materializer.
@@ -238,14 +222,9 @@ impl DelightQLSystem {
         run_id: &str,
     ) -> Result<()> {
         {
-            let conn = self.bootstrap_connection.lock().map_err(|e| {
-                Runtime::poisoned(
-                    "Failed to acquire bootstrap lock for assertion recording",
-                    format!("Connection was poisoned: {e}"),
-                )
-            })?;
+            let conn = &self.bootstrap_connection;
             conn.execute(
-                "INSERT INTO assertions \
+                "INSERT INTO assertion \
                  (name, source_file, source_line, body, outcome, detail, run_id) \
                  VALUES (?1, NULL, NULL, ?2, ?3, ?4, ?5)",
                 rusqlite::params![
@@ -315,9 +294,7 @@ mod compiler_limit_publication_tests {
 
     fn published(system: &DelightQLSystem) -> Vec<Row> {
         let conn = system
-            .bootstrap_connection()
-            .lock()
-            .expect("bootstrap lock");
+            .bootstrap_connection();
         let mut statement = conn
             .prepare(
                 "SELECT name, default_value, effective_value, hard_ceiling, unit, error
@@ -355,9 +332,8 @@ mod compiler_limit_publication_tests {
     /// The catalog says what the guards enforce, FIELD FOR FIELD.
     ///
     /// This is the whole reason the policy is typed once. A default, ceiling,
-    /// unit, identity or name that moved on only one side used to be a
-    /// disagreement both halves still compiled through; here it is a failure
-    /// naming the column.
+    /// unit, identity or name that moves on only one side fails here, naming
+    /// the column.
     #[test]
     fn every_published_row_is_its_runtime_descriptor() {
         let _lease = ProcessLimitLease::take();
@@ -411,9 +387,7 @@ mod compiler_limit_publication_tests {
 
         {
             let conn = system
-                .bootstrap_connection()
-                .lock()
-                .expect("bootstrap lock");
+                .bootstrap_connection();
             conn.execute(
                 "UPDATE compiler_limit SET hard_ceiling = 1, unit = 'stale', error = 'stale'",
                 [],

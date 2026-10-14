@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
 
-//! The surface rulings the consolidated grammar carries.
+//! Three surface laws the grammar carries: a scalar parameter is code, a
+//! leading outer waits for its peer, a subordinate block belongs to its file.
 //!
 //! **A SCALAR PARAMETER IS CODE, NOT DATA.** A bound or an ordinal may read a
 //! definition parameter, written `$.n`, because expansion substitutes it to an
@@ -26,7 +27,7 @@ use delightql_cst::cst::*;
 use support::{admits, admits_file, count, first, refuses, refuses_file};
 
 // ---------------------------------------------------------------------------
-// Ruling A — a compile-time integer
+// A compile-time integer
 // ---------------------------------------------------------------------------
 
 /// A literal and a scalar parameter reach ONE carrier, so no consumer has to
@@ -112,7 +113,7 @@ fn data_never_chooses_a_cardinality() {
 }
 
 /// The positional SPAN keeps literals only: it addresses a range of columns in
-/// the authored text, and no ruling moved it.
+/// the authored text.
 #[test]
 fn a_positional_span_stays_literal() {
     assert_eq!(count::<PositionalSpan>(&admits("users(*) |> (|1:3|)")), 1);
@@ -134,7 +135,7 @@ fn the_binder_and_the_ordinal_stay_apart() {
 }
 
 // ---------------------------------------------------------------------------
-// Ruling B — a leading outer waits for its peer
+// A leading outer waits for its peer
 // ---------------------------------------------------------------------------
 
 /// One marker on the leading access is the right-outer orientation; marking
@@ -218,8 +219,8 @@ fn existence_keeps_its_truth_carrier_before_every_tail() {
     }
 }
 
-/// After an ordinary head the marker keeps its existing left-outer reading and
-/// its existing carrier — the ruling added a position, it did not move one.
+/// After an ordinary head the marker keeps its left-outer reading and its
+/// carrier.
 #[test]
 fn a_trailing_outer_is_unchanged() {
     let tree = admits("users(*), orders?(id, x)");
@@ -267,12 +268,12 @@ fn the_whole_heading_correlation_is_its_own_form() {
 }
 
 // ---------------------------------------------------------------------------
-// Ruling C — a subordinate block at file scope
+// A subordinate block at file scope
 // ---------------------------------------------------------------------------
 
-/// A file that is nothing but a block is a whole canonical file. `consult_file`
-/// is a Kleene star over three members now, and a block is one of them — not a
-/// decoration waiting for a definition to attach to.
+/// A file that is nothing but a block is a whole canonical file. `definition_file`
+/// is a repetition (entity_definition, top_level_goal, ddl_annotation), and a
+/// block is one of them — not a decoration waiting for a definition to attach to.
 #[test]
 fn a_definition_file_may_be_one_ddl_block() {
     let tree = admits_file(
@@ -319,11 +320,11 @@ fn a_ddl_block_stands_beside_definitions() {
 #[test]
 fn the_other_definition_annotations_stay_out_of_file_scope() {
     refuses_file("(~~error://semantic/arity ~~)");
-    refuses_file("(~~danger://cardinality/cartesian ~~)");
+    refuses_file("(~~danger://semantics/min_multiplicity ~~)");
     refuses_file("(~~config://format/width 80 ~~)");
     refuses_file("(~~assert , a > 1 ~~)");
     // Nor after a form that gives them no anchor: a fact ends no chain.
-    refuses_file("p(a, b ---- 1, 2)\n(~~danger://cardinality/cartesian ~~)");
+    refuses_file("p(a, b ---- 1, 2)\n(~~danger://semantics/min_multiplicity ~~)");
 }
 
 /// The file's own children, by kind — the position assertion these pins are

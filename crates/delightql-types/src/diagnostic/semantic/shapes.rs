@@ -37,11 +37,6 @@ pub enum Constraint {
     #[error("Validation error: {message}")]
     Pivot { message: String },
 
-    /// A destructuring pattern does not match the shape it destructures.
-    #[leaf("destructuring", class = Syntax, summary = "A destructuring pattern does not match its value.")]
-    #[error("Validation error: {message}")]
-    Destructuring { message: String },
-
     /// A join spelling the language does not admit here: an outer join
     /// without a condition, a full outer join where the target has none, a
     /// join whose sides cannot be told apart.
@@ -54,9 +49,9 @@ pub enum Constraint {
     #[error("Validation error: {message}")]
     Context { message: String },
 
-    /// A form the language admits that this release does not support on
-    /// the road it took.
-    #[leaf("unsupported", class = Syntax, summary = "A form this release does not support.")]
+    /// A form the language admits that the compiler does not support on
+    /// the road this statement took.
+    #[leaf("unsupported", class = Syntax, summary = "A form the compiler does not support here.")]
     #[error("Validation error: {message}")]
     Unsupported { message: String },
 
@@ -73,12 +68,6 @@ pub enum Constraint {
     #[leaf("nested_reduction", class = Syntax, summary = "An aggregate stood inside another reduction without a relation boundary.")]
     #[error("Validation error: {message}")]
     NestedReduction { message: String },
-
-    /// A metadata group yields one record per group; a per-row reading of
-    /// it has no meaning.
-    #[leaf("metadata_per_row", class = Syntax, summary = "A metadata group was read per row.")]
-    #[error("Validation error: {message}")]
-    MetadataPerRow { message: String },
 
     /// On a target that gives a column one type, the cells that stand at
     /// one position of a correlated anonymous table must already share
@@ -101,24 +90,12 @@ pub enum Constraint {
     #[leaf("target_capability", class = Syntax, summary = "The target cannot spell a guarantee the construction requires.")]
     #[error("Validation error: {message}")]
     TargetCapability { message: String },
-
-    /// An argumentative functor passed as a higher-order parameter must
-    /// match the arity the parameter declares.
-    #[leaf("ho_param/argumentative_functor/arity", class = Syntax, summary = "An argumentative functor parameter's arity mismatches.")]
-    #[error("Validation error: {message}")]
-    HoParamArgumentativeFunctorArity { message: String },
 }
 
 /// `semantic/limitation/…`
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Taxon)]
 #[taxon(lineage(DelightQLError::Semantic, Semantic::Limitation))]
 pub enum Limitation {
-    /// The form is admitted by the language and not yet implemented on this
-    /// road. The message names the form.
-    #[leaf("not_implemented", class = Syntax, summary = "A form this release does not implement.")]
-    #[error("Not implemented: {message}")]
-    NotImplemented { message: String },
-
     /// A document path can yield an ordinary atom, a record, or a tuple on
     /// different rows.  After that value crosses a SQL relation boundary,
     /// supported targets do not all retain the per-value kind needed to tell
@@ -194,17 +171,6 @@ pub enum Cfe {
     #[error("Validation error: {message}")]
     CodeArgument { message: String },
 
-    /// A cover applies a value function per column; the function's arity
-    /// and the cover's disagree.
-    #[leaf("cover_arity", class = Syntax, summary = "A cover's function arity disagrees with the cover.")]
-    #[error("Validation error: {message}")]
-    CoverArity { message: String },
-
-    /// A value function's body reads a name its formals do not declare.
-    #[leaf("formals/undeclared", class = Syntax, summary = "A value function reads an undeclared formal.")]
-    #[error("Validation error: {message}")]
-    FormalsUndeclared { message: String },
-
     /// A guard stood on a curried callable parameter; a guard filters a
     /// value, and a callable parameter takes code.
     #[leaf("guard/position", class = Syntax, summary = "A guard stood on a callable parameter.")]
@@ -235,17 +201,6 @@ pub enum Compression {
     #[leaf("sourceless_base", class = Syntax, summary = "A compression's base has no source.")]
     #[error("Validation error: {message}")]
     SourcelessBase { message: String },
-}
-
-/// `semantic/cte/…`
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Taxon)]
-#[taxon(lineage(DelightQLError::Semantic, Semantic::Cte))]
-pub enum Cte {
-    /// A query-scoped binding's preamble nested inside another binding's;
-    /// bindings stand one after another in the block.
-    #[leaf("nested_preamble", class = Syntax, summary = "A binding's preamble nested inside another.")]
-    #[error("Validation error: {message}")]
-    NestedPreamble { message: String },
 }
 
 /// `semantic/expansion/…`
@@ -287,36 +242,18 @@ pub enum FactFunction {
     Width { message: String },
 }
 
-/// `semantic/ho/…`
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Taxon)]
-#[taxon(lineage(DelightQLError::Semantic, Semantic::Ho))]
-pub enum HoDefinition {
-    /// A bare scalar actual resolves to more than one caller occurrence, so
-    /// the call cannot say which value it supplies.
-    #[leaf("actual/ambiguous_occurrence", class = Syntax, summary = "A scalar actual names more than one caller occurrence.")]
-    #[error("Validation error: {message}")]
-    ActualAmbiguousOccurrence { message: String },
-}
-
 /// `semantic/interior/…`
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Taxon)]
 #[taxon(lineage(DelightQLError::Semantic, Semantic::Interior))]
 pub enum Interior {
-    /// RULED (this release): under non-equality correlation (<=, <, ...)
-    /// each outer row sees a DIFFERENT candidate population, and the
-    /// pre-ranked lowering would rank the wrong one — so the form refuses
-    /// rather than answer arbitrarily. Spell the ranking explicitly with a
-    /// post-join row_number window. A lateral per-outer-row lowering is a
-    /// possible future release.
+    /// Under a non-equality correlation (`<=`, `<`, …) each outer row sees
+    /// a different candidate population, and the ranking would be taken
+    /// over the wrong one, so the form refuses rather than answer
+    /// arbitrarily. Rank explicitly with a `row_number` window after the
+    /// join.
     #[leaf("topn/noneq_correlation", class = Syntax, summary = "Interior top-N requires equality correlation.")]
     #[error("Validation error: {message}")]
     TopnNoneqCorrelation { message: String },
-
-    /// The interior's top-N partition cannot be proved from its
-    /// correlation, so the pre-ranked lowering has no partition key.
-    #[leaf("topn/unprovable_partition", class = Syntax, summary = "Interior top-N has no provable partition.")]
-    #[error("Validation error: {message}")]
-    TopnUnprovablePartition { message: String },
 
     /// A correlated interior is realized by evaluating its correlation at
     /// the enclosing join, which must still read the interior column the
@@ -328,43 +265,16 @@ pub enum Interior {
     #[error("Validation error: {message}")]
     CorrelationSupport { message: String },
 
-    /// A position a hoisted interior publishes FROM THE ENCLOSING ROW — a
-    /// projection item that reads the row the interior is correlated to —
-    /// is evaluated at the enclosing join, the one place that row is
-    /// readable. Nothing inside the interior can read the position: a
-    /// restriction, a grouping key, a later item or an ordering over it
-    /// would need a value that is not computed until the boundary is
-    /// crossed, and a set operation, witness or reduction over it would
-    /// change what the position means.
-    #[leaf("correlation/enclosing_position", class = Syntax, summary = "A position computed from the enclosing row cannot be read inside its interior.")]
+    /// A member marked optional is the padded side of its join. A dependent
+    /// member (a correlated interior, a parameterized application) has no
+    /// row without the member it reads, so that member cannot be padded:
+    /// its mark could only be absorbed, and a marker spent on nothing is
+    /// refused rather than ignored. (Under the written-order fold, where a
+    /// later member joins the relation accumulated before it, a mark inside
+    /// the accumulated pair is honored and nothing refuses.)
+    #[leaf("correlation/marked_source", class = Syntax, summary = "A member marked optional is read by a dependent member.")]
     #[error("Validation error: {message}")]
-    EnclosingPosition { message: String },
-
-    /// A correlated interior's row bound is realized per outer row as ONE
-    /// rank interval — the rows the bound skips and the rows it keeps. A
-    /// bound that is not one interval (a second bound standing on the same
-    /// run, or an interval no rank can spell) refuses rather than keeping
-    /// the cap and dropping the rest.
-    #[leaf("topn/bound_interval", class = Syntax, summary = "A correlated interior's row bound is not one rank interval.")]
-    #[error("Validation error: {message}")]
-    BoundInterval { message: String },
-}
-
-/// `semantic/join/…`
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Taxon)]
-#[taxon(lineage(DelightQLError::Semantic, Semantic::Join))]
-pub enum Join {
-    /// A `using` join names its shared columns; an extra stated condition
-    /// beside them is a second correspondence.
-    #[leaf("using/extra_condition", class = Syntax, summary = "A `using` join carried an extra condition.")]
-    #[error("Validation error: {message}")]
-    UsingExtraCondition { message: String },
-
-    /// A `using` join's shared columns are the condition; a stated
-    /// condition in its place is not admitted.
-    #[leaf("using/stated_condition", class = Syntax, summary = "A `using` join stated a condition.")]
-    #[error("Validation error: {message}")]
-    UsingStatedCondition { message: String },
+    CorrelationMarkedSource { message: String },
 }
 
 /// `semantic/landing/…`
@@ -402,8 +312,8 @@ pub enum Mention {
     /// A term is the interior of a mention — the committed extent is table
     /// functors only: a single relation-access term such as people(*),
     /// people(, age >= 30), or orders(id, _, total). Namespace paths,
-    /// function terms, pipelines, and joins are not terms; new term kinds
-    /// are admitted by ruling, never by drift.
+    /// function terms, pipelines, and joins are not terms; the set of term
+    /// kinds is closed.
     #[leaf("term/not_a_term", class = Syntax, summary = "The mention's interior is not an admitted term.")]
     #[error("Validation error: {message}")]
     TermNotATerm { message: String },
@@ -420,11 +330,6 @@ pub enum Mention {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Taxon)]
 #[taxon(lineage(DelightQLError::Semantic, Semantic::Mode))]
 pub enum Mode {
-    /// A declared mode's arity disagrees with the fact function's.
-    #[leaf("arity", class = Syntax, summary = "A mode's arity disagrees with its function's.")]
-    #[error("Validation error: {message}")]
-    Arity { message: String },
-
     /// A mode application's degree is not one the mode admits.
     #[leaf("degree", class = Syntax, summary = "A mode application's degree is not admitted.")]
     #[error("Validation error: {message}")]
@@ -454,7 +359,7 @@ pub enum Narrowing {
     /// is a single object literal, a record, not a sequence of records.
     /// Path into the record instead ((col:{.field})), or spell the
     /// one-element sequence ([{...}]). Data-borne non-arrays the compiler
-    /// cannot see contribute zero rows at runtime (JSON-SUBSTRATE.md).
+    /// cannot see contribute zero rows at runtime.
     #[leaf("object_literal", class = Syntax, summary = "Narrowing a column whose every row is a single object.")]
     #[error("Validation error: {message}")]
     ObjectLiteral { message: String },
@@ -490,12 +395,6 @@ pub enum Set {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Taxon)]
 #[taxon(lineage(DelightQLError::Semantic, Semantic::Setop))]
 pub enum Setop {
-    /// A set operator's correlation could be read against more than one
-    /// operand.
-    #[leaf("correlation/ambiguous", class = Syntax, summary = "A set operator's correlation is ambiguous.")]
-    #[error("Validation error: {message}")]
-    CorrelationAmbiguous { message: String },
-
     /// The minimum-multiplicity gate refuses a correlation operator inside
     /// a set operation whose multiplicity it cannot bound.
     #[leaf("min_multiplicity/correlation_operator", class = Syntax, summary = "A correlation operator under the minimum-multiplicity gate.")]
@@ -533,31 +432,10 @@ pub enum SetOperation {
     ColumnNameMismatch { message: String },
 }
 
-/// `semantic/transform/…`
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Taxon)]
-#[taxon(lineage(DelightQLError::Semantic, Semantic::Transform))]
-pub enum Transform {
-    /// A membership test's columns cannot be lowered as written.
-    #[leaf("membership/columns", class = Syntax, summary = "A membership test's columns have no lowering.")]
-    #[error("Validation error: {message}")]
-    MembershipColumns { message: String },
-}
-
 /// `semantic/using/…`
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Taxon)]
 #[taxon(lineage(DelightQLError::Semantic, Semantic::Using))]
 pub enum Using {
-    /// `using all` joins on every shared column name; a name that appears
-    /// twice on the left side is ambiguous.
-    #[leaf("all/ambiguous-left", class = Syntax, summary = "A shared column is ambiguous on the left.")]
-    #[error("Validation error: {message}")]
-    AllAmbiguousLeft { message: String },
-
-    /// A shared column name appears twice on the right side.
-    #[leaf("all/ambiguous-right", class = Syntax, summary = "A shared column is ambiguous on the right.")]
-    #[error("Validation error: {message}")]
-    AllAmbiguousRight { message: String },
-
     /// `using all` found no column name both sides share.
     #[leaf("all/no-shared-columns", class = Syntax, summary = "`using all` found no shared columns.")]
     #[error("Validation error: {message}")]

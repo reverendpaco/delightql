@@ -47,7 +47,7 @@ impl fmt::Display for DangerState {
 /// The URI identifies the danger; the state controls it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DangerSpec {
-    /// The canonical danger URI (e.g. "delightql-danger://cardinality/cartesian")
+    /// The canonical danger URI (e.g. "delightql-danger://semantics/min_multiplicity")
     pub uri: String,
     /// The toggle state for this query
     pub state: DangerState,
@@ -1223,8 +1223,7 @@ pub enum CteEffectDeclaration {
     #[lispy("effect:pure")]
     Pure,
     /// A `!`-marked label or head: the expression is asserted to demand a
-    /// directive. Read from the CST's `effect_marker` field by the builder
-    /// (pinned by `effect_cte_marker_is_read_by_builder`).
+    /// directive. Read from the CST's `effect_marker` field by the builder.
     #[lispy("effect:demands_directive")]
     DemandsDirective,
 }
@@ -1542,7 +1541,6 @@ mod query_local_block_tests {
                         },
                         alias: None,
                         mutation_target: false,
-                        passthrough: false,
                     },
                 },
                 super::super::Access::All,

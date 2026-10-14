@@ -159,11 +159,10 @@ pub fn duckdb_profile() -> PipeProfile {
 /// Built-in postgres profile (stock `psql` as the coprocess).
 ///
 /// The UUID framing is pure SQL (`SELECT '<uuid>' AS __dql_marker;`), so
-/// psql works unmodified, exactly like sqlite3/duckdb. Defaults target the
-/// test-suite's sweep container (`new_test_suite/sweep.py postgres`
-/// publishes 127.0.0.1:5433 with trust auth); for any other server, use a
-/// TOML profile override (`config_profile_path`) or pass a full conninfo
-/// URI as the target. Target is the database name:
+/// psql works unmodified, exactly like sqlite3/duckdb. Defaults target a
+/// local server on 127.0.0.1:5433, user postgres, with trust auth; for any
+/// other server, use a TOML profile override (`config_profile_path`) or pass
+/// a full conninfo URI as the target. Target is the database name:
 /// `delightql-siso://postgres/dql_core`.
 pub fn postgres_profile() -> PipeProfile {
     PipeProfile {

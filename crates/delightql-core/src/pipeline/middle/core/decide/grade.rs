@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! The grade of a call (W5 #11). THE CALL POSITION ASCRIBES GRADE
+//! The grade of a call. THE CALL POSITION ASCRIBES GRADE
 //! (domain-expressions-grammar): a value position asks for a row-wise
 //! callable, a reduction position for a reducing one. What the language
 //! knows of the name at its arity, or the target's aggregate catalog, may
@@ -46,6 +46,9 @@ pub(crate) enum Contradiction {
     PerRowInReduction,
     /// A window function with no window.
     WindowOutsideWindow,
+    /// A window builtin given a number of arguments its signature does not
+    /// take.
+    WindowArity { given: usize, min: u8, max: u8 },
 }
 
 /// Whether the call reduces by what the language or the target knows of
@@ -71,6 +74,17 @@ pub(crate) fn argument_position(position: CallPosition, known: Known, target_red
     }
 }
 
+/// A window builtin's arguments against the bounds the language knows for
+/// it, judged where the windowed call is decided: an argument count the
+/// engine would refuse never reaches it.
+pub(crate) fn window_arity(given: usize, min: u8, max: u8) -> Result<(), Contradiction> {
+    if (usize::from(min)..=usize::from(max)).contains(&given) {
+        Ok(())
+    } else {
+        Err(Contradiction::WindowArity { given, min, max })
+    }
+}
+
 /// The call's grade, from its position and what is known of it.
 pub(crate) fn of(position: CallPosition, known: Known, target_reduces: bool) -> Grade {
     match (reducing(position, known, target_reduces), position) {
@@ -91,7 +105,7 @@ pub(crate) fn ignores_null(name: &str) -> bool {
     ["count", "sum", "avg", "min", "max", "total"].contains(&name.to_ascii_lowercase().as_str())
 }
 
-/// A reduction item stands for the many rows of its group (RULINGS: no
+/// A reduction item stands for the many rows of its group (no
 /// implicit aggregation, ever): it holds grouping keys, reductions, and
 /// row-wise forms over those. `per_row` says whether a value with one
 /// answer per row stands in it outside every reduction and is not a key

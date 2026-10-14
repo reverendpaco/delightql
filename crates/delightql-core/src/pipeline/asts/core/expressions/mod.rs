@@ -47,7 +47,7 @@ pub use enclyph::{Enclyph, Record, RecordMember, Tuple, TupleElement};
 pub use functions::{
     Callable, CaseExpression, Crossing, FactFunctionArm, FactFunctionDefinition, FactFunctionMode,
     FieldSelect, FunctionApplication, FunctorCall, InfixApplication, Lambda, MatchArm, ModeWitness,
-    PureCall, ScalarRelation, Scalarization, ScalarizedRelation, SealedCall, SearchedArm,
+    Negation, PureCall, ScalarRelation, Scalarization, ScalarizedRelation, SealedCall, SearchedArm,
     StandardApplication, ValueTemplate, ValueTemplatePart, WindowSpec,
 };
 pub use helpers::QualifiedName;

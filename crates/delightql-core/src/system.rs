@@ -8,7 +8,7 @@
 use crate::diagnostic::Runtime;
 use crate::error::{DelightQLError, Result};
 use crate::external_effects::SessionHealth;
-use delightql_types::{schema::DatabaseSchema, ConnectionFactory, DatabaseConnection};
+use delightql_types::{ConnectionFactory, DatabaseConnection};
 use log::debug;
 use rusqlite::{Connection, OptionalExtension};
 use std::cell::{Cell, RefCell};
@@ -21,8 +21,8 @@ pub(crate) mod entity_rows;
 /// A child so it may lay fields into `DelightQLSystem`.
 mod world;
 pub(crate) use crate::system_vocabulary::{
-    builtin_registry, validate_producer_target, validate_user_namespace_target, ImprintMode, embedded_module,
-    LiminalReceipt, Producer,
+    builtin_registry, validate_producer_target, validate_user_namespace_target, ImprintMode, LiveSession, embedded_module,
+    DirectiveReceipt, Producer, ReceiptInterior,
     LiminalRow, LoadPhase, PhysicalRead, StdlibLoad, BOOTSTRAP_CONNECTION_ID, PRIMARY_CONNECTION_ID,
 };
 pub(crate) use world::ReadySystem;
@@ -74,19 +74,17 @@ pub(crate) struct DelightQLSystem<Standing: ?Sized = InPlace> {
     /// User database connection (target backend)
     pub connection: Arc<Mutex<dyn DatabaseConnection>>,
 
-    /// Internal _bootstrap metadata store (always SQLite)
-    /// This is an engine implementation detail, not part of the user's database
-    bootstrap_connection: Arc<Mutex<Connection>>,
-
-    /// Database schema provider (injected by CLI)
-    /// Stores trait object to avoid coupling to concrete backend implementations
-    schema: Option<Box<dyn DatabaseSchema>>,
+    /// The session catalog (the `_bootstrap` metadata store, always SQLite),
+    /// OWNED by this host: no handle to it leaves the system, so reading it
+    /// is borrowing this field and a reader cannot wait on another reader.
+    /// It is an engine implementation detail, not part of the user's
+    /// database. A session is used from one thread at a time (the host is
+    /// `!Sync`); it may move between threads under exclusive ownership.
+    bootstrap_connection: Connection,
 
     /// Connection routing map: connection_id → DatabaseConnection
-    /// This maps logical connection IDs to physical database connections for query execution.
-    /// - connection_id=1 → Bootstrap connection (internal metadata)
-    /// - connection_id=2 → User connection (target database)
-    /// Additional connections can be added for attached databases, federation, etc.
+    /// This maps logical connection IDs to physical database connections for query execution:
+    /// the primary and every registered external session.
     connection_map: HashMap<i64, Arc<Mutex<dyn DatabaseConnection>>>,
 
     /// Database introspector for discovering schema metadata
@@ -106,14 +104,9 @@ pub(crate) struct DelightQLSystem<Standing: ?Sized = InPlace> {
     /// Enables import! to handle delightql-siso:// and other URI schemes.
     connection_factory: Option<Box<dyn ConnectionFactory>>,
 
-    /// Schema map: connection_id → DatabaseSchema for imported connections.
-    /// The primary connection schema is in `self.schema`; this holds schemas
-    /// for connections created via import!/ConnectionFactory.
-    schema_map: HashMap<i64, Box<dyn DatabaseSchema>>,
-
-    /// The introspector of each connection created through the factory, kept
-    /// beside its schema: a storage question about a relation such a
-    /// connection serves is answered by that connection's own backend.
+    /// The introspector of each connection created through the factory: a
+    /// storage question about a relation such a connection serves is
+    /// answered by that connection's own backend.
     introspector_map: HashMap<i64, Box<dyn crate::bootstrap::introspect::DatabaseIntrospector>>,
 
     /// Cartridge ID for catalog wrapper views in sys::meta.
@@ -434,12 +427,7 @@ impl DelightQLSystem {
         relation_name: &str,
     ) -> Result<Option<Vec<delightql_types::SqlIdentifier>>> {
         if connection_id == BOOTSTRAP_CONNECTION_ID {
-            let conn = self.bootstrap_connection.lock().map_err(|e| {
-                Runtime::poisoned(
-                    "Failed to acquire the runtime database's lock to read its generated columns",
-                    format!("Connection was poisoned: {}", e),
-                )
-            })?;
+            let conn = &self.bootstrap_connection;
             let computed = crate::bootstrap::introspect::generated_columns(&conn, schema, relation_name).map_err(|e| {
                 Runtime::catalog(
                     &format!("Failed to read the generated columns of runtime relation '{relation_name}'"),
@@ -454,67 +442,69 @@ impl DelightQLSystem {
         }
     }
 
-    /// One relation the primary connection's engine serves under `schema`,
-    /// as its introspector answers it: a system table, a table the engine
-    /// made, or a table function, none of which the catalog records. `None`
-    /// when the engine answers no relation of that name.
-    pub(crate) fn introspect_passthrough_relation(
+    /// The introspector of `connection`'s engine: the primary's own, or the
+    /// one of a connection created through the factory; a connection with
+    /// neither (the runtime database, an attachment) has none.
+    fn introspector_of(&self, connection: i64) -> Option<&dyn crate::bootstrap::introspect::DatabaseIntrospector> {
+        if connection == crate::system_vocabulary::PRIMARY_CONNECTION_ID {
+            return Some(&*self.introspector);
+        }
+        self.introspector_map.get(&connection).map(|i| &**i)
+    }
+
+    /// [`Self::introspect_engine_relation`] on `connection`'s engine; a
+    /// connection without an introspector answers no relation.
+    pub(crate) fn introspect_engine_relation_on(
         &self,
-        schema: Option<&str>,
+        connection: i64,
         relation_name: &str,
-    ) -> Result<Option<delightql_types::introspect::DiscoveredRelation>> {
-        self.introspector.introspect_relation(schema, relation_name)
+    ) -> Result<Option<delightql_types::introspect::DiscoveredEntity>> {
+        match self.introspector_of(connection) {
+            Some(introspector) => introspector.introspect_relation(relation_name),
+            None => Ok(None),
+        }
     }
 
-    /// Get a reference to the bootstrap connection (for session tables: assertions, danger, errors).
-    #[cfg(test)]
-    pub fn bootstrap_connection(&self) -> &Arc<Mutex<Connection>> {
+    /// [`Self::target_objects`] on `connection`'s engine; a connection
+    /// without an introspector has no realization.
+    pub(crate) fn target_objects_on(&self, connection: i64) -> Result<Option<Vec<delightql_types::introspect::TargetObject>>> {
+        match self.introspector_of(connection) {
+            Some(introspector) => introspector.target_objects(),
+            None => Ok(None),
+        }
+    }
+
+    /// [`Self::target_columns`] on `connection`'s engine; as there.
+    pub(crate) fn target_columns_on(&self, connection: i64) -> Result<Option<Vec<delightql_types::introspect::TargetColumn>>> {
+        match self.introspector_of(connection) {
+            Some(introspector) => introspector.target_columns(),
+            None => Ok(None),
+        }
+    }
+
+    /// The session catalog, borrowed: a plain shared borrow of the owned
+    /// connection, for readers outside this module. Within the extent of
+    /// the borrow no `&mut` road on the system compiles.
+    pub(crate) fn bootstrap_connection(&self) -> &Connection {
         &self.bootstrap_connection
-    }
-
-    /// Get the internal _bootstrap metadata connection
-    ///
-    /// Returns a reference to the internal SQLite connection used for metadata storage.
-    /// This connection is independent of the user's database and is always SQLite.
-    ///
-    /// Used by:
-    /// - Resolver for namespace lookups (_bootstrap.namespace)
-    /// - Import operations (.attach, .borrow, etc.)
-    /// - Metadata queries (sys::* namespaces)
-    pub fn get_bootstrap_connection(&self) -> Arc<Mutex<Connection>> {
-        Arc::clone(&self.bootstrap_connection)
-    }
-
-    /// The bootstrap connection locked for one question, borrowing the
-    /// system: the definition-use authority's catalog read reaches the
-    /// store through this and nothing else.
-    pub(crate) fn lock_bootstrap(
-        &self,
-        context: &str,
-    ) -> Result<std::sync::MutexGuard<'_, Connection>> {
-        self.bootstrap_connection
-            .lock()
-            .map_err(|e| Runtime::poisoned(context, format!("Connection was poisoned: {e}")))
     }
 
     /// Resolve a file path the program wrote against the base directory in
     /// force: the session's, else the one the host stated at boot.
     pub(crate) fn resolve_path(&self, raw: &str) -> Result<std::path::PathBuf> {
-        let conn = self.lock_bootstrap("Failed to acquire bootstrap lock to resolve a path")?;
+        let conn = &self.bootstrap_connection;
         crate::settings::resolve_path(&conn, raw)
     }
 
     /// Set `key` for the running session, over the host's boot value.
     pub(crate) fn set_session_setting(&self, key: &str, value: Option<&str>) -> Result<()> {
-        let conn =
-            self.lock_bootstrap("Failed to acquire bootstrap lock to set a session setting")?;
+        let conn = &self.bootstrap_connection;
         crate::settings::set_session(&conn, key, value)
     }
 
     /// Return every setting to the host's boot value.
     pub(crate) fn clear_session_settings(&self) -> Result<()> {
-        let conn =
-            self.lock_bootstrap("Failed to acquire bootstrap lock to clear session settings")?;
+        let conn = &self.bootstrap_connection;
         crate::settings::clear_session(&conn)
     }
 
@@ -607,14 +597,14 @@ mod name_guard_tests {
     }
 
     #[test]
-    fn prong_c_underscore_refused_everywhere() {
-        assert_refused("_internal", "namespace/name/reserved");
-        assert_refused("_N_blueprint", "namespace/name/reserved");
-        assert_refused("home::_y", "namespace/name/reserved");
-        assert_refused("lib::_x", "namespace/name/reserved");
-        assert_refused("myns::sub::_deep", "namespace/name/reserved");
-        // even under main (machinery names reserved despite main's exemption)
-        assert_refused("main::_x", "namespace/name/reserved");
+    fn underscore_segments_are_ordinary() {
+        // The prefix marks a system-interpreted convention (_internal is
+        // user-authored and read by imprint!); it reserves nothing.
+        assert_ok("_internal");
+        assert_ok("lib::_internal");
+        assert_ok("home::_y");
+        assert_ok("myns::sub::_deep");
+        assert_ok("_x");
     }
 
     #[test]
@@ -625,13 +615,12 @@ mod name_guard_tests {
     }
 
     #[test]
-    fn home_relaxes_prefix_but_not_underscore() {
+    fn home_relaxes_the_prefix_rules() {
         // Under home the sys*/std* prefix relaxes...
         assert_ok("home::sysinfo");
         assert_ok("home::stdlib");
         assert_ok("home::sys");
         assert_ok("home::chutzpah");
-        // ...but the `_` reservation stays strict (checked in prong_c above).
     }
 
     #[test]
@@ -728,7 +717,7 @@ mod mount_link_tests {
     }
 
     fn link_of(system: &DelightQLSystem, ns: &str) -> Option<i64> {
-        let conn = system.bootstrap_connection.lock().unwrap();
+        let conn = &system.bootstrap_connection;
         conn.query_row(
             "SELECT m.cartridge_id
              FROM mount m JOIN namespace n ON n.id = m.namespace_id
@@ -741,7 +730,7 @@ mod mount_link_tests {
     }
 
     fn cartridge_exists(system: &DelightQLSystem, id: i64) -> bool {
-        let conn = system.bootstrap_connection.lock().unwrap();
+        let conn = &system.bootstrap_connection;
         conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM cartridge WHERE id = ?1)",
             [id],
@@ -751,7 +740,7 @@ mod mount_link_tests {
     }
 
     fn mount_of(system: &DelightQLSystem, ns: &str) -> Option<(i64, String, String)> {
-        let conn = system.bootstrap_connection.lock().unwrap();
+        let conn = &system.bootstrap_connection;
         conn.query_row(
             "SELECT m.cartridge_id, m.class, m.qualification
              FROM mount m JOIN namespace n ON n.id = m.namespace_id
@@ -782,7 +771,7 @@ mod mount_link_tests {
         // with the old one — the invariant is single ownership: exactly one
         // cartridge exists for this source, and the link points at it.
         let (count, only_id): (i64, i64) = {
-            let conn = system.bootstrap_connection.lock().unwrap();
+            let conn = &system.bootstrap_connection;
             conn.query_row(
                 "SELECT count(*), max(id) FROM cartridge WHERE source_uri = 'file://' || ?1",
                 [&db],
@@ -819,7 +808,7 @@ mod mount_link_tests {
         system.mount_database(&db_b, "ub").expect("mount b");
         let ca = link_of(&system, "ua").unwrap();
 
-        let conn = system.bootstrap_connection.lock().unwrap();
+        let conn = &system.bootstrap_connection;
         let err = conn
             .execute(
                 "UPDATE mount SET cartridge_id = ?1
@@ -841,7 +830,7 @@ mod mount_link_tests {
         system.mount_database(&db, "fkns").expect("mount");
         system.refresh_namespace("fkns").expect("refresh");
         {
-            let conn = system.bootstrap_connection.lock().unwrap();
+            let conn = &system.bootstrap_connection;
             let mismatches: i64 = conn
                 .query_row(
                     "SELECT count(*)
@@ -856,7 +845,7 @@ mod mount_link_tests {
         }
         system.unmount_database("fkns").expect("unmount");
 
-        let conn = system.bootstrap_connection.lock().unwrap();
+        let conn = &system.bootstrap_connection;
         let violations: i64 = conn
             .query_row(
                 "SELECT count(*) FROM pragma_foreign_key_check('namespace')",
@@ -928,7 +917,7 @@ mod mount_link_tests {
             .begin_liminal_program(mark, LiminalProgramKind::Consult)
             .expect("outer program begins");
         {
-            let conn = system.bootstrap_connection.lock().unwrap();
+            let conn = &system.bootstrap_connection;
             let window = system.bootstrap_guard.migration_window();
             conn.execute_batch(
                 "CREATE TRIGGER reject_refresh_mount
@@ -972,7 +961,7 @@ mod mount_link_tests {
         // auxiliary were created after the mount.
         let (aux_cart, ent) = {
             let _window = system.catalog_window();
-            let c = system.bootstrap_connection.lock().unwrap();
+            let c = &system.bootstrap_connection;
             c.execute_batch(
                 "INSERT INTO cartridge (language, source_type_enum, source_uri, source_ns, connected, connection_id, is_universal)
                  VALUES (3, 2, 'aux://side', NULL, 1, 2, 0);",
@@ -996,7 +985,7 @@ mod mount_link_tests {
 
         // Activate the pre-existing auxiliary in the mounted namespace.
         let mount_alias: String = {
-            let c = system.bootstrap_connection.lock().unwrap();
+            let c = &system.bootstrap_connection;
             let alias: String = c
                 .query_row(
                     "SELECT source_ns FROM cartridge WHERE id = ?1",
@@ -1032,7 +1021,7 @@ mod mount_link_tests {
         let system = system_with(Box::new(EmptyIntrospector));
         let first = {
             let _window = system.catalog_window();
-            let conn = system.bootstrap_connection.lock().unwrap();
+            let conn = &system.bootstrap_connection;
             let id =
                 super::population::ensure_catalog_initialized(&system.catalog_cartridge_id, &conn)
                     .expect("initialized (or cached from construction)");
@@ -1062,7 +1051,7 @@ mod mount_link_tests {
         // fresh id and a refusal are acceptable; returning the impostor is
         // not.
         let result = {
-            let conn = system.bootstrap_connection.lock().unwrap();
+            let conn = &system.bootstrap_connection;
             super::population::ensure_catalog_initialized(&system.catalog_cartridge_id, &conn)
         };
         match result {
@@ -1126,7 +1115,7 @@ mod mount_link_tests {
         let mut system = system_with(Box::new(EmptyIntrospector));
         system.mount_database(&db, "nans").expect("mount");
         {
-            let conn = system.bootstrap_connection.lock().unwrap();
+            let conn = &system.bootstrap_connection;
             let err = conn
                 .execute(
                     "UPDATE mount SET attach_alias = NULL
@@ -1149,7 +1138,7 @@ mod mount_link_tests {
         // (an entity-only derivation would fail here, since an empty mount
         // has none).
         let placement = {
-            let conn = system.bootstrap_connection.lock().unwrap();
+            let conn = &system.bootstrap_connection;
             crate::creation_target::DataTarget::read(
                 &*conn,
                 crate::definition_catalog::NamespaceKey::Fq("idns"),
@@ -1177,7 +1166,7 @@ mod mount_link_tests {
         system.mount_database(&db, "qualified").expect("mount");
 
         let recorded_alias: String = {
-            let conn = system.bootstrap_connection.lock().unwrap();
+            let conn = &system.bootstrap_connection;
             let alias: String = conn
                 .query_row(
                     "SELECT m.attach_alias
@@ -1203,16 +1192,6 @@ mod mount_link_tests {
             .expect("resolution")
             .expect("mounted namespace resolves");
         assert_eq!(resolved.0.as_deref(), Some(recorded_alias.as_str()));
-
-        let columns = system
-            .schema
-            .as_ref()
-            .expect("bootstrap-backed schema")
-            .get_table_columns(Some(&recorded_alias), "mounted_t")
-            .expect("mounted relation columns query succeeds")
-            .expect("mounted relation columns resolve by mount qualification");
-        assert_eq!(columns.len(), 1);
-        assert_eq!(columns[0].name.as_str(), "id");
     }
 
     #[test]
@@ -1223,7 +1202,7 @@ mod mount_link_tests {
         system.mount_database(&db, "main").expect("mount main");
 
         let (attach_alias, source_ns, qualification): (String, String, String) = {
-            let conn = system.bootstrap_connection.lock().unwrap();
+            let conn = &system.bootstrap_connection;
             conn.query_row(
                 "SELECT m.attach_alias, c.source_ns, m.qualification
                  FROM mount m
@@ -1265,15 +1244,13 @@ mod mount_link_tests {
         );
         let mount_rows: i64 = system
             .bootstrap_connection
-            .lock()
-            .unwrap()
             .query_row("SELECT count(*) FROM mount", [], |row| row.get(0))
             .unwrap();
         assert_eq!(mount_rows, 0);
     }
 }
 
-/// The bootstrap structural backstop (RULINGS 2026-08-12), pinned on a REAL
+/// The bootstrap structural backstop, pinned on a REAL
 /// system: the language's resolved-ownership refusal remains first (pinned
 /// by directive_contract 42/45 and effects r03_dml_road_b_engine_owned);
 /// what is pinned HERE is the layer beneath it — a deliberately lower-level
@@ -1310,8 +1287,7 @@ mod bootstrap_guard_pins {
     /// from what installation created, so this loop cannot go stale when a
     /// system table is added to the schema authority.
     fn assert_catalog_is_sealed(system: &DelightQLSystem) {
-        let bootstrap = system.bootstrap_connection();
-        let conn = bootstrap.lock().expect("bootstrap lock");
+        let conn = system.bootstrap_connection();
         let mut statement = conn
             .prepare("SELECT name, type FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")
             .expect("inventory");
@@ -1361,8 +1337,7 @@ mod bootstrap_guard_pins {
         let system = fresh_system();
         assert_catalog_is_sealed(&system);
 
-        let bootstrap = system.bootstrap_connection();
-        let conn = bootstrap.lock().expect("bootstrap lock");
+        let conn = system.bootstrap_connection();
         conn.execute("INSERT INTO compilation (id) VALUES (999999)", [])
             .ok(); // row DML may fail on constraints, never on the guard
         conn.execute_batch("CREATE TABLE __scratch_probe (x INTEGER)")
@@ -1381,5 +1356,109 @@ mod bootstrap_guard_pins {
             .reinit_bootstrap()
             .expect("reset works under the guard");
         assert_catalog_is_sealed(&system);
+    }
+}
+
+#[cfg(test)]
+mod catalog_ownership_tests {
+    //! The session catalog is owned by its system and read by borrowing it:
+    //! a read of the system inside a lifecycle borrow's extent is a second
+    //! shared borrow and waits on nothing, and a session moves between
+    //! threads under exclusive ownership.
+    use super::*;
+    use crate::bootstrap::introspect::DatabaseIntrospector;
+    use crate::ddl::lifecycle::{Catalog, LiveNamespace};
+    use crate::host::CompilerHost;
+    use delightql_types::introspect::DiscoveredEntity;
+    use delightql_types::namespace::NamespacePath;
+    use delightql_types::test_utils::MockDatabaseConnection;
+
+    struct NoEntities;
+    impl DatabaseIntrospector for NoEntities {
+        fn introspect_entities(&self) -> Result<Vec<DiscoveredEntity>> {
+            Ok(vec![])
+        }
+        fn introspect_entities_in_schema(&self, _schema: &str) -> Result<Vec<DiscoveredEntity>> {
+            Ok(vec![])
+        }
+    }
+
+    fn fresh_system() -> ReadySystem {
+        let conn = Arc::new(Mutex::new(MockDatabaseConnection::new()));
+        ReadySystem::new(conn, Box::new(NoEntities), "sqlite").expect("fresh system")
+    }
+
+    /// A lifecycle judgment alive while the system answers `&self` catalog
+    /// reads and a `&self` catalog write must not wait.
+    #[test]
+    fn catalog_reads_and_writes_complete_inside_a_lifecycle_borrow() {
+        let system = fresh_system();
+        let catalog = Catalog::open(&system);
+        let main = LiveNamespace::admit(&catalog, "main")
+            .expect("catalog read")
+            .expect("main is live");
+
+        let dialect = system.dialect_of_connection(2).expect("primary dialect");
+        assert_eq!(dialect, crate::pipeline::generator::SqlDialect::SQLite);
+        let _ = system
+            .resolve_namespace_path(&NamespacePath::single("absent"))
+            .expect("resolution answers");
+        assert_eq!(system.namespace_id("main").expect("id"), Some(i64::from(main.id())));
+        assert!(system.namespace_kind("main").expect("kind").is_some());
+        assert!(system.namespace_exists("main").expect("existence"));
+        let facts = system.definition_catalog("nested read").expect("facts");
+        assert!(facts
+            .namespaces()
+            .expect("namespaces")
+            .iter()
+            .any(|n| n.fq.as_deref() == Some("main")));
+        let dependents = crate::pipeline::middle::api::dependents(&*catalog, i64::from(main.id()), "absent")
+            .expect("dependents");
+        assert!(dependents.is_empty());
+        // A read that may refuse still answers rather than waits.
+        let _ = system.physical_read_of(None, "main", "absent");
+        // A catalog write on the same connection, inside the extent.
+        system
+            .set_session_setting(crate::settings::BASE_DIRECTORY, Some("/"))
+            .expect("session setting written");
+        assert_eq!(
+            system.resolve_path("x").expect("path"),
+            std::path::PathBuf::from("/x")
+        );
+        system.clear_session_settings().expect("session settings cleared");
+
+        assert_eq!(main.fq(), "main");
+        assert!(LiveNamespace::admit(&catalog, "main").expect("re-read").is_some());
+    }
+
+    /// Serialized use from more than one thread: the session is `Send`, is
+    /// used by one thread at a time, and the catalog it owns travels with it.
+    #[test]
+    fn a_session_moves_between_threads_under_exclusive_ownership() {
+        fn assert_send<T: Send>(_: &T) {}
+        let system = fresh_system();
+        assert_send(&system);
+        let before = system.max_namespace_id().expect("namespace count");
+
+        let worker = std::thread::spawn(move || {
+            system
+                .set_session_setting(crate::settings::BASE_DIRECTORY, Some("/worker"))
+                .expect("write on the worker thread");
+            let seen = system.max_namespace_id().expect("read on the worker thread");
+            (system, seen)
+        });
+        let (mut system, on_worker) = worker.join().expect("worker thread completes");
+        assert_eq!(on_worker, before);
+
+        assert_eq!(
+            system.resolve_path("f").expect("the worker's write is visible here"),
+            std::path::PathBuf::from("/worker/f")
+        );
+        system.reinit_bootstrap().expect("reset on the owning thread");
+        assert!(
+            system.resolve_path("f").is_err(),
+            "reset installs a world that records no session setting, so a relative path has nothing to resolve against"
+        );
+        assert_eq!(system.max_namespace_id().expect("count after reset"), before);
     }
 }

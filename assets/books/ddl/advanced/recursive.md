@@ -149,7 +149,7 @@ arbitrary restrictions -- they follow from the evaluation semantics.
 
 Aggregation requires access to multiple rows. The recursive clause sees only the working table (previous iteration), not the full accumulated result.
 
-```{.delightql .bad}
+```{.delightql .bad error=semantic/recursion/aggregate}
 // INVALID -- cannot aggregate within recursion
 similar_artist(*), artist_id = 22    // Led Zeppelin
     |> (similar_id as artist_id, score as strength) : reach
@@ -167,7 +167,7 @@ reach(*)
 
 A subquery inside the recursive clause cannot reference the CTE being defined:
 
-```{.delightql .bad}
+```{.delightql .bad error=semantic/recursion/self_subquery}
 // INVALID -- subquery references 'paths'
 employee(*), reports_to != null |> (reports_to as origin, employee_id as dest) : paths
 employee(*) as e, paths(*) as p, e.reports_to = p.dest,
@@ -183,17 +183,17 @@ The subquery `paths(*, ...)` would need to see all accumulated rows, which aren'
 
 Two predicates cannot reference each other:
 
-```{.delightql .am .bad}
+```{.delightql .am .bad error=semantic/recursion/mutual}
 // INVALID -- mutual recursion
-even(0)
-even(n) :- odd(m), n = m + 1
-odd(n) :- even(m), n = m + 1
+even(n) :- _(n @ 0)
+even(n) :- odd(m) |> (m + 1 as n)
+odd(n) :- even(m) |> (m + 1 as n)
 ```
 
 SQL's `WITH RECURSIVE` processes one CTE at a time. There's no mechanism for two CTEs to co-evolve.
 
 The refusal is `semantic/recursion/mutual`, and its message names the
-whole cycle (`home::even -> home::odd -> home::even`). A definition that
+whole cycle (`home.even -> home.odd -> home.even`). A definition that
 returns to itself through any other definition — a rule that uses a view
 whose body uses the rule — refuses the same way.
 
@@ -202,7 +202,7 @@ whose body uses the rule — refuses the same way.
 
 The recursive clause may reference the target exactly once:
 
-```{.delightql .bad}
+```{.delightql .bad error=semantic/recursion/nonlinear}
 // INVALID -- two self-references
 employee(*), reports_to != null |> (reports_to as origin, employee_id as dest) : paths
 paths(*) as p1, paths(*) as p2, p1.dest = p2.origin
@@ -221,7 +221,7 @@ refuses as `semantic/recursion/function-form`. A sigma rule that cites
 itself, directly or through other sigma rules, refuses as
 `semantic/recursion/truth-form`, even with a base clause:
 
-```{.delightql .am .bad}
+```{.delightql .am .bad error=semantic/recursion/function-form}
 // INVALID -- a value function has no fixpoint to re-enter
 fib:(n) :- fib:(n - 1) + fib:(n - 2)
 ```

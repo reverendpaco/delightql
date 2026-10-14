@@ -13,7 +13,7 @@ The one producer behind the assets/ front door (BOOK-NEXT-GEN.md):
       markdown atoms + yml spines -> the DQLB book bundle (section 6)
   bundle.py man --man-dir man/man1 --output bundled/man.sqlite
       troff pages -> the DQLM man bundle
-  bundle.py editor --grammar-dir ../grammar ... --output bundled/editor.sqlite
+  bundle.py editor --grammar-dir ../grammar ... --output bundled/<target>/editor.sqlite
       authored grammar + editor queries + compiled parser -> the DQLE
       editor-support bundle
 
@@ -32,6 +32,8 @@ import os
 import re
 import sqlite3
 import sys
+import tomllib
+from pathlib import Path
 
 import yaml
 
@@ -235,9 +237,8 @@ def digest_field(hasher, data):
     hasher.update(data)
 
 
-# Images are pool citizens (BOOK-NEXT-GEN.md section 10): ingested
-# unconditionally from anywhere under books/, identified by BASENAME,
-# content-addressed. No reference checking — that would mean reading the
+# Approved images are identified by BASENAME and content-addressed.
+# No reference checking — that would mean reading the
 # prose; a dangling image ref fails visibly at press time when pandoc
 # names the missing file. The one refusal is pool identity: the same
 # basename with different bytes.
@@ -258,20 +259,32 @@ def collect(content_dir):
     atoms = {}  # slug -> dict
     books = []
     all_inputs = []  # (relative_path, text) for source_digest
-    yml_files = sorted(
-        f
-        for f in os.listdir(content_dir)
-        if f.endswith((".yml", ".yaml")) and os.path.isfile(os.path.join(content_dir, f))
-    )
+    manifest = Path(content_dir) / "publication.toml"
+    with manifest.open("rb") as fh:
+        approved = tomllib.load(fh)["paths"]
+    if (not isinstance(approved, list) or not approved
+            or not all(isinstance(p, str) for p in approved)
+            or len(approved) != len(set(approved))):
+        raise err(str(manifest), None, "publication paths must be a nonempty unique list")
+    yml_files = []
     md_files = []
     image_files = []
-    for root, dirs, files in os.walk(content_dir):
-        dirs.sort()
-        for f in sorted(files):
-            if f.endswith(".md"):
-                md_files.append(os.path.join(root, f))
-            elif os.path.splitext(f)[1].lower() in IMAGE_TYPES:
-                image_files.append(os.path.join(root, f))
+    for rel in sorted(approved):
+        if (not isinstance(rel, str) or not rel or rel.startswith("/")
+                or any(part in ("..", ".") for part in rel.split("/"))
+                or any(c in rel for c in "*?[]\\\n\r")):
+            raise err(str(manifest), None, f"publication path must be literal and relative: {rel!r}")
+        full = Path(content_dir) / rel
+        if not full.is_file() or not full.resolve().is_relative_to(Path(content_dir).resolve()):
+            raise err(str(manifest), None, f"missing or escaping publication input: {rel}")
+        if rel.endswith(".md"):
+            md_files.append(str(full))
+        elif rel.endswith((".yml", ".yaml")):
+            yml_files.append(rel)
+        elif full.suffix.lower() in IMAGE_TYPES:
+            image_files.append(str(full))
+        else:
+            raise err(str(manifest), None, f"unsupported publication input: {rel}")
 
     for md in md_files:
         rel = os.path.relpath(md, content_dir)

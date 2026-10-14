@@ -53,9 +53,6 @@ impl Drop for TargetTxnGuard<'_> {
 /// would silently produce a wrong version instead. The `GLOB` is a coarse
 /// pre-filter; the Rust parse below is authoritative. Pinned by
 /// `imprint_version_tests::next_blueprint_version_is_max_plus_one`.
-//
-// NOTE: a UNIQUE index on `namespace.fq_name` would make the collision
-// impossible at the schema level; not added here.
 fn next_blueprint_version(conn: &Connection, target_ns_id: i32) -> Result<i64> {
     let mut stmt = conn
         .prepare("SELECT name FROM namespace WHERE pid = ?1 AND name GLOB '_[0-9]*_blueprint'")
@@ -186,9 +183,9 @@ fn consume_source_to_blueprint(
     drop_wrapper(&format!("{}::", source_ns))?;
 
     // Remove all enlistment of the consumed namespaces (root + descendants), in
-    // BOTH directions, and clean enlisted_entity too — mirroring unmount (:4188).
-    // enlist! writes the enlisted ns as `from_namespace_id` (:3665) and the
-    // resolver serves it via `from_namespace_id` (resolution/registry.rs:597), so
+    // BOTH directions, and clean enlisted_entity too — mirroring unmount.
+    // enlist! writes the enlisted ns as `from_namespace_id` and the
+    // resolver serves it via `from_namespace_id`, so
     // `WHERE to_namespace_id = ?` alone deletes nothing: an enlisted source's
     // archived rules would stay resolvable UNQUALIFIED after imprint.
     // Pinned by companion_linear--68.
@@ -207,7 +204,7 @@ fn consume_source_to_blueprint(
         .map_err(|e| Runtime::catalog("delist consumed ns", e.to_string()))?;
     }
 
-    // D2: register a catalog wrapper for the blueprint so it is visible.
+    // Register a catalog wrapper for the blueprint so it is visible.
     register_catalog_wrapper(conn, &bp_fq, sys_meta_ns_id, catalog_id)?;
 
     Ok(bp_fq)
@@ -235,10 +232,7 @@ impl<'s> EphemeralGrounding<'s> {
         target_id: i32,
         target_fq: &str,
     ) -> Result<Self> {
-        let conn = Catalog::open(
-            system,
-            "Failed to acquire bootstrap lock for the imprint's world",
-        )?;
+        let conn = Catalog::open(system);
         conn.execute_batch("SAVEPOINT dql_imprint_world")
             .map_err(|e| Runtime::catalog("Failed to open the imprint's world", e.to_string()))?;
         let root = format!("_imprint_{source_id}");
@@ -275,13 +269,12 @@ impl<'s> EphemeralGrounding<'s> {
         &self.root
     }
 
-    /// Discard the world before anything else takes the catalog.
+    /// Discard the world before anything else reads the catalog.
     fn discard(mut self) -> Result<()> {
         self.open = false;
-        let conn = self
-            .system
-            .lock_bootstrap("Failed to acquire bootstrap lock to discard the imprint's world")?;
-        conn.execute_batch(EPHEMERAL_GROUNDING_DISCARD)
+        self.system
+            .bootstrap_connection
+            .execute_batch(EPHEMERAL_GROUNDING_DISCARD)
             .map_err(|e| Runtime::catalog("Failed to discard the imprint's world", e.to_string()))
     }
 }
@@ -289,9 +282,10 @@ impl<'s> EphemeralGrounding<'s> {
 impl Drop for EphemeralGrounding<'_> {
     fn drop(&mut self) {
         if self.open {
-            if let Ok(conn) = self.system.lock_bootstrap("discard the imprint's world") {
-                let _ = conn.execute_batch(EPHEMERAL_GROUNDING_DISCARD);
-            }
+            let _ = self
+                .system
+                .bootstrap_connection
+                .execute_batch(EPHEMERAL_GROUNDING_DISCARD);
         }
     }
 }
@@ -310,6 +304,40 @@ fn imprint_entity_reference(root: &str, entity: &str, stropped: bool) -> String 
         format!("{root}.{entity}(*)")
     } else {
         format!("{root}.`{entity}`(*)")
+    }
+}
+
+impl DelightQLSystem {
+    /// An imprinted rule whose physical read is served by a connection other
+    /// than the target's: one act, one connection. Placing its SQL on the
+    /// target would read whatever same-named
+    /// object the target holds, so the act refuses before any statement
+    /// reaches the target.
+    fn imprint_source_elsewhere(
+        &self,
+        verb: &str,
+        entity: &str,
+        read: i64,
+        target_ns: &str,
+        target: i64,
+    ) -> DelightQLError {
+        let resource = |id: i64| -> String {
+            self.bootstrap_connection
+                .query_row("SELECT resource_uri FROM connection WHERE id = ?1", [id], |row| {
+                    row.get::<_, String>(0)
+                })
+                .ok()
+                .map_or_else(|| format!("connection {id}"), |uri| format!("connection {id} ({uri})"))
+        };
+        DelightQLError::from(crate::diagnostic::Operational::FederationProhibited {
+            message: format!(
+                "{verb}() entity '{entity}' reads {source}, but '{target_ns}' is on {destination}: an \
+                 imprinted rule runs on the target's connection, so it can read only objects served \
+                 there — a read elsewhere would be answered by a same-named object of the target",
+                source = resource(read),
+                destination = resource(target),
+            ),
+        })
     }
 }
 
@@ -366,7 +394,7 @@ impl DelightQLSystem {
     /// `_internal` namespace. An inert library refuses: an archive's
     /// manifest is not read.
     pub(crate) fn companion_rules_of(&self, library_fq: &str) -> Result<Option<Vec<String>>> {
-        let conn = Catalog::open(self, "Failed to read a library's companion rules")?;
+        let conn = Catalog::open(self);
         if LiveNamespace::admit(&conn, library_fq)?.is_none() {
             return Ok(None);
         }
@@ -401,9 +429,8 @@ impl DelightQLSystem {
         Ok(Some(names))
     }
 
-    /// A read the new middle compiles and runs on its connection, answered
-    /// with its published heading beside its rows. The caller holds no
-    /// catalog lock: compilation takes it.
+    /// A read the middle compiles and runs on its connection, answered
+    /// with its published heading beside its rows.
     pub(crate) fn query_in_system(
         &self,
         source: &str,
@@ -442,26 +469,32 @@ impl DelightQLSystem {
         // they are validated by lookup below, not by this creation guard.)
         validate_user_namespace_target(new_ns_name)?;
 
-        // The library's manifest, queried and judged before the catalog is
-        // locked: each companion query takes the lock itself.
+        // The library's manifest, queried and judged before the grounding's
+        // catalog is opened.
         let lib_manifest = crate::ddl::manifest::ManifestRows::read(self, lib_ns)?;
-        // Each manifest entity's TEMP table, compiled by the new middle where
-        // the companion rules stand, before the catalog is locked: the
-        // compilation reads the catalog itself. A refusal is spent where the
-        // entity is created.
+        // Each manifest entity's TEMP table, compiled by the middle where
+        // the companion rules stand, before the grounding's catalog is
+        // opened: the compilation reads the catalog itself. A refusal is
+        // spent where the entity is created.
         let mut declared: HashMap<String, Result<Option<crate::ddl_pipeline::ManifestCreateResult>>> = HashMap::new();
         if let Some(companions) = &lib_manifest {
             for entity_name in companions.schema_entities()? {
-                let table = crate::ddl_pipeline::create_temp_table_from_manifest(self, companions, &entity_name);
+                // The manifest's TEMP tables are created on the runtime
+                // database, so their CREATE text is written for it.
+                let table = crate::ddl_pipeline::create_temp_table_from_manifest(
+                    self,
+                    companions,
+                    &entity_name,
+                    crate::system::BOOTSTRAP_CONNECTION_ID,
+                );
                 declared.insert(entity_name, table);
             }
         }
         let mut declared_table = |entity_name: &str| declared.remove(entity_name).unwrap_or(Ok(None));
 
-        // The catalog this grounding is judged and written in: locked under
-        // a shared borrow of the system for the operation's extent.
-        let bootstrap_conn =
-            Catalog::open(self, "Failed to acquire bootstrap database lock for ground")?;
+        // The catalog this grounding is judged and written in: borrowed
+        // under a shared borrow of the system for the operation's extent.
+        let bootstrap_conn = Catalog::open(self);
 
         // 1–2. Both namespaces must be LIVE: present, and neither an imprint
         // archive nor nested in one. Grounding animates lib_ns's rules
@@ -751,16 +784,15 @@ impl DelightQLSystem {
         // writes only while this window is open.
         let _catalog_window = self.bootstrap_guard.catalog_window();
         let replace = matches!(mode, ImprintMode::Replace);
-        // --- Phase 0: judge, under the catalog lock ---
-        // The lock is released before Phase 1 reads the manifest and
-        // compiles (both lock the bootstrap store internally), so the proofs
-        // judged here die with it; Phase 2 judges the source again under the
-        // lock that consumes it.
-        let bootstrap_conn = Catalog::open(self, "Failed to acquire bootstrap lock for imprint")?;
+        // --- Phase 0: judge ---
+        // The proofs judged here end before Phase 1 reads the manifest and
+        // compiles; Phase 1's compiles and registrations write the catalog,
+        // so Phase 2 judges the source again in the catalog that consumes it.
+        let bootstrap_conn = Catalog::open(self);
 
         // 1. The source: a live library — present, not an imprint archive
         // nor nested in one, lib/scratch kind, not borrowed by a grounding.
-        // The proof borrows the lock and does not outlive it.
+        // The proof borrows the catalog and does not outlive it.
         let source = ImprintSource::admit(&bootstrap_conn, source_ns)?.ok_or_else(|| {
             DelightQLError::from(Runtime::General {
                 message: format!(
@@ -834,10 +866,27 @@ impl DelightQLSystem {
 
         drop(bootstrap_conn);
 
-        // --- Phase 1: read and compile, with no catalog lock held ---
+        // 4. WHAT THE ACT CAN RUN: its clash probe, transaction bracket and
+        // DDL are SQLite's. A target on another engine is refused here,
+        // before any statement reaches it — a target-capability refusal in
+        // its own right, judged from the target's connection alone, never
+        // from what the source reads.
+        let target_dialect = self.dialect_of_connection(connection_id)?;
+        if target_dialect != crate::pipeline::generator::SqlDialect::SQLite {
+            return Err(DelightQLError::from(crate::diagnostic::Constraint::TargetCapability {
+                message: format!(
+                    "{verb_name}() into '{target_ns}' is not supported: the target is a {family} \
+                     database (connection {connection_id}), and an imprint materializes with \
+                     SQLite's DDL and transaction bracket only",
+                    verb_name = mode.verb(),
+                    family = target_dialect.family_name(),
+                ),
+            }));
+        }
+
+        // --- Phase 1: read and compile ---
         // The manifest is queried through the whole system and every entity
-        // is compiled before the target is touched; each query and compile
-        // takes the catalog lock itself.
+        // is compiled before the target is touched.
         use crate::ddl::manifest;
 
         let source_manifest = manifest::ManifestRows::read(self, source_ns)?.ok_or_else(|| {
@@ -976,7 +1025,7 @@ impl DelightQLSystem {
         // Every entity's rule, compiled WHOLE as `<root>.<entity>(*)` in the
         // imprint's world. A compile that reads an entity not yet declared
         // stops; that entity is compiled first.
-        let mut bodies: HashMap<String, (String, Vec<Option<String>>)> = HashMap::new();
+        let mut bodies: HashMap<String, crate::pipeline::middle::api::ImprintedBody> = HashMap::new();
         for item in &manifest_items {
             if !item.has_rule || bodies.contains_key(&item.name) {
                 continue;
@@ -991,11 +1040,27 @@ impl DelightQLSystem {
                 );
                 match crate::pipeline::middle::api::imprint_body(self, &spelled, std::rc::Rc::clone(&world)) {
                     Ok(body) => {
+                        // THE SOURCE READS WHERE THE ACT WRITES: the rule's
+                        // SQL runs on the target's connection, so every
+                        // physical read it compiled must be served there.
+                        // A read on another connection would be answered
+                        // by whatever same-named object the target holds.
+                        // A rule reading nothing physical is compatible
+                        // with every target.
+                        if let Some(elsewhere) = body.reads.iter().find(|read| **read != connection_id) {
+                            return Err(self.imprint_source_elsewhere(
+                                mode.verb(),
+                                &entity,
+                                *elsewhere,
+                                target_ns,
+                                connection_id,
+                            ));
+                        }
                         stack.pop();
                         if !world.is_declared(&entity) {
                             world.declare(
                                 &entity,
-                                crate::pipeline::middle::api::ImprintDeclaration::of_heading(&body.1),
+                                crate::pipeline::middle::api::ImprintDeclaration::of_heading(&body.heading),
                             );
                         }
                         bodies.insert(entity, body);
@@ -1130,7 +1195,7 @@ impl DelightQLSystem {
     details: "View with a declaration".to_string(),
 }));
                 }
-                let select_sql = compiled_body.map(|compiled| compiled.0).ok_or_else(|| {
+                let select_sql = compiled_body.map(|compiled| compiled.sql).ok_or_else(|| {
                     DelightQLError::from(Runtime::General {
                         message: format!(
                             "imprint!() view '{}' has no rule body — a view is a query",
@@ -1182,7 +1247,7 @@ impl DelightQLSystem {
                     item.schema_rows.clone(),
                     compiled_body
                         .as_ref()
-                        .map(|compiled| compiled.1.as_slice()),
+                        .map(|compiled| compiled.heading.as_slice()),
                 )?;
                 let table = crate::ddl_pipeline::assemble_manifest::assemble_from_manifest(
                     entity_name,
@@ -1192,7 +1257,7 @@ impl DelightQLSystem {
                     &item.default_rows,
                 )?;
                 let create_sql =
-                    crate::pipeline::middle::api::declared_table(self, source_manifest.namespace(), &table)?;
+                    crate::pipeline::middle::api::declared_table(self, source_manifest.namespace(), &table, connection_id)?;
 
                 // The generator emits `CREATE TABLE "<name>"` via its own
                 // `write_quoted` (raw quotes). Since manifest-read forbids a `"`
@@ -1223,7 +1288,7 @@ impl DelightQLSystem {
                             .map(|column| quote_ident(column))
                             .collect::<Vec<_>>()
                             .join(", "),
-                        compiled.0
+                        compiled.sql
                     )),
                     (None, None) => None,
                     _ => unreachable!("the correspondence routes exactly when a body exists"),
@@ -1238,7 +1303,7 @@ impl DelightQLSystem {
                     },
                 });
             } else if let Some(compiled) = compiled_body {
-                let select_sql = compiled.0;
+                let select_sql = compiled.sql;
                 // Bare rule, no declaration: CREATE TABLE … AS SELECT. The engine
                 // derives real column types; attributes are read back post-create.
                 let temp_kw = if temp { "TEMP " } else { "" };
@@ -1266,13 +1331,10 @@ impl DelightQLSystem {
             }
         }
 
-        // --- Phase 2: Execute (re-acquire bootstrap + target locks) ---
-        let bootstrap_conn = Catalog::open(
-            self,
-            "Failed to re-acquire bootstrap lock for imprint execution",
-        )?;
-        // The source is judged AGAIN under the lock that will consume it:
-        // the Phase 0 proof died with its lock, and this one is the only
+        // --- Phase 2: Execute (the catalog again, and the target's lock) ---
+        let bootstrap_conn = Catalog::open(self);
+        // The source is judged AGAIN in the catalog that will consume it:
+        // the Phase 0 proof ended with Phase 0, and this one is the only
         // value the consume accepts. It must be the same row Phase 0 read —
         // a namespace unconsulted and re-consulted at the path in between is
         // a different library than the manifest being materialized.

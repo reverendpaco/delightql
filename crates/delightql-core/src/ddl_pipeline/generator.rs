@@ -6,7 +6,8 @@ use crate::pipeline::generator::{GeneratorError, SqlGenerator};
 use super::sql_ast::{SqlColumnDef, SqlCreateTable, SqlDefaultClause, SqlTableConstraint};
 
 /// Generate a SQL CREATE TABLE string from a SQL DDL AST, under one baptism
-/// that takes each published name as its producer decided it.
+/// that takes each published name as its producer decided it, spelled for
+/// `dialect`: the one the creating connection speaks, never a default.
 ///
 /// The bin registry is the same one the query generator consults: a CHECK's
 /// sigma predicate is rendered by the entity the selection decided.
@@ -14,6 +15,7 @@ pub fn generate(
     table: &SqlCreateTable,
     identities: &crate::names::Registry,
     bin_registry: std::sync::Arc<crate::bin_cartridge::registry::BinCartridgeRegistry>,
+    dialect: crate::pipeline::generator::SqlDialect,
 ) -> crate::Result<String> {
     let mut collector = crate::pipeline::sql_ast::names::NameCollector::new(identities);
     collector.scope(table.table);
@@ -59,7 +61,9 @@ pub fn generate(
             format!("DDL naming failed: {error:?}"),
         )
     })?;
-    let gen = SqlGenerator::new(&baptised).with_bin_registry(bin_registry);
+    let gen = SqlGenerator::new(&baptised)
+        .with_dialect(dialect)
+        .with_bin_registry(bin_registry);
     let mut sql = String::new();
 
     // CREATE [TEMP ]TABLE "name"
@@ -257,7 +261,7 @@ mod tests {
             }],
             table_constraints: vec![],
         };
-        let sql = generate(&table, &registry, bin_registry()).unwrap();
+        let sql = generate(&table, &registry, bin_registry(), crate::pipeline::generator::SqlDialect::SQLite).unwrap();
         assert!(sql.contains("CREATE TABLE \"users\""));
         assert!(sql.contains("\"id\" INTEGER PRIMARY KEY"));
     }
@@ -278,7 +282,7 @@ mod tests {
             }],
             table_constraints: vec![],
         };
-        let sql = generate(&table, &registry, bin_registry()).unwrap();
+        let sql = generate(&table, &registry, bin_registry(), crate::pipeline::generator::SqlDialect::SQLite).unwrap();
         assert!(sql.contains("NOT NULL"));
         assert!(sql.contains("DEFAULT 42"));
     }
@@ -299,7 +303,7 @@ mod tests {
             columns: vec![age],
             table_constraints: vec![],
         };
-        let sql = generate(&table, &registry, bin_registry()).unwrap();
+        let sql = generate(&table, &registry, bin_registry(), crate::pipeline::generator::SqlDialect::SQLite).unwrap();
         assert!(sql.contains("CHECK(age > 0)"));
     }
 
@@ -317,7 +321,7 @@ mod tests {
                 columns: vec![a.column, b.column],
             }],
         };
-        let sql = generate(&table, &registry, bin_registry()).unwrap();
+        let sql = generate(&table, &registry, bin_registry(), crate::pipeline::generator::SqlDialect::SQLite).unwrap();
         assert!(sql.contains("PRIMARY KEY(\"a\", \"b\")"));
     }
 
@@ -331,7 +335,7 @@ mod tests {
             columns: vec![simple_col(&registry, table_id, "x", "TEXT", 0)],
             table_constraints: vec![],
         };
-        let sql = generate(&table, &registry, bin_registry()).unwrap();
+        let sql = generate(&table, &registry, bin_registry(), crate::pipeline::generator::SqlDialect::SQLite).unwrap();
         assert!(sql.starts_with("CREATE TEMP TABLE"));
     }
 
@@ -352,7 +356,7 @@ mod tests {
                 ref_columns: vec![id.column],
             }],
         };
-        let sql = generate(&table, &registry, bin_registry()).unwrap();
+        let sql = generate(&table, &registry, bin_registry(), crate::pipeline::generator::SqlDialect::SQLite).unwrap();
         assert!(sql.contains("FOREIGN KEY(\"user_id\") REFERENCES \"users\"(\"id\")"));
     }
 
@@ -369,7 +373,7 @@ mod tests {
             }],
             table_constraints: vec![],
         };
-        let sql = generate(&table, &registry, bin_registry()).unwrap();
+        let sql = generate(&table, &registry, bin_registry(), crate::pipeline::generator::SqlDialect::SQLite).unwrap();
         assert!(sql.contains("UNIQUE"));
     }
 }

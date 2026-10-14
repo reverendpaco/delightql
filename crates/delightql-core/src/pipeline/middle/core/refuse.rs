@@ -71,6 +71,31 @@ pub(crate) fn two_unnamed_pipes(spelled: &str) -> Refusal {
     .into()
 }
 
+/// `.*` on a run member sharing no name with the rows to its left: a
+/// natural merge of nothing is no join, and a cross product in its place
+/// would be a silent second meaning for the operator.
+pub(crate) fn using_no_shared_at_join() -> Refusal {
+    delightql_types::diagnostic::Using::AllNoSharedColumns {
+        message: "`.*` finds no name the member shares with the rows to its left; name the \
+                  correspondence (`.(k)`) or write the join without a merge"
+            .to_string(),
+    }
+    .into()
+}
+
+/// A compression (`r:( … )`) whose relation publishes more than one column:
+/// the one-column guarantee is judged against the heading, never left to
+/// the engine's choice of a column.
+pub(crate) fn compression_degree(width: usize) -> Refusal {
+    delightql_types::diagnostic::Compression::Degree {
+        message: format!(
+            "a compression stands for one value, but its relation publishes {width} columns; project the one \
+             column the value is (`r:( |> (c), …)`) before compressing"
+        ),
+    }
+    .into()
+}
+
 /// `.*` at an interior's head sharing no name with the enclosing rows: a
 /// correlation of nothing is no step it can perform.
 pub(crate) fn using_no_shared() -> Refusal {
@@ -380,15 +405,6 @@ pub(crate) fn qualified_callee_unknown(spelled: &str) -> Refusal {
     .into()
 }
 
-/// An engine reference whose relation the engine's own catalog does not
-/// hold: there is no heading to read its names by.
-pub(crate) fn no_engine_heading(spelled: &str) -> Refusal {
-    Resolution::Schema {
-        message: format!("the target engine's catalog holds no relation '{spelled}', so it has no heading to read"),
-    }
-    .into()
-}
-
 /// An edge used where its term names another relation than the one its
 /// declaring body reads under that spelling.
 pub(crate) fn edge_term_world(term: &str, context: &str) -> Refusal {
@@ -460,7 +476,7 @@ pub(crate) fn table_foreign_key() -> Refusal {
 
 /// A bare name that several positions lost by collision.
 pub(crate) fn ambiguous_column(name: &impl std::fmt::Display) -> Refusal {
-    Constraint::General {
+    Resolution::Ambiguous {
         message: format!(
             "Column '{name}' is ambiguous: several positions publish it; address one through \
              its qualifier or by position"
@@ -715,6 +731,17 @@ pub(crate) fn no_interior(name: &str) -> Refusal {
     .into()
 }
 
+/// A `?` on a member a dependent member reads.
+pub(crate) fn correlation_marked_source() -> Refusal {
+    Interior::CorrelationMarkedSource {
+        message: "a member marked optional is read by a dependent member, which has no row \
+                  without it: the member cannot be padded, so drop the mark or make the \
+                  dependent member read another member"
+            .to_string(),
+    }
+    .into()
+}
+
 /// What a correlated population cannot carry, written inline.
 pub(crate) fn correlation_support(what: &str) -> Refusal {
     Interior::CorrelationSupport {
@@ -861,8 +888,8 @@ pub(crate) fn latent_name(name: &str) -> Refusal {
 }
 
 /// Two completions of one configured value joined in one run: whether
-/// they pair by value or by construction row is unruled (owner question
-/// C4), so the statement is outside the fragment, not a product limitation.
+/// they pair by value or by construction row is unruled, so the statement
+/// is outside the fragment, not a product limitation.
 pub(crate) fn completion_pairing() -> Refusal {
     outside(
         "two relations carrying one configured value's construction rows joined in one run \
@@ -871,8 +898,8 @@ pub(crate) fn completion_pairing() -> Refusal {
 }
 
 /// A configured value spent over rows that no longer say which
-/// construction row each is (a reduction dropped its lineage): today's
-/// refusal, kept behind the O-OCC-8 switch.
+/// construction row each is (a reduction dropped its lineage): the
+/// refusal kept behind the `LineageDrop` switch.
 pub(crate) fn residual_completion() -> Refusal {
     Ho::ResidualCompletion {
         message: "a residual rule value is completed by rows that lost their construction rows"
@@ -912,20 +939,20 @@ pub(crate) fn effect_fence(position: &str) -> Refusal {
 }
 
 /// A release of a receipt whose directive declares no payload (THE UNWRAP
-/// PIPE: a category error; the receipt continues through `|>`).
+/// PIPE: a category error; the receipt continues as itself).
 pub(crate) fn no_payload(column: &str) -> Refusal {
     Directive::ReceiptNoPayload {
         message: format!(
             "the receipt declares no '{column}' payload, so there is nothing to release: continue the \
-             receipt itself with `|>` instead of `!>`"
+             receipt itself, or read the arguments its act took with `.input(*)`"
         ),
     }
     .into()
 }
 
 /// A creation whose source reads another connection than its target's
-/// (materialization-law §2: creation never transports rows between
-/// connections).
+/// (materialization-law: Connection attribution — creation never transports
+/// rows between connections).
 pub(crate) fn creation_connection(verb: &str, target: &str, target_connection: i64, source_connection: i64) -> Refusal {
     EffectDdl::TargetNamespace {
         message: format!(
@@ -938,8 +965,9 @@ pub(crate) fn creation_connection(verb: &str, target: &str, target_connection: i
 }
 
 /// A creation whose source reads `sys::` rows: where those rows are
-/// physically visible to a creation is docketed (materialization-law §2,
-/// requirement 4), so the creation refuses without claiming a settled rule.
+/// physically visible to a creation is docketed (materialization-law:
+/// Connection attribution, requirement 4), so the creation refuses without
+/// claiming a settled rule.
 pub(crate) fn creation_sys_source(verb: &str, target: &str, namespace: &str) -> Refusal {
     EffectDdl::TargetNamespace {
         message: format!(
@@ -1637,6 +1665,21 @@ pub(crate) fn fact_relational_face(function: &str) -> Refusal {
     .into()
 }
 
+/// ANY STATEMENT: ONE CONNECTION, OR A REFUSAL (materialization-law): the
+/// statement's demanded reads and placements reach several connections.
+/// DelightQL does not federate.
+pub(crate) fn federation(connections: &[i64]) -> Refusal {
+    Operational::FederationProhibited {
+        message: format!(
+            "the statement reaches connections {}: a statement runs on the one connection its resolved \
+             base tables and placements reach, and DelightQL does not move rows between engines to \
+             answer one statement",
+            connections.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", ")
+        ),
+    }
+    .into()
+}
+
 /// A form the middle does not yet support. Not a semantic refusal: the
 /// statement uses a form not yet built.
 pub(crate) fn outside(what: &str) -> Refusal {
@@ -1814,6 +1857,15 @@ pub(crate) fn per_row_in_reduction(value: &str) -> Refusal {
     .into()
 }
 
+/// A `sys::target` introspection relation the statement's target engine
+/// has no realization of: the target is named.
+pub(crate) fn target_unrealized(relation: &str, target: &str) -> Refusal {
+    Constraint::TargetCapability {
+        message: format!("{relation} has no realization on {target}: its engine answers no introspection of it"),
+    }
+    .into()
+}
+
 /// A known window function standing where no window is written.
 pub(crate) fn needs_window(callee: &str) -> Refusal {
     Window::NeedsWindow {
@@ -1825,8 +1877,22 @@ pub(crate) fn needs_window(callee: &str) -> Refusal {
     .into()
 }
 
+/// A window builtin given a number of arguments its signature does not take.
+pub(crate) fn window_arity(callee: &str, given: usize, min: u8, max: u8) -> Refusal {
+    let takes = match (min, max) {
+        (0, 0) => "no argument".to_string(),
+        (1, 1) => "one argument".to_string(),
+        (min, max) if min == max => format!("{min} arguments"),
+        (min, max) => format!("{min} to {max} arguments"),
+    };
+    Semantic::Arity {
+        message: format!("the window function '{callee}' takes {takes} and was given {given}"),
+    }
+    .into()
+}
+
 /// A glob over a scope holding a latent dimension: a glob does not skip,
-/// and no name reaches a latent dimension (the refusal is today's; the
+/// and no name reaches a latent dimension (the glob refuses; the
 /// question of a glob activating it is open).
 pub(crate) fn latent_under_glob() -> Refusal {
     Semantic::InchoateLatentName {
@@ -2035,12 +2101,6 @@ pub(crate) fn unnamed_ground_position(name: &str, position: usize) -> Refusal {
     .into()
 }
 
-/// A routed session: the statement's target is late, which the fragment
-/// does not cover.
-pub(crate) fn routed_session() -> Refusal {
-    outside("a statement whose target depends on which connections it reads (a routed session)")
-}
-
 /// An aggregate over values another reduction already reduces.
 pub(crate) fn nested_reduction(callee: &str) -> Refusal {
     Constraint::NestedReduction {
@@ -2114,13 +2174,32 @@ pub(crate) fn session_arity(operation: &str, written: usize, required: usize, de
 }
 
 /// A whole receipt piped where a session directive takes its arguments:
-/// four declared columns into a parameter row of another width (THE
-/// RETURNED PAYLOAD teaches the unwrap spelling).
-pub(crate) fn receipt_shape(operation: &str, width: usize, params: usize) -> Refusal {
+/// declared columns into a parameter row of another width. The advice
+/// follows the receipt: one that declares a `returned` payload releases it
+/// (THE RETURNED PAYLOAD); one that does not still carries the arguments
+/// its act took, in `input`, and the advice names the ones `operation`
+/// takes. Advising a release the receipt cannot make sends the author to
+/// `no_payload`, which refuses it.
+pub(crate) fn receipt_shape(
+    operation: &str,
+    width: usize,
+    params: usize,
+    returned: bool,
+    takes: &[&str],
+) -> Refusal {
+    let advice = if returned {
+        format!("release the payload first with `|> .returned(*) |> {operation}(*)`")
+    } else {
+        format!(
+            "the receipt declares no `returned` payload; the arguments its act took are in `input`, so \
+             pass on the ones {operation} takes with `|> .input(*) |> ({}) |> {operation}(*)`",
+            takes.join(", ")
+        )
+    };
     Directive::ChainReceiptShape {
         message: format!(
             "a WHOLE receipt ({width} column(s)) is piped into {operation}, whose arguments are {params} \
-             parameter(s): release the payload first with `|> .returned(*) |> {operation}(*)`"
+             parameter(s): {advice}"
         ),
     }
     .into()

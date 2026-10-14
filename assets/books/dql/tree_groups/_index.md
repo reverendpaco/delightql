@@ -40,11 +40,11 @@ invoice(*) ~> { billing_country, "upper": upper:(billing_country) } as report
 
 An ordinary aggregate inside a collected row refuses, with or without keys:
 
-```{.delightql .bad}
+```{.delightql .bad error=semantic/constraint/nested_reduction}
 invoice(*) ~> { billing_country, "revenue": sum:(total) }
 ```
 
-```{.delightql .bad}
+```{.delightql .bad error=semantic/constraint/nested_reduction}
 invoice(*) |> %(billing_country ~> { "revenue": sum:(total) })
 ```
 
@@ -65,8 +65,7 @@ invoice(*) ~> { invoice_id, "running": sum:(total <~ %(billing_country), #(invoi
 Its meaning agrees with computing `running` in an earlier embed stage and
 then collecting `{invoice_id, running}`. Required SQL stages realize the authored
 window; they do not invent grouping keys. Nested tree grouping retains its
-explicit hierarchy, as described below. Normative details:
-`SEMANTICS/tree-group-evaluation-law.md`.
+explicit hierarchy, as described below.
 
 ## Tree Group Syntax {.dqlh}
 

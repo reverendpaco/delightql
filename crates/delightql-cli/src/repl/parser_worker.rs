@@ -3,7 +3,7 @@
 //! The parent side of the parser containment boundary.
 //!
 //! [`ParserWorkerController`] owns one persistent child worker, the
-//! parent-minted generation counter, and the ruled containment order: when a
+//! parent-minted generation counter, and the containment order: when a
 //! worker exceeds its budget the parent kills and reaps it FIRST, records the
 //! timeout through the raw REPL-database writer (never through DQL, never
 //! under the `DqlHandle` mutex), spawns the replacement, prints one
@@ -136,7 +136,6 @@ pub struct ParserWorkerController {
     /// compare-and-disable.
     policy: Arc<ReplEditorHelperPolicy>,
     repl_db: Option<Arc<ClientDatabase>>,
-    highlights: Option<std::path::PathBuf>,
     /// `None` = this process's own executable, resolved at spawn — parent
     /// and worker are the same binary. Tests name the built `dql` binary
     /// explicitly, because a test harness's `current_exe` is the harness.
@@ -166,7 +165,6 @@ impl ParserWorkerController {
         budgets: ReplParserBudgets,
         policy: Arc<ReplEditorHelperPolicy>,
         repl_db: Option<Arc<ClientDatabase>>,
-        highlights: Option<std::path::PathBuf>,
     ) -> ParserWorkerController {
         ParserWorkerController {
             inner: Mutex::new(None),
@@ -174,7 +172,6 @@ impl ParserWorkerController {
             budgets,
             policy,
             repl_db,
-            highlights,
             executable: None,
             hang_workers: std::sync::atomic::AtomicBool::new(false),
             panic_workers: std::sync::atomic::AtomicBool::new(false),
@@ -192,9 +189,8 @@ impl ParserWorkerController {
         budgets: ReplParserBudgets,
         policy: Arc<ReplEditorHelperPolicy>,
         repl_db: Option<Arc<ClientDatabase>>,
-        highlights: Option<std::path::PathBuf>,
     ) -> ParserWorkerController {
-        let mut controller = ParserWorkerController::new(budgets, policy, repl_db, highlights);
+        let mut controller = ParserWorkerController::new(budgets, policy, repl_db);
         controller.executable = Some(executable);
         controller
     }
@@ -230,12 +226,15 @@ impl ParserWorkerController {
         self.generation.load(Ordering::SeqCst)
     }
 
-    /// Test seam: every worker spawned AFTER this call reads its request
-    /// and never answers — the deterministic non-responsive worker.
+    /// Test seam: in every worker spawned AFTER this call, each operation
+    /// panics; the worker answers `Panicked` and lives — the forwarded,
+    /// contained panic.
     pub fn panic_workers_for_tests(&self) {
         self.panic_workers.store(true, Ordering::SeqCst);
     }
 
+    /// Test seam: every worker spawned AFTER this call reads its request
+    /// and never answers — the deterministic non-responsive worker.
     pub fn hang_workers_for_tests(&self) {
         self.hang_workers.store(true, Ordering::SeqCst);
     }
@@ -267,9 +266,6 @@ impl ParserWorkerController {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
-        if let Some(path) = &self.highlights {
-            command.arg("--highlights").arg(path);
-        }
         if self.hang_workers.load(Ordering::SeqCst) {
             command.env("DQL_TEST_WORKER_HANG", "1");
         }
@@ -542,7 +538,7 @@ impl ParserWorkerController {
                 ProbeOutcome::Unavailable
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                // The ruled order, exactly: kill and reap FIRST, then record
+                // The order, exactly: kill and reap FIRST, then record
                 // through the raw writer, then the replacement, then the
                 // warning, then control back to the editor. Recording sits
                 // BEFORE the respawn so evidence capture never depends on
@@ -672,8 +668,8 @@ impl ParserWorkerController {
             },
         );
         eprintln!();
-        eprintln!("         Syntax coloring, parse-aware prompts, and continuation navigation");
-        eprintln!("         are now off. Submission safety preflight remains enabled.");
+        eprintln!("         Tab's schema display is now off.");
+        eprintln!("         Submission safety preflight remains enabled.");
         eprintln!();
         eprintln!("         Run `.repl helpers on` to re-enable them.");
     }
@@ -820,10 +816,6 @@ impl Drop for ParserWorkerController {
 fn variant_matches(operation: ReplParserOperation, result: &WorkerResult) -> bool {
     match operation {
         ReplParserOperation::PromptWellFormed => matches!(result, WorkerResult::WellFormed { .. }),
-        ReplParserOperation::SyntaxHighlight => matches!(result, WorkerResult::Highlights { .. }),
-        ReplParserOperation::ContinuationNavigation => {
-            matches!(result, WorkerResult::Continuations { .. })
-        }
         ReplParserOperation::SubmissionPreflight => {
             matches!(result, WorkerResult::Preflight { .. })
         }
@@ -833,8 +825,7 @@ fn variant_matches(operation: ReplParserOperation, result: &WorkerResult) -> boo
 /// The parser entrance the PARENT selects for a request, by the same
 /// framing law the parse applies: preflight follows the submission's own
 /// bytes (marked text — misplaced header included — is the utility
-/// entrance); every per-keystroke probe reads the prompt's text as `road`
-/// says it is.
+/// entrance); Tab's probe reads the prompt's text as `road` says it is.
 fn selected_entrance(
     operation: ReplParserOperation,
     input: &str,
@@ -847,8 +838,6 @@ fn selected_entrance(
                 road.entrance()
             }
         },
-        ReplParserOperation::PromptWellFormed
-        | ReplParserOperation::SyntaxHighlight
-        | ReplParserOperation::ContinuationNavigation => road.entrance(),
+        ReplParserOperation::PromptWellFormed => road.entrance(),
     }
 }

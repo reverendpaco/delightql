@@ -24,6 +24,7 @@ mod locals;
 mod pattern;
 mod target;
 mod pivot;
+mod unread;
 mod value;
 
 use crate::pipeline::middle::core::graph::{Builder, Finished, Graph};
@@ -210,6 +211,10 @@ pub(crate) struct Elaborator<'e, 's> {
     /// each demand, are still to come: a name such a body cannot select may
     /// be one the statement's acts create.
     before_acts: usize,
+    /// Whether the statement demands an act anywhere: a read of what the
+    /// target holds, answered where the statement is compiled, cannot
+    /// follow what its acts change.
+    statement_acts: bool,
     /// The relations built for query-local relation families where their
     /// blocks open (indexes into the builder's relations): one body read
     /// wherever the family is demanded, before or after the statement's
@@ -244,6 +249,13 @@ pub(crate) struct Elaborator<'e, 's> {
     /// The passengers a column-bound scalar actual rides (A SCALAR ACTUAL
     /// KEEPS ITS OCCURRENCE): read only where the relation carrying them is.
     column_bound: std::collections::BTreeSet<crate::pipeline::middle::core::ids::PassengerId>,
+    /// While a value or truth definition is read where it is declared: the
+    /// stand-in for a part of a body only a use can read
+    /// (`Elaborator::declared_part`).
+    declaring: Option<ExprId>,
+    /// The parts of that body read whole, innermost part's last
+    /// (`unread::Part::key`).
+    read_parts: Vec<unread::Key>,
 }
 
 /// The danger gates a statement acknowledges, as the elaborator reads them.
@@ -284,6 +296,7 @@ pub(crate) fn statement<'s>(
     let mut e = Elaborator::new(input, world, at, switches);
     e.gates = gates;
     e.whole_run = crate::pipeline::middle::facade::whole_run(query);
+    e.statement_acts = crate::pipeline::asts::effects::expression_demands_directive(&query.body);
     e.declared_effect_rules(query)?;
     e.open_block(query)?;
     let body = e.chain(&query.body)?;
@@ -315,33 +328,52 @@ pub(crate) fn statement<'s>(
     e.b.finish(Finished::Relation(body), switches)
 }
 
-/// THE PROJECTION LAW where a consultation declares relational families:
-/// each family `names` holds, as the namespace `at` stands in selects it,
-/// its heads judged against its bodies, and a family holding facts its
-/// clauses' agreement (`Elaborator::declared_heads`). A name that selects
-/// no relational family of this load is judged at its uses.
-pub(crate) fn declared_heads<'s>(
+/// A BODY IS JUDGED WHERE IT IS DECLARED, for the families one load
+/// declares: each family `families` holds, as the namespace `at` stands in
+/// selects it, read once over stand-ins for what no use supplies. A
+/// relational family's heads are judged against its bodies, and a family
+/// holding facts its clauses' agreement (`Elaborator::declared_heads`); a
+/// value or truth family's self-reference, direct or through the families
+/// its body reaches, meets the one re-entry judgment its uses meet
+/// (`Elaborator::reentry`), read past the parts only a use can read
+/// (`Elaborator::read_declared`). A name that selects no family of the kind
+/// it was declared as is judged at its uses.
+pub(crate) fn declared_bodies<'s>(
     input: &Input<'s>,
     world: World<'s>,
     at: Standpoint,
-    names: &[Name],
+    families: &[(Name, crate::pipeline::middle::facade::DefKind)],
 ) -> Result<(), Refusal> {
+    use crate::pipeline::middle::facade::DefKind;
     let mut e = Elaborator::new(input, world, at, Switches::default());
-    for name in names {
+    for (name, kind) in families {
         let Ok(Some(Referent::Family(family))) = e.refer(name, None) else {
             continue;
         };
-        let Ok(definition) = e.catalog_definition(
-            &family,
-            &[
-                crate::pipeline::middle::facade::DefKind::View,
-                crate::pipeline::middle::facade::DefKind::HoView,
-                crate::pipeline::middle::facade::DefKind::Fact,
-            ],
-        ) else {
-            continue;
-        };
-        e.declared_heads(definition)?;
+        match kind {
+            DefKind::View | DefKind::HoView | DefKind::Fact => {
+                let Ok(definition) = e.catalog_definition(&family, &[DefKind::View, DefKind::HoView, DefKind::Fact]) else {
+                    continue;
+                };
+                e.declared_heads(definition)?;
+            }
+            DefKind::Function => {
+                let Ok(definition) = e.catalog_definition(&family, &[DefKind::Function]) else {
+                    continue;
+                };
+                let Ok(definition) = e.catalog_value_definition(definition) else {
+                    continue;
+                };
+                e.declared_value(definition)?;
+            }
+            DefKind::Sigma => {
+                let Ok(definition) = e.catalog_definition(&family, &[DefKind::Sigma]) else {
+                    continue;
+                };
+                e.declared_truth(definition)?;
+            }
+            DefKind::FactFunction | DefKind::Effect | DefKind::Edge => {}
+        }
     }
     Ok(())
 }
@@ -366,6 +398,7 @@ impl<'e, 's> Elaborator<'e, 's> {
             closures: Vec::new(),
             created: Vec::new(),
             before_acts: 0,
+            statement_acts: false,
             block_bodies: Vec::new(),
             nested: 0,
             whole_run: false,
@@ -378,6 +411,8 @@ impl<'e, 's> Elaborator<'e, 's> {
             edge_scope: None,
             call_literals: Vec::new(),
             column_bound: std::collections::BTreeSet::new(),
+            declaring: None,
+            read_parts: Vec::new(),
         }
     }
 
@@ -451,6 +486,61 @@ impl Elaborator<'_, '_> {
         self.scopes = suspended.scopes;
         out
     }
+
+    /// The declaration's stand-in while a value or truth body is read where
+    /// it is declared (`declaring`, under a value or truth definition).
+    fn declaration_stand_in(&self) -> Option<ExprId> {
+        match (self.declaring, self.building.last()) {
+            (Some(stand_in), Some(building)) if building.form != Form::Relation => Some(stand_in),
+            _ => None,
+        }
+    }
+
+    /// `read`, the reading of `part`; or, where a value or truth body is
+    /// read where it is declared and `read` refuses for anything but a
+    /// self-reference, what `unread` makes of the declaration's stand-in, in
+    /// the part's place. A use refuses at the first part it cannot read; the
+    /// declaration reads on. What the refused part holds and its road left
+    /// unread is read first (`Elaborator::read_unread`), so a part only a use
+    /// can read (a name the caller's row binds, a stage over a relation no
+    /// definition answers yet) never hides a call or citation the body
+    /// writes. A relation's body reached from there is read as its uses read
+    /// it.
+    ///
+    /// A refusal otherwise ends the elaboration, so a refused road may leave
+    /// open what it opened (closed here), or close an environment it stands
+    /// in: then the reading resumes at the nearest enclosing part whose
+    /// environment stands, which reads what this one left unread.
+    fn declared_part<T>(
+        &mut self,
+        part: unread::Part<'_>,
+        read: impl FnOnce(&mut Self) -> Result<T, Refusal>,
+        unread: impl FnOnce(&mut Self, ExprId) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        let Some(stand_in) = self.declaration_stand_in() else {
+            return read(self);
+        };
+        let (scopes, frames, stages) = (self.scopes.len(), self.frames.len(), self.stages.len());
+        let read_parts = self.read_parts.len();
+        let out = match read(self) {
+            Err(refusal)
+                if !crate::pipeline::middle::core::refuse::is_self_reference(&refusal)
+                    && self.scopes.len() >= scopes
+                    && self.frames.len() >= frames
+                    && self.stages.len() >= stages =>
+            {
+                self.scopes.truncate(scopes);
+                self.frames.truncate(frames);
+                self.stages.truncate(stages);
+                self.read_unread(part, read_parts)?;
+                unread(self, stand_in)?
+            }
+            read => read?,
+        };
+        self.read_parts.truncate(read_parts);
+        self.read_parts.push(part.key());
+        Ok(out)
+    }
 }
 
 impl Elaborator<'_, '_> {
@@ -489,8 +579,8 @@ impl Elaborator<'_, '_> {
         &self,
         served: &crate::pipeline::middle::select::Served,
         physical: &crate::pipeline::middle::core::node::Physical,
-    ) -> bool {
-        effect::stored_table(served.kind())
-            && self.input.declared_types_guaranteed(served, physical.connection, physical.schema.as_deref())
+    ) -> Result<bool, Refusal> {
+        Ok(effect::stored_table(served.kind())
+            && self.input.declared_types_guaranteed(served, physical.connection, physical.schema.as_deref())?)
     }
 }

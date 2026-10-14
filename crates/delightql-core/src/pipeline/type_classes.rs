@@ -16,6 +16,7 @@ use crate::diagnostic::Runtime;
 use crate::error::Result;
 use crate::pipeline::generator::SqlDialect;
 use crate::pipeline::sqlite_affinity::Affinity;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 use std::sync::Arc;
 
 /// The table and its seeded rows, `{table}` standing for the name a host's
@@ -145,32 +146,26 @@ impl TypeClasses {
     }
 }
 
-/// The statement target's vocabulary: its family's rows, read its way.
-#[derive(Debug)]
-pub(crate) struct TargetTypes {
-    image: Arc<TypeClasses>,
-    family: usize,
-}
-
-impl TargetTypes {
-    /// `dialect`'s family's vocabulary. A family the table holds no row for
-    /// refuses: its declarations would all lower, and that is no reading of
-    /// the target.
-    pub(crate) fn of(image: Arc<TypeClasses>, dialect: SqlDialect) -> Result<Self> {
-        let family = image.families.iter().position(|f| f.dialect == dialect).ok_or_else(|| {
+impl TypeClasses {
+    /// The class `dialect`'s family's vocabulary gives a declaration
+    /// (`TargetTypes::class`); a family the table holds no row for refuses,
+    /// as opening its vocabulary does.
+    pub(crate) fn class_in(&self, dialect: SqlDialect, declared: &str) -> Result<Option<TypeClass>> {
+        let family = self.families.iter().find(|f| f.dialect == dialect).ok_or_else(|| {
             Runtime::catalog(
                 format!("the type_classes targeting table holds no row for {}", dialect.family_name()),
                 "the target's type vocabulary is missing from its host's targeting tables",
             )
         })?;
-        Ok(TargetTypes { image, family })
+        Ok(class_in_family(family, declared))
     }
+}
 
-    /// The class of a declaration: the class of the type-name row its
-    /// leading words match, else of the affinity row its affinity matches;
-    /// `None` for one no row matches.
-    pub(crate) fn class(&self, declared: &str) -> Option<TypeClass> {
-        let family = &self.image.families[self.family];
+/// The class of a declaration in one family's vocabulary: the type-name
+/// row its leading words match, else the affinity row its affinity
+/// matches; `None` for one no row matches.
+fn class_in_family(family: &Family, declared: &str) -> Option<TypeClass> {
+    {
         let head = declared.split('(').next().unwrap_or_default().to_ascii_lowercase();
         let words: Vec<&str> = head.split_whitespace().collect();
         let named = family
@@ -215,7 +210,7 @@ mod tests {
     use super::*;
 
     fn class_of(dialect: SqlDialect, declared: &str) -> Option<TypeClass> {
-        TargetTypes::of(seeded(), dialect).expect("the family is seeded").class(declared)
+        seeded().class_in(dialect, declared).expect("the family is seeded")
     }
 
     #[test]
@@ -227,7 +222,7 @@ mod tests {
             SqlDialect::MySQL,
             SqlDialect::SqlServer,
         ] {
-            TargetTypes::of(seeded(), dialect).expect("the family is seeded");
+            seeded().class_in(dialect, "INTEGER").expect("the family is seeded");
         }
     }
 

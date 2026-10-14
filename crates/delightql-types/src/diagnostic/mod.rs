@@ -165,7 +165,7 @@ pub enum DelightQLError {
 
     /// The system name guard: user-facing namespace creation refuses the
     /// reserved system name pool (exact sys/std/home, sys*/std* prefixes,
-    /// `_` machinery segments, the sys::/std:: subtree). Its own top
+    /// the sys::/std:: subtree). Its own top
     /// segment: a creation-policy refusal, not a query semantic error.
     #[family("namespace", summary = "A namespace-creation policy refusal.")]
     #[error(transparent)]

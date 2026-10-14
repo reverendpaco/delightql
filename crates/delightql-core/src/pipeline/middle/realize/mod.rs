@@ -92,7 +92,7 @@ impl Window<'_, '_> {
     /// Realize the statement: its SQL for the window's target, as the
     /// relay runs it.
     pub(super) fn realize(&self) -> Result<Route> {
-        Realizer::new(self.graph, self.input.output(self.names)).statement()
+        Realizer::new(self.graph, self.input.output(self.names)?).statement()
     }
 }
 
@@ -156,7 +156,7 @@ impl<'r, 's> Realizer<'r, 's> {
         match self.graph.statement() {
             Statement::Query(rel) => {
                 let rel = *rel;
-                let connection = self.one_connection(&self.read_connections())?;
+                let connection = self.out.connection();
                 let query = self.result(rel)?;
                 let with = std::mem::take(&mut self.ctes);
                 let statement = facade::SqlStatement::Query {
@@ -177,7 +177,7 @@ impl<'r, 's> Realizer<'r, 's> {
         }
     }
 
-    /// B13: the statement's result: every displayed position under its
+    /// The statement's result: every displayed position under its
     /// display name (a lost or minted name under a drawn one), in the final
     /// ordering when the result relation ends in one.
     fn result(&mut self, rel: RelId) -> Result<facade::QueryExpression> {
@@ -235,38 +235,6 @@ impl<'r, 's> Realizer<'r, 's> {
         Err(self.uncovered("a table of zero columns a user receives: the SQL written here has no empty select list"))
     }
 
-    /// The connections the statement's catalog reads are served by.
-    fn read_connections(&self) -> Vec<i64> {
-        let reach = walk::reachable(self.graph, &statement_roots(self.graph));
-        let mut connections: Vec<i64> = reach
-            .rels
-            .iter()
-            .filter_map(|r| match self.graph.rel(*r).kind() {
-                RelKind::Read {
-                    source:
-                        ReadSource::Catalog { physical, .. }
-                        | ReadSource::Function { physical, .. }
-                        | ReadSource::Created { physical, .. },
-                    ..
-                } => Some(physical.connection),
-                _ => None,
-            })
-            .collect();
-        connections.sort_unstable();
-        connections.dedup();
-        connections
-    }
-
-    /// The one connection of a statement's connections; the user
-    /// connection when there is none.
-    fn one_connection(&self, connections: &[i64]) -> Result<i64> {
-        match connections {
-            [] => Ok(2),
-            [one] => Ok(*one),
-            _ => Err(self.uncovered("a statement reading relations of several connections")),
-        }
-    }
-
     /// A refusal naming what realization does not cover.
     fn uncovered(&self, what: &str) -> delightql_types::DelightQLError {
         super::core::refuse::outside(&format!("realizing {what} for {:?}", self.out.dialect()))
@@ -288,6 +256,42 @@ impl<'r, 's> Realizer<'r, 's> {
     fn unsupplied(&self, what: &str) -> delightql_types::DelightQLError {
         self.contract(&format!("{what} missing from the stage reading it, which realization supplies"))
     }
+}
+
+/// The connections the statement demands, each once, in id order: every
+/// catalog relation and created object the statement reaches, by the
+/// connection its storage is on, and every placement of the objects its
+/// acts create. A read a declaration builds and nothing demands is not
+/// among them; a table function follows the target and names none. A
+/// statement demanding none reads and places nothing physical. This
+/// census is the one evidence of what a compiled statement reaches: the
+/// target is settled from it, and a consumer that needs it takes it from
+/// here, never by inspecting the rendered SQL.
+pub(crate) fn demanded_connections(graph: &Graph) -> Vec<i64> {
+    let reach = walk::reachable(graph, &statement_roots(graph));
+    let mut connections: Vec<i64> = reach
+        .rels
+        .iter()
+        .filter_map(|r| match graph.rel(*r).kind() {
+            RelKind::Read {
+                source: ReadSource::Catalog { physical, .. } | ReadSource::Created { physical, .. },
+                ..
+            } => Some(physical.connection),
+            _ => None,
+        })
+        .collect();
+    if let Statement::Program(program) = graph.statement() {
+        for facts in program.acts() {
+            if let RelKind::Receipt { act, .. } = graph.rel(facts.receipt()).kind() {
+                if let super::core::node::effect::Write::Object(created) = act.write() {
+                    connections.push(created.placement.connection());
+                }
+            }
+        }
+    }
+    connections.sort_unstable();
+    connections.dedup();
+    connections
 }
 
 /// The relations a statement holds, from its result: an act's relations

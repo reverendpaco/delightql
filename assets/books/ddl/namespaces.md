@@ -11,7 +11,7 @@ Every entity lives in exactly one namespace.
 
 Namespaces are hierarchical, separated by `::`:
 
-```delightql
+```text
 data::production
 lib::analytics
 scripts::etl
@@ -19,9 +19,9 @@ scripts::etl
 
 Entities within a namespace are accessed with  the period `.`{.delightql .sigil}:
 
-```delightql
+```text
 data::production.users(*)
-lib::analytics.clean_name:(text)
+lib::string.clean_name:(text)
 scripts::etl.daily_load!(*)
 ```
 
@@ -37,7 +37,7 @@ Contain functions, sigma predicates, transpilation rules, and higher-order
 views with no external references. Portable -- they don't depend on any
 database -- but may depend on other pure namespaces.
 
-```{.delightql .am}
+```{.delightql .am file=string.dql}
 // In lib::string
 clean_name:(text) :- text >> trim:() >> upper:()
 format_email:(name, domain) :- (name ++ "@") ++ domain
@@ -51,15 +51,15 @@ Contain rules that reference external tables. These namespaces come in two forms
 
 **Groundable**  --  has free variables (unqualified table references):
 
-```{.delightql .am}
+```{.delightql .am file=groundable.dql}
 // In lib::analytics (groundable)
-long_tracks(*) :- track(*), milliseconds > 600000   // 'Track' is a free variable
+long_tracks(*) :- track(*), milliseconds > 600000   // 'track' is a free variable
 ```
 
 The reference to `track` must be resolved before use. See [Grounding].
 
 **Pre-grounded**  --  all references are qualified:
-```{.delightql .am}
+```{.delightql .am file=pre-grounded.dql}
 // In lib::analytics (pre-grounded)
 long_tracks(*) :- main.track(*), milliseconds > 600000
 ```
@@ -132,7 +132,7 @@ its entities are auto-enlisted.  In-line DDL establishes its entities
 into `home`.
 
 ```delightql
-(~~ddl times_two:(x) : x*2 ~~) _(a@2;3;5;7) |> +( times_two:(a) as twice)
+(~~ddl times_two:(x) :- x*2 ~~) _(a@2;3;5;7) |> +( times_two:(a) as twice)
 ```
 
 When you `enlist!` a namespace in the REPL, you're making its entities
@@ -145,7 +145,7 @@ it is `home`. During `consult!("file.dql", "lib::foo")(*)`, the working context 
 
 ### lib::std::prelude {.dqlh}
 
-Core pseudo-predicates, universally available. This is a partial list -- see [Standard Library Reference] for the complete set.
+Core pseudo-predicates, universally available. This is a partial list; the catalog call `std::prelude::(*)` lists the complete set.
 
 | Pseudo-predicate | Purpose |
 |------------------|---------|
@@ -157,7 +157,7 @@ Core pseudo-predicates, universally available. This is a partial list -- see [St
 
 : Core pseudo-predicates in lib::std::prelude
 
-The DML directives (`insert!`, `update!`, `delete!`) are covered in [DML]; multi-step effect programs are specified in `SEMANTICS/effect-algebra-law.md` (repository root).
+The DML directives (`insert!`, `update!`, `delete!`) are covered in [Data Manipulation Language (DML)](#data-manipulation-language-dml); multi-step effect programs in [Effects and Directives](#effects-and-directives).
 
 No explicit enlist needed -- these are available everywhere.
 
@@ -170,7 +170,7 @@ Built-in sigma predicates, universally available:
 track(*), +like(name, "A%"), +between(milliseconds, 180000, 240000)
 ```
 
-See [Standard Library Reference] for the complete list.
+The catalog call `std::predicates::(*)` lists the complete set.
 
 ### sys::* (Introspection) {.dqlh}
 
@@ -179,8 +179,8 @@ Metadata namespaces for system introspection:
 | Namespace | Contains |
 |-----------|----------|
 | `sys::ns` | Namespaces, enlisted relationships, activated entities |
-| `sys::entities` | Entities, types, references, resolutions |
-| `sys::cartridges` | Cartridges, source types, connections |
+| `sys::entities` | Entities, types, references |
+| `sys::cartridges` | Cartridges, languages, source types |
 | `sys::execution` | Compilations, recursion stack (diagnostics) |
 
 : System introspection namespaces
@@ -227,11 +227,12 @@ Loads a `.dql` file containing rules:
 consult!("analytics.dql", "lib::analytics")(*)
 ```
 
-The file contains rule definitions:
-```{.delightql .am}
+The file contains rule definitions. These are pre-grounded -- every table
+they read is qualified -- so they can be used as soon as they are loaded:
+```{.delightql .am file=analytics.dql}
 // analytics.dql
-long_tracks(*) :- track(*), milliseconds > 600000
-big_invoices(*) :- invoice(*), total > 20
+long_tracks(*) :- main.track(*), milliseconds > 600000
+big_invoices(*) :- main.invoice(*), total > 20
 ```
 
 Side effects:
@@ -243,13 +244,18 @@ Side effects:
 
 Rules are now accessible (qualified or via enlist):
 ```delightql
+consult!("analytics.dql", "lib::analytics")(*)
 lib::analytics.long_tracks(*)
 ```
+
+A groundable namespace is loaded the same way, but its rules refuse until
+`ground!` binds their free names (see [Grounding]).
 
 ### enlist!  --  Unqualified Access {.dqlh}
 
 Makes a namespace's entities available without qualification:
 ```delightql
+consult!("analytics.dql", "lib::analytics")(*)
 enlist!("lib::analytics")(*)
 
 // Now can write:
@@ -264,10 +270,20 @@ Enlisting doesn't load anything -- the namespace must already exist.
 
 Removes a namespace from enlisted scope:
 ```delightql
+consult!("analytics.dql", "lib::analytics")(*)
+enlist!("lib::analytics")(*)
+delist!("lib::analytics")(*)
+
+lib::analytics.long_tracks(*)       // still works (qualified)
+```
+
+The bare name is gone:
+```{.delightql .bad error=semantic/resolution/table}
+consult!("analytics.dql", "lib::analytics")(*)
+enlist!("lib::analytics")(*)
 delist!("lib::analytics")(*)
 
 long_tracks(*)                      // Error: not found
-lib::analytics.long_tracks(*)       // Still works (qualified)
 ```
 
 
@@ -278,8 +294,8 @@ Groundable namespaces have free variables -- references to tables that aren't de
 
 ### The Problem Again {.dqlh}
 
-```{.delightql .am}
-// In lib::analytics (groundable)
+```{.delightql .am file=tracks.dql}
+// tracks.dql, consulted into lib::analytics (groundable)
 long_tracks(*) :- track(*), milliseconds > 600000
 ```
 
@@ -290,7 +306,10 @@ long_tracks(*) :- track(*), milliseconds > 600000
 
 For a permanent binding, use `ground!`:
 ```delightql
+mount!("example.sqlite", "data::production")(*)
+consult!("tracks.dql", "lib::analytics")(*)
 ground!("data::production", "lib::analytics", "lib::analytics_prod")(*)
+lib::analytics_prod.long_tracks(*)
 ```
 
 All three arguments are required. The first two are namespace paths; the
@@ -322,8 +341,25 @@ More so than most of what we've discussed before:  **this is where actual SQL DD
 
 
 ### Imprinting syntax {.dqlh}
+
+`imprint!` creates exactly what the library's manifest lists. The manifest
+is an `imprinting` rule in the library's `_internal` companion namespace,
+naming each entity and whether it becomes a view or a table:
+
+```{.delightql .am file=schema.dql}
+// schema.dql
+long_tracks(*) :- track(*), milliseconds > 600000
+
+(~~ddl:"_internal"
+  imprinting(*) :- _(entity, materialization, extent @ "long_tracks", "view", "permanent")
+~~)
+```
+
 ```delightql
+mount!("example.sqlite", "data::production")(*)
+consult!("schema.dql", "lib::schema")(*)
 imprint!("lib::schema", "data::production")(*)
+data::production.long_tracks(*)
 ```
 
 Imprinting:
@@ -332,6 +368,8 @@ Imprinting:
 2. Generates DDL (`CREATE VIEW`, `CREATE TABLE`)
 3. Executes DDL on the target database
 4. Entities now exist permanently in the data namespace
+5. Consumes the source: `lib::schema` is vacated, and its definitions are
+   archived beside the target as `data::production::_0_blueprint`
 
 ### Grounding and Imprinting {.dqlh}
 

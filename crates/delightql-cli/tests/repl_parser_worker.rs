@@ -24,9 +24,9 @@ use delightql_cli::repl::worker::{
     read_frame, write_frame, WorkerRequest, WorkerResponse, WorkerResult,
 };
 
-/// The minimized input that once froze the parser worker: a pre-0.25.3
-/// Tree-sitter runtime took its version-cap exit before its end-of-input
-/// exit and looped in error recovery below the cooperative checkpoints.
+/// A minimized input whose parse must terminate: a Tree-sitter runtime
+/// that takes its version-cap exit before its end-of-input exit loops in
+/// error recovery below the cooperative checkpoints.
 /// The linked runtime orders those exits correctly, so this input ANSWERS;
 /// it is kept as that non-regression witness only. Containment is driven
 /// through the controller's stall seam, never through a grammar accident.
@@ -56,7 +56,6 @@ fn controller_with_policy(
         ReplParserBudgets::measured_defaults(),
         Arc::clone(&policy),
         db,
-        None,
     );
     (worker, policy)
 }
@@ -117,16 +116,9 @@ fn multiline_unicode_requests_answer() {
         well_formed(&worker, input).is_some(),
         "the wire must answer"
     );
-    match worker.probe(ReplParserOperation::SyntaxHighlight, input, None) {
-        ProbeOutcome::Answer(WorkerResult::Highlights { .. }) => {}
-        other => panic!(
-            "highlight must answer spans: {:?}",
-            matches!(other, ProbeOutcome::TimedOut)
-        ),
-    }
 }
 
-/// The historical trigger terminates on the linked runtime: the probe
+/// The toxic input terminates on the linked runtime: the probe
 /// ANSWERS a defective tree within the budget, no incident is written, and
 /// the worker that served it is the worker that serves the next request.
 /// This is the runtime-level fence for the end-of-input recovery defect;
@@ -182,7 +174,7 @@ fn a_stalled_request_is_contained_captured_and_survivable() {
     );
     assert!(matches!(outcome, ProbeOutcome::TimedOut));
 
-    // The evidence: exact input, a ruled containment spelling, the
+    // The evidence: exact input, a containment spelling, the
     // effective budget, and the build identities.
     let rows = incident_rows(&db);
     assert_eq!(rows.len(), 1);
@@ -421,7 +413,6 @@ fn a_timed_out_preflight_refuses_the_submission() {
         ReplParserBudgets::measured_defaults(),
         Arc::clone(state.config().editor_helper_policy()),
         state.repl_db.clone(),
-        None,
     ));
 
     let flag = std::sync::atomic::AtomicBool::new(false);
@@ -496,16 +487,10 @@ fn dropping_the_controller_leaves_no_worker_behind() {
 fn manual_off_takes_neutral_fallbacks_without_a_worker() {
     let (worker, policy) = controller_with_policy(None);
     policy.set_enabled(false);
-    for operation in [
-        ReplParserOperation::PromptWellFormed,
-        ReplParserOperation::SyntaxHighlight,
-        ReplParserOperation::ContinuationNavigation,
-    ] {
-        assert!(matches!(
-            worker.probe(operation, "users(*)", None),
-            ProbeOutcome::Disabled
-        ));
-    }
+    assert!(matches!(
+        worker.probe(ReplParserOperation::PromptWellFormed, "users(*)", None),
+        ProbeOutcome::Disabled
+    ));
     assert_eq!(worker.current_generation(), 0, "no worker was ever spawned");
     assert!(worker.current_worker_pid().is_none());
 
@@ -526,10 +511,9 @@ fn an_optional_worker_failure_trips_without_fabricating_evidence() {
         ReplParserBudgets::measured_defaults(),
         Arc::clone(&policy),
         Some(Arc::clone(&db)),
-        None,
     );
     assert!(matches!(
-        worker.probe(ReplParserOperation::SyntaxHighlight, "users(*)", None),
+        worker.probe(ReplParserOperation::PromptWellFormed, "users(*)", None),
         ProbeOutcome::Unavailable
     ));
     assert!(
@@ -542,7 +526,7 @@ fn an_optional_worker_failure_trips_without_fabricating_evidence() {
     );
     let (value, source) = option_row(&db, "editor_parser_helpers");
     assert_eq!(value, "false");
-    assert_eq!(source, "auto:syntax_highlight worker_failure");
+    assert_eq!(source, "auto:prompt_well_formed worker_failure");
 }
 
 /// A deterministic hanging optional probe: ONE incident, the breaker
@@ -555,11 +539,7 @@ fn a_tripped_breaker_projects_the_incident_reference_and_goes_quiet() {
     worker.hang_workers_for_tests();
 
     assert!(matches!(
-        worker.probe(
-            ReplParserOperation::ContinuationNavigation,
-            "users(*)",
-            None
-        ),
+        worker.probe(ReplParserOperation::PromptWellFormed, "users(*)", None),
         ProbeOutcome::TimedOut
     ));
     assert!(!policy.helpers_enabled());
@@ -567,15 +547,15 @@ fn a_tripped_breaker_projects_the_incident_reference_and_goes_quiet() {
     let (value, source) = option_row(&db, "editor_parser_helpers");
     assert_eq!(value, "false");
     assert!(
-        source.starts_with("auto:continuation_navigation timeout incident="),
+        source.starts_with("auto:prompt_well_formed timeout incident="),
         "the automatic source names the operation and the incident: {source}"
     );
 
-    // Redraw callbacks while disabled: quiet neutral fallbacks, no worker
-    // contact, no further evidence.
+    // Probes while disabled: quiet neutral fallbacks, no worker contact,
+    // no further evidence.
     for _ in 0..5 {
         assert!(matches!(
-            worker.probe(ReplParserOperation::SyntaxHighlight, "users(*)", None),
+            worker.probe(ReplParserOperation::PromptWellFormed, "users(*)", None),
             ProbeOutcome::Disabled
         ));
     }
@@ -627,7 +607,6 @@ fn preflight_still_crosses_and_fails_closed_with_helpers_off() {
         ReplParserBudgets::uniform(Duration::from_millis(100)),
         Arc::clone(state.config().editor_helper_policy()),
         state.repl_db.clone(),
-        None,
     ));
     worker.hang_workers_for_tests();
     state.parser_worker = Arc::clone(&worker);
@@ -797,7 +776,6 @@ fn an_unavailable_worker_refuses_the_submission_without_execution() {
         ReplParserBudgets::measured_defaults(),
         Arc::clone(state.config().editor_helper_policy()),
         state.repl_db.clone(),
-        None,
     ));
 
     let flag = std::sync::atomic::AtomicBool::new(false);
@@ -850,7 +828,6 @@ fn a_kill_incident_is_recorded_even_when_the_replacement_cannot_spawn() {
         ReplParserBudgets::measured_defaults(),
         ReplEditorHelperPolicy::new_enabled(),
         Some(Arc::clone(&db)),
-        None,
     );
     worker.hang_workers_for_tests();
 
@@ -934,7 +911,6 @@ fn marked_submission_timeouts_record_the_query_sequence_entrance() {
         ReplParserBudgets::uniform(Duration::ZERO),
         ReplEditorHelperPolicy::new_enabled(),
         Some(Arc::clone(&db)),
-        None,
     );
     let marked = format!("#!dql query-sequence\n{}", "users(*)\n".repeat(30_000));
     assert!(matches!(
@@ -963,7 +939,6 @@ fn marked_submission_timeouts_record_the_query_sequence_entrance() {
         ReplParserBudgets::measured_defaults(),
         ReplEditorHelperPolicy::new_enabled(),
         Some(Arc::clone(&db)),
-        None,
     );
     worker.hang_workers_for_tests();
     assert!(matches!(
@@ -1052,8 +1027,6 @@ fn the_worker_answers_every_operation_over_unshaped_input_without_dying() {
                 // and never a panic: an unshaped tree is a verdict.
                 match response.result {
                     WorkerResult::WellFormed { .. }
-                    | WorkerResult::Highlights { .. }
-                    | WorkerResult::Continuations { .. }
                     | WorkerResult::Preflight { .. }
                     | WorkerResult::Cancelled { .. } => {}
                     WorkerResult::Panicked { message, location } => panic!(
@@ -1088,7 +1061,6 @@ fn a_worker_panic_is_forwarded_recorded_and_the_worker_survives() {
         ReplParserBudgets::measured_defaults(),
         Arc::clone(state.config().editor_helper_policy()),
         Some(Arc::clone(&db)),
-        None,
     ));
     worker.panic_workers_for_tests();
     state.parser_worker = Arc::clone(&worker);

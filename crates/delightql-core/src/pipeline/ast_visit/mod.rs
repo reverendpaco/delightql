@@ -8,28 +8,26 @@
 //! single-phase tree (`&Node<P>`) and lets a caller INSPECT or COLLECT without
 //! rebuilding. The default walk encodes the AST's COMPLETE structural recursion
 //! ONCE, mirroring `walk_transform_*` edge-for-edge, in the same canonical
-//! order. This is the durable whole-tree closure that INDUCTIVE-TRAVERSAL-PLAN
-//! §4 mandates the analysis layer share.
+//! order. This is the durable whole-tree closure the analysis layer shares.
 //!
-//! # Two distinct axes of caller control (PLAN §4; INVENTORY §5)
+//! # Two distinct axes of caller control
 //!
 //! 1. **Boundary / descent** — every `enter_*` hook returns a [`Descent`]:
 //!    - [`Descent::Continue`] — descend into this node's children (default);
 //!    - [`Descent::SkipSubtree`] — the caller handled this node; do NOT descend
 //!      its children, and do NOT call its `exit_*` hook (the node is treated as
 //!      fully handled). This is how a scope-local caller draws a boundary at a
-//!      nested subquery (INVENTORY §5 finding 1), or any caller prunes CTE
-//!      bodies / consulted-view bodies / operator-arg subqueries / HO args
-//!      (findings 4–8, 10);
-//!    - [`Descent::Break`] — stop the ENTIRE walk immediately (finding 12).
+//!      nested subquery, or any caller prunes CTE
+//!      bodies / consulted-view bodies / operator-arg subqueries / HO args;
+//!    - [`Descent::Break`] — stop the ENTIRE walk immediately.
 //! 2. **Order** — paired `enter_*` (pre-order) / `exit_*` (post-order) hooks on
 //!    the SAME canonical walk. Directive-demand order is semantically
-//!    load-bearing (finding 11), so enter/exit is REQUIRED, not optional.
+//!    load-bearing, so enter/exit is REQUIRED, not optional.
 //!
 //! Hooks carry caller state as struct fields on the implementor (exactly as the
 //! `AstTransform` consumers hold their accumulator), may COLLECT into that
 //! state, and may FAIL: every hook returns `Result<Descent>`, and an `Err`
-//! short-circuits the walk via `?` (finding 13).
+//! short-circuits the walk via `?`.
 //!
 //! # Relationship to `walk_transform_*`
 //!
@@ -37,16 +35,13 @@
 //! a bag operation's correlation predicate. The `WithCfes.cfes`
 //! bodies are NOT auto-descended (they live in a non-phase-parameterized,
 //! Unresolved-pinned side structure the generic walk cannot type); a caller
-//! that wants a CFE body walks it by ROOTING a fresh visit at the body, which
-//! is exactly the W12 `collect_function_refs` pattern.
+//! that wants a CFE body walks it by ROOTING a fresh visit at the body.
 //!
-//! # `AstVisitMut` is deliberately NOT built here
+//! # No mutable visitor is built here
 //!
-//! Phase A did not demand an in-place mutable visitor (ruling R-I5): owned
-//! same-phase rewrites ride `AstTransform<P, P>`, whose recursion is already
-//! written. The one genuinely-mutable analysis case — the W8/W9 tree-group
-//! naming walk (`_tg_N` assignment) — is DEFERRED to Phase D's decision, not
-//! forced into a third recursion scheme now.
+//! Owned same-phase rewrites ride `AstTransform<P, P>`, whose recursion is
+//! already written; an in-place mutable visitor would be a third recursion
+//! scheme.
 
 use crate::error::Result;
 use crate::pipeline::asts::core::expressions::functions::{
@@ -75,7 +70,7 @@ use crate::pipeline::asts::core::{
 /// This is the non-consuming analogue of `ast_transform::FoldAction`, but where
 /// `FoldAction` chooses between re-descending or replacing a rebuilt node,
 /// `Descent` chooses a BOUNDARY (`SkipSubtree`) or early exit (`Break`) — the
-/// two axes INVENTORY §5 shows the whole-tree analyses actually need.
+/// two axes the whole-tree analyses actually need.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Descent {
     /// Descend into this node's children (the default).
@@ -240,8 +235,7 @@ pub fn walk_visit_query<P: Phase, F: AstVisit<P> + ?Sized>(
     // `cfes` bodies live in a non-phase-parameterized, Unresolved-pinned side
     // structure the generic walk cannot type — mirror walk_transform_query
     // (which carries `cfes` through the phase door) and descend the bindings
-    // and the body. A caller wanting a CFE body roots a fresh visit at it
-    // (the W12 pattern).
+    // and the body. A caller wanting a CFE body roots a fresh visit at it.
     for c in query.ctes() {
         child!(walk_visit_cte_binding(v, c));
     }
@@ -562,6 +556,9 @@ pub fn walk_visit_function<P: Phase, F: AstVisit<P> + ?Sized>(
         crate::pipeline::asts::core::FunctionApplication::Infix(infix) => {
             child!(walk_visit_domain(v, &infix.left));
             child!(walk_visit_domain(v, &infix.right));
+        }
+        crate::pipeline::asts::core::FunctionApplication::Negation(negation) => {
+            child!(walk_visit_domain(v, &negation.operand));
         }
         crate::pipeline::asts::core::FunctionApplication::Template(template) => {
             for p in template.parts() {

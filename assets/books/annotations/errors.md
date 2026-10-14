@@ -4,15 +4,17 @@ Error assertions verify that a query fails compilation or resolution
 with a specific error. They use a separate annotation with the reserved
 name `error`:
 
-```delightql
+```text
 (~~error://uri/path ~~)
 ```
 
 The URI identifies the expected error category using a hierarchical
 path. The pipeline attempts to compile the query; if compilation
-fails and the actual error matches the URI, the assertion passes.
+fails and the actual error matches the URI, the assertion passes: the
+statement returns no rows. A statement that compiles anyway is refused
+(`runtime/expectation`).
 
-```delightql
+```{.delightql .empty}
 // should fail: table does not exist
 nonexistent_table(*) (~~error://semantic/resolution/table ~~)
 
@@ -25,7 +27,7 @@ invoice(*), total in (1,2,3) (~~error://semantic ~~)
 
 A bare error annotation with no URI matches any error:
 
-```delightql
+```{.delightql .empty}
 // should fail with some error, don't care which
 bad_query(*) (~~error ~~)
 ```
@@ -69,7 +71,7 @@ documentation, tooling, and diagnostics.
 Error assertions and data assertions can appear in the same file,
 documenting both correct and incorrect forms:
 
-```delightql
+```{.delightql .empty}
 // correct: an ordinary assertion effect checks the established relation
 invoice(*), total > 0
   !> assert!(exists(*), "a positive-total row exists")(*)

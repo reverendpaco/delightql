@@ -1,6 +1,9 @@
 [package]
 name = "delightql-cabi"
-version.workspace = true
+# The component's own version: release.toml names it, and the release check
+# refuses when the two disagree (it cannot inherit the workspace's: each
+# component bumps on its own).
+version = "0.1.0"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -16,6 +19,7 @@ delightql-protocol = { path = "../delightql-protocol" }
 delightql-types = { path = "../delightql-types" }
 delightql-backends = { path = "../delightql-backends", default-features = false, features = ["sqlite"] }
 delightql-sqlite-relay = { path = "../delightql-sqlite-relay" }
+delightql-fatboy-relay = { path = "../delightql-fatboy-relay" }
 rusqlite.workspace = true
 stacksafe = "1"
 tree-sitter.workspace = true

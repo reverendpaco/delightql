@@ -21,10 +21,10 @@ pub struct CliConnectionFactory;
 impl delightql_core::api::ConnectionFactory for CliConnectionFactory {
     fn create(&self, uri: &str) -> std::result::Result<CreatedConnection, DelightQLError> {
         // A `#schema` fragment is a client-side locator; strip it so the
-        // engine only ever sees the base resource (Phase B). This API-level
+        // engine only ever sees the base resource. This API-level
         // door does not carry a schema (CreatedConnection has no such field);
         // schema threading rides the types-level `create` used by mount!.
-        let (base, _schema) = crate::connection::split_schema_fragment(uri);
+        let (base, _schema) = delightql_fatboy_relay::split_schema_fragment(uri);
         let uri = base.as_str();
         let conn_mgr = ConnectionManager::new_file(uri)?;
         let handler = make_handler(&conn_mgr)?;
@@ -47,12 +47,7 @@ impl delightql_core::api::ConnectionFactory for CliConnectionFactory {
                         Box::new(SisoParty::new(db_conn.clone())) as Box<dyn Handler + Send>
                     })
                 }
-                ConnectionManager::Fatboy(mgr) => {
-                    // Fresh handler = fresh socket = fresh foreign-engine
-                    // session (mirrors the protocol's connection scoping).
-                    let mgr = mgr.clone();
-                    Box::new(move || mgr.new_remote_handler())
-                }
+                ConnectionManager::Fatboy(mgr) => return Err(adapter_is_mounted(&mgr.profile)),
             };
 
         Ok(CreatedConnection {
@@ -71,9 +66,9 @@ impl delightql_types::ConnectionFactory for CliConnectionFactory {
         &self,
         uri: &str,
     ) -> std::result::Result<delightql_types::ConnectionComponents, DelightQLError> {
-        // Phase B: strip the client-side `#schema` fragment before the base
+        // Strip the client-side `#schema` fragment before the base
         // reaches the engine (libpq / the DuckDB adapter never see it).
-        let (base, schema) = crate::connection::split_schema_fragment(uri);
+        let (base, schema) = delightql_fatboy_relay::split_schema_fragment(uri);
         let conn_mgr = ConnectionManager::new_file(&base)?;
 
         let connection = conn_mgr.get_database_connection();
@@ -83,16 +78,16 @@ impl delightql_types::ConnectionFactory for CliConnectionFactory {
         Ok(components)
     }
 
-    /// `mount_tree!`'s enumeration half (Phase C): open ONE connection and
+    /// `mount_tree!`'s enumeration half: open ONE connection and
     /// return one components per persistent schema, all sharing that
-    /// connection (R-S1). Delegates to the fatboy path; SQLite/siso refuse.
+    /// connection. Delegates to the fatboy path; SQLite/siso refuse.
     fn create_tree(
         &self,
         uri: &str,
     ) -> std::result::Result<Vec<(String, delightql_types::ConnectionComponents)>, DelightQLError>
     {
         // A fragment is meaningless here — mount_tree! mounts EVERY schema.
-        let (base, schema) = crate::connection::split_schema_fragment(uri);
+        let (base, schema) = delightql_fatboy_relay::split_schema_fragment(uri);
         let locator = |message: &str| -> DelightQLError {
             Mount::Locator {
                 message: message.to_string(),
@@ -108,7 +103,7 @@ impl delightql_types::ConnectionFactory for CliConnectionFactory {
         let conn_mgr = ConnectionManager::new_file(&base)?;
         match &conn_mgr {
             ConnectionManager::Fatboy(mgr) => {
-                crate::fatboy_exec::create_fatboy_tree_components(mgr)
+                delightql_fatboy_relay::create_fatboy_tree_components(mgr)
             }
             ConnectionManager::SQLite(_) => Err(locator(
                 "SQLite has no schemas; use mount! (mount_tree! is for \
@@ -120,6 +115,20 @@ impl delightql_types::ConnectionFactory for CliConnectionFactory {
             )),
         }
     }
+}
+
+/// An adapter is mounted (`mount!`), never opened as a session's primary:
+/// a handler of its own would be a second adapter child, a second engine
+/// session beside the one its connection's statements, brackets and TEMP
+/// objects use.
+fn adapter_is_mounted(profile: &str) -> DelightQLError {
+    Mount::Locator {
+        message: format!(
+            "a {profile} resource is mounted, never opened as the session's primary \
+             connection: mount! it (as \"main\" to make it the default namespace)"
+        ),
+    }
+    .into()
 }
 
 /// Create a `Box<dyn Handler>` from a ConnectionManager.
@@ -134,9 +143,7 @@ pub fn make_handler(
             let db_conn = conn_mgr.get_database_connection();
             Ok(Box::new(SisoParty::new(db_conn)))
         }
-        // The engine's own protocol terms forward verbatim to the fatboy —
-        // the relay's backend-facing side (FATBOY plan, step 4).
-        ConnectionManager::Fatboy(mgr) => Ok(mgr.new_remote_handler()),
+        ConnectionManager::Fatboy(mgr) => Err(adapter_is_mounted(&mgr.profile)),
         ConnectionManager::SQLite(sqlite_conn) => {
             let arc = sqlite_conn.get_connection_arc();
             Ok(Box::new(SqlParty::new(arc)))
@@ -167,7 +174,7 @@ fn make_introspector_and_type(
             Ok((introspector, mgr.profile_name().to_string()))
         }
         ConnectionManager::Fatboy(mgr) => {
-            let introspector = Box::new(crate::fatboy_exec::FatboyIntrospector::new(mgr.clone()));
+            let introspector = Box::new(delightql_fatboy_relay::FatboyIntrospector::new(mgr.clone()));
             Ok((introspector, mgr.profile.clone()))
         }
     }

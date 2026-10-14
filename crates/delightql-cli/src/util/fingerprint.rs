@@ -18,7 +18,7 @@ pub struct Fingerprint {
     pub dbhash: &'static str,
     /// The data digest: rows only, the value `-f hash` prints.
     pub datahash: String,
-    /// The table digest: heading and rows, the value `-f totalhash` prints.
+    /// The table digest: heading and rows.
     pub tablehash: String,
     pub dimensions: String,
     pub totalhash: String,

@@ -3,7 +3,7 @@
 //! Definition instances. An application's actuals are elaborated once, in
 //! the caller; the definition's clauses are then elaborated in the
 //! definition's own declaration environment with each formal bound to its
-//! actual, before the application node exists (W5 #3, #5). Every
+//! actual, before the application node exists. Every
 //! application is its own instance. The one place instance identity
 //! decides anything is a self-reference inside the definition being built,
 //! judged by the semantic identity of its actuals (recursion-contract-law,
@@ -41,7 +41,7 @@ pub(super) struct Definition {
     /// Instance frames the body sees: those open where it was declared.
     frames: usize,
     horizon: Option<LexicalHorizon>,
-    /// Index of the catalog declaration world in `Elaborator::worlds`.
+    /// Index of the catalog declaration standpoint in `Elaborator::sites`.
     pub(super) world: Option<usize>,
     /// Per clause, a fact clause's rows' heading offers (none for a stacked
     /// fact, whose header names its positions); `None` for a rule clause.
@@ -160,13 +160,9 @@ impl Elaborator<'_, '_> {
         alias: Option<Name>,
     ) -> Result<Term, Refusal> {
         let (name, qualifier) = self.input.callee_name(&call.callee);
-        // An engine route `main/f(…)` names the engine's own table function,
-        // and `sys::target.f(…)` the target provider's, past any DQL identity
-        // of the name (THE TARGET SURFACE IS OPEN, step 4).
+        // `sys::target.f(…)` names the target provider's table function, past
+        // any DQL identity of the name (THE TARGET SURFACE IS OPEN).
         if let Some(q) = &qualifier {
-            if self.input.callee_engine_routed(&call.callee) {
-                return self.function_term(call, access, merge, alias, TargetCallee::Engine(q.clone()));
-            }
             if matches!(self.judge(&name, Some(q))?, crate::pipeline::middle::select::Referred::Provider) {
                 return self.function_term(call, access, merge, alias, TargetCallee::Provider);
             }
@@ -473,7 +469,7 @@ impl Elaborator<'_, '_> {
     /// declared with a column pattern lift into one row of it. A rule
     /// designator's configured values resolve against the construction rows:
     /// the relation landed at the call, which then carries each configured
-    /// value as a passenger born over its row (FN.48, W5 #13).
+    /// value as a passenger born over its row (FN.48).
     pub(super) fn actuals(
         &mut self,
         entity: &str,
@@ -1142,7 +1138,7 @@ impl Elaborator<'_, '_> {
                             ))
                         }
                         // A value no construction row carries is evaluated
-                        // at each spend: no once-only promise (FN.48, U7).
+                        // at each spend: no once-only promise (FN.48).
                         _ => Actual::Value(expr),
                     }
                 }
@@ -1259,6 +1255,7 @@ impl Elaborator<'_, '_> {
                 .iter()
                 .filter(|b| b.stands_in)
                 .flat_map(|b| b.actuals.iter().cloned())
+                .chain(self.declaring.map(Actual::Value))
                 .collect();
             match reentry(&self.b, &self.building[at].actuals, &actuals, &open) {
                 Reentry::Widened => return Err(refuse::parameter_widening(&definition.display)),
@@ -1593,6 +1590,7 @@ impl Elaborator<'_, '_> {
     ) -> Result<(Option<TruthId>, RelId), Refusal> {
         let (guard, frame, query) = self.clause_frame(definition, clause, actuals)?;
         let items = &clause.head.items;
+        Self::head_reaches(&definition.name, items, &query.body)?;
         let body = self.within_definition(definition, frame, |e| {
             let body = e.query(&query)?;
             e.head(body, items)
@@ -1670,26 +1668,32 @@ impl Elaborator<'_, '_> {
         if params.is_empty() {
             return Ok(Vec::new());
         }
+        let values = self.declaration_values(params.len())?;
         let null = self.b.constant(LiteralValue::Null);
-        let anon = |n: usize| -> Vec<crate::pipeline::middle::core::node::rel::HeaderSpec> {
-            (0..n).map(|_| crate::pipeline::middle::core::node::rel::HeaderSpec::Anon).collect()
-        };
-        let shape = self.b.lit(anon(params.len()), vec![vec![null; params.len()]], false, &self.switches)?;
-        let row = self.b.declaration_row(shape);
         let mut actuals = Vec::with_capacity(params.len());
-        for (i, param) in params.iter().enumerate() {
+        for (param, value) in params.iter().zip(values) {
             actuals.push(match param {
                 HoParam::Relation { cols, .. } => {
                     let width = cols.listed().map_or(0, <[facade::HeadItem]>::len);
-                    let rel = self.b.lit(anon(width), vec![vec![null; width]], false, &self.switches)?;
+                    let rel = self.b.lit(declaration_heading(width), vec![vec![null; width]], false, &self.switches)?;
                     Actual::Relation { rel, landed: false }
                 }
-                HoParam::Scalar { .. } | HoParam::Ground { .. } | HoParam::Rule { .. } => {
-                    Actual::Value(self.b.col(row, i as u16))
-                }
+                HoParam::Scalar { .. } | HoParam::Ground { .. } | HoParam::Rule { .. } => Actual::Value(value),
             });
         }
         Ok(actuals)
+    }
+
+    /// `width` stand-in values where a definition is declared: the columns
+    /// of one declaration row, which no use supplies.
+    pub(super) fn declaration_values(&mut self, width: usize) -> Result<Vec<ExprId>, Refusal> {
+        if width == 0 {
+            return Ok(Vec::new());
+        }
+        let null = self.b.constant(LiteralValue::Null);
+        let shape = self.b.lit(declaration_heading(width), vec![vec![null; width]], false, &self.switches)?;
+        let row = self.b.declaration_row(shape);
+        Ok((0..width).map(|i| self.b.col(row, i as u16)).collect())
     }
 
     /// CLAUSE AGREEMENT where a family holding facts is declared, by the one
@@ -1768,6 +1772,7 @@ impl Elaborator<'_, '_> {
             let Ok((_, frame, query)) = self.clause_frame(definition, clause, actuals) else {
                 continue;
             };
+            Self::head_reaches(&definition.name, items, &query.body)?;
             self.within_definition(definition, frame, |e| match e.query(&query) {
                 Ok(body) => e.head(body, items).map(|_| ()),
                 Err(_) => Ok(()),
@@ -1898,20 +1903,64 @@ impl Elaborator<'_, '_> {
         }
     }
 
-    fn truth_rule(
+    fn truth_rule(&mut self, definition: Definition, arguments: &[ExprId], consumer: Consumer) -> Result<SigmaProof, Refusal> {
+        self.truth_instance(definition, arguments, consumer, false)
+    }
+
+    /// A truth rule read where it is declared (`Self::read_declared`). Each
+    /// formal stands in as a column of one declaration row.
+    pub(super) fn declared_truth(&mut self, definition: Definition) -> Result<(), Refusal> {
+        let width = definition.clauses.first().map_or(0, |clause| clause.params().len());
+        let arguments = self.declaration_values(width)?;
+        self.read_declared(|e| e.truth_instance(definition, &arguments, Consumer::Filter, true).map(|_| ()))
+    }
+
+    /// A value or truth definition read where it is declared (A BODY IS
+    /// JUDGED WHERE IT IS DECLARED), by `read`, for its self-reference
+    /// alone: what its body reads is judged at its uses. Each part of the
+    /// body only a use can read stands in as one more declaration value
+    /// (`Self::declared_part`) and what it holds is read past it
+    /// (`Self::read_unread`), so every call and citation the body writes is
+    /// read, but one that a binding no definition has made would decide is
+    /// a call at all (`unread`).
+    pub(super) fn read_declared(&mut self, read: impl FnOnce(&mut Self) -> Result<(), Refusal>) -> Result<(), Refusal> {
+        let [stand_in] = self.declaration_values(1)?[..] else {
+            return Err(refuse::elaboration_contract("a declaration stand-in that is not one value"));
+        };
+        let outer = self.declaring.replace(stand_in);
+        let read_parts = self.read_parts.len();
+        let read = read(self);
+        self.read_parts.truncate(read_parts);
+        self.declaring = outer;
+        match read {
+            Err(error) if refuse::is_self_reference(&error) => Err(error),
+            Ok(()) | Err(_) => Ok(()),
+        }
+    }
+
+    /// One instance of a truth rule over `arguments`: a citation's, or
+    /// (`stands_in`) the stand-ins of the rule's declaration.
+    fn truth_instance(
         &mut self,
         mut definition: Definition,
         arguments: &[ExprId],
         consumer: Consumer,
+        stands_in: bool,
     ) -> Result<SigmaProof, Refusal> {
         self.reentry(&definition.key, &definition.display)?;
+        // Stand-ins are what a citation supplies: the re-entry judgment
+        // reads them as undecided, never as nodes the instance made.
+        let actuals = match stands_in {
+            true => arguments.iter().map(|argument| Actual::Value(*argument)).collect(),
+            false => Vec::new(),
+        };
         self.building.push(Building {
             definition: definition.key.clone(),
             display: definition.display.clone(),
             local: definition.world.is_none(),
             form: Form::Truth,
-            actuals: Vec::new(),
-            stands_in: false,
+            actuals,
+            stands_in,
             frontier: None,
         });
         let result = self.truth_rule_clauses(&mut definition, arguments, consumer);
@@ -1939,37 +1988,52 @@ impl Elaborator<'_, '_> {
         }
         let mut truths = Vec::with_capacity(clauses.len());
         for clause in &clauses {
-            let params = clause.params();
-            if params.len() != arguments.len() {
-                return Err(refuse::sigma_arity(&definition.display, params.len(), arguments.len()));
-            }
-            let mut named = Vec::with_capacity(params.len());
-            for (param, argument) in params.iter().zip(arguments) {
-                match param {
-                    HoParam::Scalar { name, guard: None, .. } => named.push((name.clone(), *argument)),
-                    HoParam::Scalar { guard: Some(_), .. }
-                    | HoParam::Relation { .. }
-                    | HoParam::Rule { .. }
-                    | HoParam::Ground { .. } => {
-                        return Err(refuse::outside("a truth rule formal that is not a plain value"))
-                    }
-                }
-            }
-            let DdlBody::Truth(truth) = &clause.body else {
-                return Err(refuse::outside("a truth rule clause whose body is not a truth"));
-            };
-            let truth = truth.clone();
-            let frame = Frame {
-                marked: None,
-                values: Vec::new(),
-                relations: Vec::new(),
-                named,
-                rules: Vec::new(),
-                ..Frame::default()
-            };
-            truths.push(self.within_definition(definition, frame, |e| e.truth(&truth, consumer))?);
+            let truth = self.declared_part(
+                super::unread::Part::Clause(clause),
+                |e| e.truth_rule_clause(definition, clause, arguments, consumer),
+                |e, _| Ok(e.b.and(Vec::new())),
+            )?;
+            truths.push(truth);
         }
         Ok(truths)
+    }
+
+    fn truth_rule_clause(
+        &mut self,
+        definition: &mut Definition,
+        clause: &Clause,
+        arguments: &[ExprId],
+        consumer: Consumer,
+    ) -> Result<TruthId, Refusal> {
+        let params = clause.params();
+        if params.len() != arguments.len() {
+            return Err(refuse::sigma_arity(&definition.display, params.len(), arguments.len()));
+        }
+        let mut named = Vec::with_capacity(params.len());
+        for (param, argument) in params.iter().zip(arguments) {
+            match param {
+                HoParam::Scalar { name, guard: None, .. } => named.push((name.clone(), *argument)),
+                HoParam::Scalar { guard: Some(_), .. }
+                | HoParam::Relation { .. }
+                | HoParam::Rule { .. }
+                | HoParam::Ground { .. } => {
+                    return Err(refuse::outside("a truth rule formal that is not a plain value"))
+                }
+            }
+        }
+        let DdlBody::Truth(truth) = &clause.body else {
+            return Err(refuse::outside("a truth rule clause whose body is not a truth"));
+        };
+        let truth = truth.clone();
+        let frame = Frame {
+            marked: None,
+            values: Vec::new(),
+            relations: Vec::new(),
+            named,
+            rules: Vec::new(),
+            ..Frame::default()
+        };
+        self.within_definition(definition, frame, |e| e.truth(&truth, consumer))
     }
 
     /// The self-reference of the definition built at `at`: its frontier,
@@ -2140,6 +2204,12 @@ fn configured_from_rows(arena: &impl crate::pipeline::middle::core::graph::Arena
         Actual::Rule(_) => configured_from_rows(arena, c),
         Actual::Relation { .. } => false,
     })
+}
+
+/// The heading of a stand-in relation where a definition is declared:
+/// `width` unnamed columns.
+fn declaration_heading(width: usize) -> Vec<crate::pipeline::middle::core::node::rel::HeaderSpec> {
+    (0..width).map(|_| crate::pipeline::middle::core::node::rel::HeaderSpec::Anon).collect()
 }
 
 /// A designator's configured prefix member as written.

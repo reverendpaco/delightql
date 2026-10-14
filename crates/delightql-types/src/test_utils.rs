@@ -49,8 +49,8 @@
 //!     None,
 //!     "users",
 //!     vec![
-//!         ColumnInfo { name: "id".to_string(), nullable: false, position: 0 },
-//!         ColumnInfo { name: "name".to_string(), nullable: true, position: 1 },
+//!         ColumnInfo { name: "id".into(), nullable: false, position: 0, declared_type: None, interior: false },
+//!         ColumnInfo { name: "name".into(), nullable: true, position: 1, declared_type: None, interior: false },
 //!     ],
 //! );
 //!
@@ -74,29 +74,6 @@
 //! // Query will fail with configured error
 //! let result = conn.query_row_values("SELECT * FROM missing_table", &[]);
 //! assert!(result.is_err());
-//! ```
-//!
-//! ## Combined Example: Testing Query Compiler
-//!
-//! This shows how mocks enable testing without a real database:
-//!
-//! ```ignore
-//! // In your test:
-//! let conn = Arc::new(Mutex::new(MockDatabaseConnection::new()));
-//! let schema = Box::new(MockSchemaProvider::new());
-//!
-//! // Configure mock schema
-//! schema.add_table(None, "users", vec![
-//!     ColumnInfo { name: "id".to_string(), nullable: false, position: 0 },
-//!     ColumnInfo { name: "email".to_string(), nullable: true, position: 1 },
-//! ]);
-//!
-//! // Create system with mocks (no real database!)
-//! let system = DelightQLSystem::new_with_schema(conn, schema)?;
-//!
-//! // Test compilation
-//! let sql = system.compile("users(id, email)")?;
-//! assert_eq!(sql, "SELECT id, email FROM users");
 //! ```
 
 use crate::db_traits::{DatabaseConnection, DbValue, Row};
@@ -379,10 +356,10 @@ impl MockSchemaProvider {
     ///
     /// # Example
     /// ```ignore
-    /// let mut schema = MockSchemaProvider::new();
+    /// let schema = MockSchemaProvider::new();
     /// schema.add_table(None, "users", vec![
-    ///     SchemaColumnInfo { name: "id".to_string(), nullable: false, position: 0 },
-    ///     SchemaColumnInfo { name: "name".to_string(), nullable: true, position: 1 },
+    ///     SchemaColumnInfo { name: "id".into(), nullable: false, position: 0, declared_type: None, interior: false },
+    ///     SchemaColumnInfo { name: "name".into(), nullable: true, position: 1, declared_type: None, interior: false },
     /// ]);
     /// ```
     pub fn add_table(

@@ -49,7 +49,6 @@ pub fn derive_to_lispy(input: TokenStream) -> TokenStream {
 
     let implementation = match &input.data {
         Data::Enum(data_enum) => {
-            // Generate match arms for each variant
             let match_arms = data_enum.variants.iter().map(|variant| {
                 let variant_name = &variant.ident;
                 
@@ -90,14 +89,12 @@ pub fn derive_to_lispy(input: TokenStream) -> TokenStream {
                     Fields::Unnamed(fields) => {
                         // Tuple-like variant: Query::Relational(expr)
                         if fields.unnamed.len() == 1 {
-                            // Single field - common case
                             quote! {
                                 Self::#variant_name(inner) => {
                                     format!("({} {})", #lispy_name, inner.to_lispy())
                                 },
                             }
                         } else {
-                            // Multiple fields
                             let field_names: Vec<_> = (0..fields.unnamed.len())
                                 .map(|i| syn::Ident::new(&format!("field_{}", i), proc_macro2::Span::call_site()))
                                 .collect();
@@ -114,7 +111,6 @@ pub fn derive_to_lispy(input: TokenStream) -> TokenStream {
                         }
                     }
                     Fields::Unit => {
-                        // Unit variant: Option::None
                         quote! {
                             Self::#variant_name => format!("({})", #lispy_name),
                         }
@@ -133,13 +129,11 @@ pub fn derive_to_lispy(input: TokenStream) -> TokenStream {
             }
         }
         Data::Struct(data_struct) => {
-            // Get struct's lispy name
             let lispy_name =
                 get_lispy_name(&input.attrs).unwrap_or_else(|| camel_to_snake(&name.to_string()));
 
             match &data_struct.fields {
                 Fields::Named(fields) => {
-                    // Regular struct with named fields
                     let field_names: Vec<_> = fields.named.iter().map(|f| &f.ident).collect();
 
                     if field_names.is_empty() {
@@ -151,7 +145,6 @@ pub fn derive_to_lispy(input: TokenStream) -> TokenStream {
                             }
                         }
                     } else {
-                        // Format each field as (field_name value)
                         quote! {
                             impl #impl_generics ToLispy for #name #ty_generics #where_clause {
                                 fn to_lispy(&self) -> String {
@@ -167,7 +160,6 @@ pub fn derive_to_lispy(input: TokenStream) -> TokenStream {
                     }
                 }
                 Fields::Unnamed(_) => {
-                    // Tuple struct - not common in ASTs
                     quote! {
                         impl #impl_generics ToLispy for #name #ty_generics #where_clause {
                             fn to_lispy(&self) -> String {
@@ -177,7 +169,6 @@ pub fn derive_to_lispy(input: TokenStream) -> TokenStream {
                     }
                 }
                 Fields::Unit => {
-                    // Unit struct
                     quote! {
                         impl #impl_generics ToLispy for #name #ty_generics #where_clause {
                             fn to_lispy(&self) -> String {

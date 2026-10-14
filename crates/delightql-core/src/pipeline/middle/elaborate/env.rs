@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! Reference binding (W5 #2): what a name, qualified name or ordinal
+//! Reference binding: what a name, qualified name or ordinal
 //! denotes, decided against the scopes open at its position, innermost
 //! first. The answer is the reference's own value node; nothing records it
 //! beside the graph.
@@ -28,7 +28,7 @@ pub(super) enum Address<'a> {
 }
 
 impl Elaborator<'_, '_> {
-    /// What a column reference denotes at its position (W5 #2): the one
+    /// What a column reference denotes at its position: the one
     /// entry every reference position resolves through — projection and
     /// stage items, slots, conditions, keys, cover targets, arguments,
     /// actuals and configured values.
@@ -369,7 +369,8 @@ impl Elaborator<'_, '_> {
 
     /// A configured value's reference: the one position of the innermost
     /// scope that carries its passenger. None carrying it means a reduction
-    /// dropped its construction rows (O-OCC-8, today's refusal).
+    /// dropped its construction rows (the refusal behind the `LineageDrop`
+    /// switch).
     pub(super) fn resolve_passenger(
         &mut self,
         passenger: crate::pipeline::middle::core::ids::PassengerId,

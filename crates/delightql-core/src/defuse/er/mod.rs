@@ -105,7 +105,7 @@ fn term_read(spelling: &str) -> Option<ast_unresolved::Chain> {
 }
 
 /// Whether a chain is one named relation read standing alone: unaliased,
-/// unmarked, neither a mutation target nor a passthrough. What a term's
+/// unmarked, and no mutation target. What a term's
 /// read is, and what a body's read of a term must be before its spelling
 /// is compared — the alias and the mark stand outside the read's bytes.
 pub(super) fn is_bare_read(body: &ast_unresolved::Chain) -> bool {
@@ -115,7 +115,6 @@ pub(super) fn is_bare_read(body: &ast_unresolved::Chain) -> bool {
             mention: ast_unresolved::GroundMention::Named {
                 alias: None,
                 mutation_target: false,
-                passthrough: false,
                 ..
             },
         }) | Some(ast_unresolved::Relation::InnerRelation {

@@ -34,9 +34,6 @@ pub(crate) struct Key {
 /// The directory a relative file path is resolved against.
 pub const BASE_DIRECTORY: &str = "base_directory";
 
-/// The SQL dialect every compilation emits.
-pub const DIALECT: &str = "dialect";
-
 /// Every key core reads. A key not declared here is refused at boot.
 pub(crate) const KEYS: &[Key] = &[
     Key {
@@ -48,19 +45,7 @@ pub(crate) const KEYS: &[Key] = &[
                   has no filesystem, and a relative path refuses.",
         check: absolute_directory,
     },
-    // Not required: core has an answer of its own, the dialect of the
-    // connection each query routes to. Not nullable: stating none would be a
-    // second spelling of leaving the key out.
-    Key {
-        name: DIALECT,
-        required: false,
-        nullable: false,
-        session: false,
-        summary: "The SQL dialect every compilation emits, over the dialect of the \
-                  connection a query routes to. Unstated: each query takes its \
-                  connection's dialect.",
-        check: known_dialect,
-    },
+
 ];
 
 fn absolute_directory(value: &str) -> std::result::Result<(), String> {
@@ -68,15 +53,6 @@ fn absolute_directory(value: &str) -> std::result::Result<(), String> {
         Ok(())
     } else {
         Err(format!("'{value}' is not an absolute path"))
-    }
-}
-
-fn known_dialect(value: &str) -> std::result::Result<(), String> {
-    match crate::pipeline::generator::SqlDialect::from_family_name(value) {
-        Some(_) => Ok(()),
-        None => Err(format!(
-            "'{value}' is not a dialect (sqlite, postgres, mysql, sqlserver, duckdb)"
-        )),
     }
 }
 
@@ -213,27 +189,6 @@ pub(crate) fn in_force(conn: &Connection, key: &str) -> Result<Option<Option<Str
             Runtime::catalog("Failed to read a setting", e.to_string())
         })?)),
         None => Ok(None),
-    }
-}
-
-/// The dialect the host stated, if it stated one.
-pub(crate) fn stated_dialect(
-    conn: &Connection,
-) -> Result<Option<crate::pipeline::generator::SqlDialect>> {
-    match in_force(conn, DIALECT)? {
-        None => Ok(None),
-        Some(Some(name)) => crate::pipeline::generator::SqlDialect::from_family_name(&name)
-            .map(Some)
-            .ok_or_else(|| {
-                crate::diagnostic::Internal::invariant(
-                    "settings",
-                    "a dialect row that admission would have refused",
-                )
-            }),
-        Some(None) => Err(crate::diagnostic::Internal::invariant(
-            "settings",
-            "a dialect stated as none: the key is not nullable",
-        )),
     }
 }
 
@@ -405,7 +360,6 @@ mod tests {
         let refused = BootSettings::new()
             .state("colour", Some("blue"))
             .state(BASE_DIRECTORY, Some("relative/dir"))
-            .state(DIALECT, Some("oracle"))
             .admit()
             .err()
             .expect("refuses");
@@ -415,26 +369,5 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("is not an absolute path"), "{text}");
-        assert!(text.contains("'oracle' is not a dialect"), "{text}");
-    }
-
-    #[test]
-    fn the_dialect_may_go_unstated_but_not_stated_as_none() {
-        assert!(BootSettings::new()
-            .state(BASE_DIRECTORY, None)
-            .admit()
-            .is_ok());
-        let refused = BootSettings::new()
-            .state(BASE_DIRECTORY, None)
-            .state(DIALECT, None)
-            .admit()
-            .err()
-            .expect("none refuses");
-        assert!(
-            refused
-                .to_string()
-                .contains("'dialect' cannot be stated as none"),
-            "{refused}"
-        );
     }
 }

@@ -18,10 +18,10 @@ use super::ids::{BinderId, ExprId, InstanceId, MergeId, PassengerId, RelId, Trut
 use crate::pipeline::middle::facade::{BinOp, CmpOp, LiteralValue};
 use std::collections::BTreeSet;
 
-/// Free binders of a node: the enclosing rows it reads (W5 #3).
+/// Free binders of a node: the enclosing rows it reads.
 pub(crate) type BinderSet = BTreeSet<BinderId>;
 
-/// A statement's effect class (W5 #14): one returning a relation that holds
+/// A statement's effect class: one returning a relation that holds
 /// an act is effectful.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum EffectClass {
@@ -89,6 +89,7 @@ pub(crate) enum RelKind {
         left: RelId,
         right: RelId,
         op: SetOpKind,
+        arms: Arms,
         alignment: Vec<(Option<usize>, Option<usize>)>,
         correlation: Option<Correlation>,
     },
@@ -271,12 +272,13 @@ pub(crate) enum ReadSource {
     /// A table function the statement target's engine serves, its heading
     /// the engine's own: the columns its access selected, in written order,
     /// and its arguments, values of the rows it stands beside or constants.
-    /// Its rows exist per row of what its arguments read.
+    /// Its rows exist per row of what its arguments read. It is read on the
+    /// statement's target, wherever that is settled, so it names no
+    /// connection of its own and takes no part in the target census.
     Function {
         name: Name,
         args: Vec<ExprId>,
         columns: Vec<CatalogColumn>,
-        physical: Physical,
     },
 }
 
@@ -323,7 +325,7 @@ pub(crate) enum HeaderSlot {
 }
 
 /// One comma run: members, guards and bounds in authored order, each member
-/// and guard holding the facts decided when the run closes (W5 #9), and the
+/// and guard holding the facts decided when the run closes, and the
 /// merged keys the run made.
 pub(crate) struct Run {
     quals: Vec<Qual>,
@@ -504,7 +506,7 @@ impl Member {
     pub(crate) fn opens(&self) -> &BTreeSet<RelId> {
         &self.opens
     }
-    /// The enclosing rows the member's relation reads (W5 #21): its free
+    /// The enclosing rows the member's relation reads: its free
     /// binders, read from the relation, never stored beside it.
     pub(crate) fn dependent_on<'a>(
         &self,
@@ -664,7 +666,7 @@ pub(crate) enum PipeOp {
     Group { keys: Vec<Item>, reductions: Vec<Item> },
     Distinct(Vec<Item>),
     /// Append each passenger as a hidden position: the birth of a
-    /// configured value over its construction rows (W5 #13).
+    /// configured value over its construction rows.
     Carry(Vec<PassengerId>),
 }
 
@@ -790,6 +792,16 @@ pub(crate) enum SetOpKind {
     Positional,
     Corresponding,
     Smart,
+}
+
+/// Where a union step's arms come from: the operands of a set operator the
+/// author wrote, or the clauses of one definition demanded (CLAUSES ARE
+/// ARMS). Only a written `;` opens a run (THE IMPLICIT RUN); a clause union
+/// aligns as a `;` does and opens none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Arms {
+    Written,
+    Clauses,
 }
 
 /// A union step's correlation under the acknowledged `min_multiplicity`
@@ -963,6 +975,8 @@ pub(crate) enum ExprKind {
         frame: Option<Frame>,
     },
     Infix(BinOp, ExprId, ExprId),
+    /// Arithmetic negation of the value.
+    Negate(ExprId),
     Case {
         anchor: Option<ExprId>,
         arms: Vec<(CaseTest, ExprId)>,
@@ -1074,7 +1088,7 @@ pub(crate) enum FrameEdge {
     Following(i64),
 }
 
-/// Scalar cardinality (W5 #17).
+/// Scalar cardinality.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Cardinality {
     /// At most one row by construction.
@@ -1140,7 +1154,7 @@ pub(crate) enum SigmaProof {
     Rule { definition: String, expansion: TruthId },
 }
 
-/// Which equality a comparison means (W5 #10). Both equality classes
+/// Which equality a comparison means. Both equality classes
 /// compare values exactly, never under a collation a column declares
 /// (`decide::equality`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1210,8 +1224,8 @@ impl MergeSite {
 }
 
 /// One definition instance: the definition, by the identity of its
-/// declaration, each formal's actual (W5 #5), and the body elaborated with
-/// them (W5 #16).
+/// declaration, each formal's actual, and the body elaborated with
+/// them.
 pub(crate) struct Instance {
     definition: String,
     formals: Vec<super::instance::Actual>,
@@ -1241,7 +1255,7 @@ impl Instance {
     }
 }
 
-/// A value carried beside the published positions (W5 #13).
+/// A value carried beside the published positions.
 pub(crate) enum Passenger {
     /// A configured value's captured term over its construction row.
     Configured {

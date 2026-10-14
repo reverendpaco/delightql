@@ -48,7 +48,7 @@ pub(super) fn refuse_while_children_remain(
 pub(super) fn refuse_while_dependents_remain(catalog: &Connection, verb: &str, namespace: &str) -> Result<()> {
     let removed = |fq: &str| fq == namespace;
     // A qualified reference reaches the namespace by the route its own
-    // body's site gives the written qualifier: the new middle's one route
+    // body's site gives the written qualifier: the middle's one route
     // judgment, never a reading of the spelling here.
     let mut blockers: Vec<String> = crate::pipeline::middle::api::routed_into(catalog, namespace)?;
     {
@@ -204,9 +204,8 @@ impl DelightQLSystem {
         // cartridge comes from the STORED link —
         // authoritative even for a
         // valid-but-EMPTY image, so its alias always DETACHes. The entity
-        // join still contributes any entity-bearing cartridges. The old
-        // source-match fallback (and its double-empty ambiguity) is
-        // REPEALED: identity is read, never inferred.
+        // join still contributes any entity-bearing cartridges. Identity is
+        // read from the stored link, never inferred from source matching.
         let cartridge_infos: Vec<(i64, Option<i64>, Option<String>)> = {
             let mut stmt = bootstrap_conn
                 .prepare(
@@ -231,7 +230,7 @@ impl DelightQLSystem {
         // entity-bearing auxiliary cartridges as a DELETION set, so taking
         // `.first()` of it could hand physical cleanup an auxiliary's
         // (connection, alias) and leave the real mount attached. Unlinked
-        // data namespaces fall back to the union's first row, as before.
+        // data namespaces fall back to the union's first row.
         // Only QueryReturnedNoRows means "unlinked": any
         // other SQLite error must ABORT the destroy rather than silently
         // falling back to the arbitrary auxiliary path — the exact behavior
@@ -299,8 +298,7 @@ impl DelightQLSystem {
             )
             .map_err(|e| Runtime::catalog("Failed to delete namespace_alias", e.to_string()))?;
 
-        // The liminal ledger dies with its namespace (EFFECT-ALGEBRA §8:
-        // catalog state, session-scoped; pinned by
+        // The liminal ledger dies with its namespace (catalog state, session-scoped; pinned by
         // `liminal_ledger_dies_with_namespace`).
         bootstrap_conn
             .execute(
@@ -360,12 +358,7 @@ impl DelightQLSystem {
             "unconsulting",
             |message| crate::diagnostic::Directive::UnconsultUncompensable { message }.into(),
         )?;
-        let bootstrap_conn = self.bootstrap_connection.lock().map_err(|e| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap database lock for unconsult",
-                format!("Connection was poisoned: {}", e),
-            )
-        })?;
+        let bootstrap_conn = &self.bootstrap_connection;
 
         // 1. The namespace and every namespace under it: the scope the borrow
         //    and child judgments read.
@@ -472,8 +465,7 @@ impl DelightQLSystem {
                 Runtime::catalog("Failed to delete activated_entity orphans", e.to_string())
             })?;
 
-        // Reconsulting replaces the liminal ledger WHOLE (EFFECT-ALGEBRA §8:
-        // the record describes THE load, not the history of loads; pinned by
+        // Reconsulting replaces the liminal ledger WHOLE (the record describes THE load, not the history of loads; pinned by
         // `liminal_ledger_reconsult_replaces_whole`). The new file's receipts
         // are re-inserted by consult_file_inner in the same transaction.
         bootstrap_conn

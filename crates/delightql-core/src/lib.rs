@@ -26,7 +26,6 @@ pub mod term_spec;
 pub mod uri_registry;
 
 pub(crate) mod bootstrap;
-pub(crate) mod bootstrap_schema;
 pub(crate) mod import;
 
 pub(crate) mod open;
@@ -42,15 +41,6 @@ mod mount_lifecycle_tests;
 pub use delightql_types::diagnostic;
 pub use delightql_types::error;
 pub use delightql_types::{DelightQLError, Result};
-
-/// Whether `name` is a dialect family the compiler accepts (aliases
-/// included: "postgresql" for postgres). The CLI's eager --dialect /
-/// DQL_DIALECT validation consults this so flag validation and pipeline
-/// behavior cannot drift — a function, not a type re-export, because
-/// `pipeline` stays pub(crate) (the decoupling boundary).
-pub fn is_known_dialect_family(name: &str) -> bool {
-    pipeline::generator::SqlDialect::from_family_name(name).is_some()
-}
 
 // Re-export derive macros (crate-internal only — used by #[derive] on AST types)
 pub(crate) use delightql_macros::ToLispy;

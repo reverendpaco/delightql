@@ -37,13 +37,6 @@ enum LexicalAct {
     Expose { target: i64 },
 }
 
-/// THE LOAD ONE LIMINAL PROGRAM EXECUTION CONSTRUCTS: its destination
-/// namespace, its definitions, its ledger rows, its deferred `doc!`s, and
-/// the edges its directive acts answered with, in authored order. The
-/// walk builds it through the mutators below; publication SPENDS it —
-/// [`DelightQLSystem::publish`] takes it by value and answers with the
-/// [`PublishedLoad`] — so a load is published exactly once, for the
-/// destination and under the publication semantics it owns.
 /// WHERE A LOAD COMES FROM — fixed when the load is begun, never chosen at
 /// publication. A file load's path names its cartridge; an inline block (a
 /// scratch namespace's `(~~ddl ~~)`) has no file, and it alone receives the
@@ -62,6 +55,13 @@ enum LoadMode {
     Replacement,
 }
 
+/// THE LOAD ONE LIMINAL PROGRAM EXECUTION CONSTRUCTS: its destination
+/// namespace, its definitions, its ledger rows, its deferred `doc!`s, and
+/// the edges its directive acts answered with, in authored order. The
+/// walk builds it through the mutators below; publication SPENDS it —
+/// [`DelightQLSystem::publish`] takes it by value and answers with the
+/// [`PublishedLoad`] — so a load is published exactly once, for the
+/// destination and under the publication semantics it owns.
 pub(crate) struct PreparedLoad {
     namespace: String,
     source: LoadSource,
@@ -234,7 +234,7 @@ impl PreparedLoad {
             namespace_id,
             definitions_loaded: registered.definitions_loaded,
             replaced_entities: registered.replaced_entities,
-            relational_families: registered.relational_families,
+            declared_families: registered.declared_families,
             rows,
         })
     }
@@ -384,7 +384,7 @@ pub(crate) struct PublishedLoad {
     namespace_id: i64,
     definitions_loaded: usize,
     replaced_entities: Vec<String>,
-    relational_families: Vec<String>,
+    declared_families: Vec<(String, crate::pipeline::asts::ddl::DefKind)>,
     rows: Vec<crate::bin_cartridge::prelude::consult::PreparedRow>,
 }
 
@@ -402,10 +402,10 @@ impl PublishedLoad {
         &self.replaced_entities
     }
 
-    /// The relational families the load registered, by name: their heads
-    /// are judged where they are declared, once the whole load stands.
-    pub(crate) fn relational_families(&self) -> &[String] {
-        &self.relational_families
+    /// The families the load registered whose bodies are judged where they
+    /// are declared, once the whole load stands: by name and kind.
+    pub(crate) fn declared_families(&self) -> &[(String, crate::pipeline::asts::ddl::DefKind)] {
+        &self.declared_families
     }
 
     /// The ledger rows the load prepared, for the witnesses that run once
@@ -416,13 +416,6 @@ impl PublishedLoad {
 }
 
 impl DelightQLSystem {
-    /// Consult a DQL file containing definitions (functions and views)
-    ///
-    /// Load definitions from a parsed DDL file into the bootstrap metadata system.
-    ///
-    /// For each definition: creates an entity row, activates it in the namespace.
-    /// The bootstrap DB is the single source of truth — no in-memory cache.
-    ///
     /// PUBLISH ONE LOAD — the one road by which a prepared load becomes
     /// catalog state. The load owns everything publication needs: its
     /// destination, its source (a file's path, or an inline block — which
@@ -432,7 +425,8 @@ impl DelightQLSystem {
     /// source path, and rebuilds every derived world that depends on the
     /// namespace — a refusal anywhere rolls the deletion, the replacement,
     /// and the rebuilds back together. Nothing about source, ambient
-    /// license, or fresh-vs-replacement is chosen here.
+    /// license, or fresh-vs-replacement is chosen here. The bootstrap DB is
+    /// the single source of truth — no in-memory cache.
     ///
     /// # Returns
     /// The published load: definitions loaded, replaced entity names, and
@@ -449,12 +443,7 @@ impl DelightQLSystem {
             namespace
         );
 
-        let bootstrap_conn = self.bootstrap_connection.lock().map_err(|e| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap database lock for consult",
-                format!("Connection was poisoned: {}", e),
-            )
-        })?;
+        let bootstrap_conn = &self.bootstrap_connection;
 
         if matches!(load.mode, LoadMode::Replacement) {
             let transaction = CatalogSavepoint::begin(
@@ -590,7 +579,6 @@ impl DelightQLSystem {
             drop(transaction);
         }
 
-        drop(bootstrap_conn);
 
         result
     }
@@ -614,12 +602,7 @@ impl DelightQLSystem {
         if rows.is_empty() {
             return Ok(());
         }
-        let bootstrap_conn = self.bootstrap_connection.lock().map_err(|e| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap database lock for the liminal ledger",
-                format!("Connection was poisoned: {}", e),
-            )
-        })?;
+        let bootstrap_conn = &self.bootstrap_connection;
         let namespace_id: i64 = bootstrap_conn
             .query_row(
                 "SELECT id FROM namespace WHERE fq_name = ?1",
@@ -635,12 +618,15 @@ impl DelightQLSystem {
         for row in rows {
             bootstrap_conn
                 .execute(
-                    "INSERT INTO liminal_receipt (namespace_id, operation, echoes, receipt)
-                     VALUES (?1, ?2, ?3, ?4)",
+                    "INSERT INTO liminal_receipt (namespace_id, operation, success, met, goal, name, receipt)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                     rusqlite::params![
                         namespace_id,
                         row.operation(),
-                        row.echoes_json(),
+                        row.success(),
+                        row.met(),
+                        row.goal(),
+                        row.name(),
                         row.receipt_json()
                     ],
                 )
@@ -670,13 +656,7 @@ impl DelightQLSystem {
     /// it through [`Self::enlist_namespace`], because a prompt is not a
     /// load.
     fn perform_enlist(&mut self, namespace: &str) -> Result<DeclaredEdge> {
-        // Get bootstrap connection
-        let bootstrap_conn = self.bootstrap_connection.lock().map_err(|e| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap database lock for enlist",
-                format!("Connection was poisoned: {}", e),
-            )
-        })?;
+        let bootstrap_conn = &self.bootstrap_connection;
 
         // THE ARGUMENT IS AN EXACT PATH. A one-segment spelling names a
         // top-level namespace and nothing else: `enlist!("scr")` never
@@ -804,8 +784,6 @@ impl DelightQLSystem {
             namespace
         );
 
-        // Explicitly drop the bootstrap connection lock
-        drop(bootstrap_conn);
 
         // THE ACT ANSWERS WITH THE EDGE IT PERFORMED: an enlistment of the
         // namespace it selected, whole — the only evidence a load can
@@ -827,12 +805,7 @@ impl DelightQLSystem {
     /// answer with the edge performed, shorthand included. Private, as
     /// [`Self::perform_enlist`] is.
     fn perform_alias(&mut self, alias: &str, namespace: &str) -> Result<DeclaredEdge> {
-        let bootstrap_conn = self.bootstrap_connection.lock().map_err(|e| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap database lock for namespace alias",
-                format!("Connection was poisoned: {}", e),
-            )
-        })?;
+        let bootstrap_conn = &self.bootstrap_connection;
 
         let ns_id: i32 = bootstrap_conn
             .query_row(
@@ -922,7 +895,6 @@ impl DelightQLSystem {
 
         debug!("register_namespace_alias: '{}' → '{}'", alias, namespace);
 
-        drop(bootstrap_conn);
         // THE ACT ANSWERS WITH THE EDGE IT PERFORMED: the shorthand it
         // registered, bound to the namespace it selected — no caller pairs
         // them afterwards.
@@ -947,7 +919,7 @@ impl DelightQLSystem {
                 details: "Invalid expose target".to_string(),
             }));
         }
-        let conn = self.lock_bootstrap("Failed to acquire bootstrap lock for expose")?;
+        let conn = &self.bootstrap_connection;
         let id: i64 = conn
             .query_row(
                 "SELECT id FROM namespace WHERE fq_name = ?1",
@@ -977,12 +949,7 @@ impl DelightQLSystem {
     /// * `Err(...)` - Namespace not found or delist failed
     pub fn delist_namespace(&mut self, namespace: &str) -> Result<()> {
         // Get bootstrap connection
-        let bootstrap_conn = self.bootstrap_connection.lock().map_err(|e| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap database lock for delist",
-                format!("Connection was poisoned: {}", e),
-            )
-        })?;
+        let bootstrap_conn = &self.bootstrap_connection;
 
         // Look up the namespace ID
         let from_namespace_id: i32 = bootstrap_conn
@@ -1046,8 +1013,6 @@ impl DelightQLSystem {
         // not an enlistment, so the session's aliases into this namespace
         // stay, and no load's captured world is touched.
 
-        // Explicitly drop the bootstrap connection lock
-        drop(bootstrap_conn);
 
         Ok(())
     }
@@ -1055,12 +1020,7 @@ impl DelightQLSystem {
     /// Snapshot the current enlisted_namespace state.
     /// Returns all (from_namespace_id, to_namespace_id) rows for later restoration.
     pub fn save_enlisted_state(&self) -> Result<Vec<(i32, i32)>> {
-        let bootstrap_conn = self.bootstrap_connection.lock().map_err(|e| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap lock for save_enlisted_state",
-                format!("Connection was poisoned: {}", e),
-            )
-        })?;
+        let bootstrap_conn = &self.bootstrap_connection;
 
         let mut stmt = bootstrap_conn
             .prepare("SELECT from_namespace_id, to_namespace_id FROM enlisted_namespace")
@@ -1083,12 +1043,7 @@ impl DelightQLSystem {
     /// Restore the enlisted_namespace state from a previous snapshot.
     /// Deletes all current rows and re-inserts the saved ones.
     pub fn restore_enlisted_state(&mut self, saved: &[(i32, i32)]) -> Result<()> {
-        let bootstrap_conn = self.bootstrap_connection.lock().map_err(|e| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap lock for restore_enlisted_state",
-                format!("Connection was poisoned: {}", e),
-            )
-        })?;
+        let bootstrap_conn = &self.bootstrap_connection;
 
         bootstrap_conn
             .execute("DELETE FROM enlisted_namespace", [])
@@ -1116,12 +1071,7 @@ impl DelightQLSystem {
     /// Snapshot the current namespace_alias state.
     /// Returns all (alias, target_namespace_id) rows for later restoration.
     pub fn save_alias_state(&self) -> Result<Vec<(String, i32)>> {
-        let bootstrap_conn = self.bootstrap_connection.lock().map_err(|e| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap lock for save_alias_state",
-                format!("Connection was poisoned: {}", e),
-            )
-        })?;
+        let bootstrap_conn = &self.bootstrap_connection;
 
         let mut stmt = bootstrap_conn
             .prepare("SELECT alias, target_namespace_id FROM namespace_alias")
@@ -1140,12 +1090,7 @@ impl DelightQLSystem {
 
     /// Restore namespace_alias to a previously saved state.
     pub fn restore_alias_state(&mut self, saved: &[(String, i32)]) -> Result<()> {
-        let bootstrap_conn = self.bootstrap_connection.lock().map_err(|e| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap lock for restore_alias_state",
-                format!("Connection was poisoned: {}", e),
-            )
-        })?;
+        let bootstrap_conn = &self.bootstrap_connection;
 
         bootstrap_conn
             .execute("DELETE FROM namespace_alias", [])
@@ -1208,10 +1153,7 @@ impl DelightQLSystem {
                 |message| crate::diagnostic::Directive::ReconsultUncompensable { message }.into(),
             )?;
         }
-        let bootstrap_conn = Catalog::open(
-            self,
-            "Failed to acquire bootstrap database lock for reconsult",
-        )?;
+        let bootstrap_conn = Catalog::open(self);
 
         // 1. The namespace must be LIVE — an imprint archive, and anything
         //    inside one, refuses as inert — and of a kind reconsult! reloads.
@@ -1276,11 +1218,8 @@ impl DelightQLSystem {
         let resolved_path = self.resolve_path(&file_path)?;
         let file_path = resolved_path.display().to_string();
 
-        let source = std::fs::read_to_string(&file_path).map_err(|e| {
-            DelightQLError::from(Runtime::Io {
-                message: format!("reconsult!() failed to read file '{}': {}", file_path, e),
-            })
-        })?;
+        let source =
+            crate::bin_cartridge::prelude::consult::read_source_file(&file_path, "reconsult!")?;
 
         // ONE PARSE PER CONSULTED SUBMISSION, reconsult's as much as consult's.
         let consulted = crate::bin_cartridge::prelude::consult::Consulted::read(&source).map_err(
@@ -1325,10 +1264,10 @@ impl DelightQLSystem {
                 // the new one, records its source, and rebuilds every
                 // dependent derived world — one transaction, one road.
                 let published = self_.publish(load)?;
-                crate::pipeline::middle::api::judge_declared_heads(
+                crate::pipeline::middle::api::judge_declared_bodies(
                     self_,
                     namespace,
-                    published.relational_families(),
+                    published.declared_families(),
                 )?;
                 let entity_count = published.definitions_loaded();
 
@@ -1358,7 +1297,7 @@ impl DelightQLSystem {
     /// Serves the liminal_ledger_* pins in consult.rs.
     #[cfg(test)]
     pub(crate) fn liminal_ledger_operations(&self, ns_fq: &str) -> Result<Option<Vec<String>>> {
-        let conn = self.bootstrap_connection.lock().expect("bootstrap lock");
+        let conn = &self.bootstrap_connection;
         let ns_id: Option<i64> = conn
             .query_row(
                 "SELECT id FROM namespace WHERE fq_name = ?1",
@@ -1379,11 +1318,28 @@ impl DelightQLSystem {
         Ok(Some(ops))
     }
 
+    /// Test-inspection: a namespace's ledger as `(operation, receipt)`, in
+    /// order.
+    #[cfg(test)]
+    pub(crate) fn liminal_ledger_receipts(&self, ns_fq: &str) -> Vec<(String, Option<String>)> {
+        let conn = &self.bootstrap_connection;
+        let mut stmt = conn
+            .prepare(
+                "SELECT r.operation, r.receipt FROM liminal_receipt r
+                 JOIN namespace n ON n.id = r.namespace_id WHERE n.fq_name = ?1 ORDER BY r.id",
+            )
+            .expect("ledger read");
+        stmt.query_map([ns_fq], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("ledger read")
+            .map(|row| row.expect("ledger row"))
+            .collect()
+    }
+
     /// Test-inspection: total ledger rows across ALL namespaces — proves an
     /// aborted or unconsulted load left no orphan receipts behind.
     #[cfg(test)]
     pub(crate) fn liminal_receipt_row_count(&self) -> i64 {
-        let conn = self.bootstrap_connection.lock().expect("bootstrap lock");
+        let conn = &self.bootstrap_connection;
         conn.query_row("SELECT COUNT(*) FROM liminal_receipt", [], |row| row.get(0))
             .unwrap_or(-1)
     }

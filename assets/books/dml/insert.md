@@ -16,24 +16,22 @@ INSERT INTO employee (last_name, first_name, title)
 VALUES ('Eklund', 'Daniel', 'IT Staff');
 ```
 
-You may union tables and prediacte their tuples to provide input tuples:
+You may union tables and predicate their tuples to provide input tuples:
 
 ```delightql
 mount!("etl.sqlite", "etl")(*)
-// the target: an empty table shaped like the loads
-etl.partner_sale_2025_06_30(*), #<0 |> table!(etl.partner_sale_line(*))(*)
+// a new target: an empty table shaped like the loads
+etl.partner_sale_2025_06_30(*), #<0 |> table!(etl.partner_sale_all(*))(*)
 
 etl.partner_sale_2025_06_30(*)
   |;| etl.partner_sale_2025_07_31(, received_at >= "2025-07-01")
-  |> insert!(etl.partner_sale_line(*))(*)
+  |> insert!(etl.partner_sale_all(*))(*)
 ```
 
+The target may already exist; the input names a subset of its columns:
 
 ```delightql
 mount!("etl.sqlite", "etl")(*)
-// the target: an empty table shaped like the loads
-etl.partner_sale_2025_06_30(*), #<0 |> table!(etl.partner_sale_line(*))(*)
-
 etl.partner_sale_2025_07_31(*),
   quantity > 0 |> (sale_id, line_no, track_id, unit_price, quantity)
   |> insert!(etl.partner_sale_line(*))(*)

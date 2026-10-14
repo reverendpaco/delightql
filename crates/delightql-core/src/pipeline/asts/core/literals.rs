@@ -264,7 +264,7 @@ impl std::fmt::Display for LiteralValue {
     }
 }
 
-/// A COMPILE-TIME INTEGER POSITION (domain-expressions FN.40: a row bound,
+/// A COMPILE-TIME INTEGER POSITION (domain-expressions-grammar.md FN.40: a row bound,
 /// an offset, a column ordinal): the whole number written there, or the
 /// scalar formal written there, as the selection its `$.x` made. The front
 /// end records which; what a formal stands for at a use is not decided

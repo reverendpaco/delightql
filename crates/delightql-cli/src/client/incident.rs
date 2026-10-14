@@ -7,8 +7,8 @@
 //!
 //! `kind` shares its domain with core's finding so the exit projection's
 //! union means something; `road` says which mechanism produced the row.
-//! Rows deduplicate by specimen key with an occurrence count: a
-//! highlighter that panics on every keystroke of one line is one row.
+//! Rows deduplicate by specimen key with an occurrence count: a probe
+//! that panics on every Tab of one line is one row.
 
 use std::sync::Mutex;
 
@@ -41,8 +41,8 @@ impl IncidentKind {
 /// entrance, the budget that applied, and how containment ended it.
 #[derive(Clone, Debug)]
 pub struct WorkerEvidence {
-    /// Closed operation vocabulary (`prompt_well_formed`, `syntax_highlight`,
-    /// `continuation_navigation`, `submission_preflight`).
+    /// Closed operation vocabulary (`prompt_well_formed`,
+    /// `submission_preflight`).
     pub operation: &'static str,
     /// The parser's named entrance (`prompt`, `definition_file`,
     /// `query_sequence`, `companion_cell`).
@@ -254,8 +254,9 @@ mod tests {
     /// constant here.
     #[test]
     fn every_client_leaf_is_registered() {
-        let mut handle = crate::connection::open_handle(crate::connection::SessionProfile::client())
-            .expect("handle");
+        let mut handle =
+            crate::connection::open_handle(crate::connection::SessionProfile::client())
+                .expect("handle");
         let mut session = handle.session().expect("session");
         let rows = crate::exec_ng::run_dql_query(
             "sys::identifiers.identifier(*), kind = \"error\" |> (hierarchy)",

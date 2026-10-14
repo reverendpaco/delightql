@@ -25,8 +25,8 @@
 //! branches OVERLAP — `f(1, 2)` is a fact in the canonical form and an
 //! argumentative query in the utility one, identical bytes — so nothing here
 //! guesses which the caller meant. [`Parser::parse_definition_file`] is the
-//! canonical entrance and refuses a naked query; the other three prepend a
-//! host-only selector.
+//! canonical entrance and refuses a naked query; the others name their
+//! category either by a host-only selector or by the authored utility header.
 //!
 //! ## Coordinates
 //!
@@ -42,8 +42,7 @@ use tree_sitter::{Language, Node, Point, Tree};
 
 /// The generated typed API.
 // Generated code: an accessor exists for every field the grammar declares,
-// whether or not this repository calls it yet — that is the inventory G.2
-// consumes.
+// whether or not this repository calls it yet.
 #[allow(clippy::all)]
 #[allow(dead_code, unused_imports, non_snake_case)]
 pub mod cst {
@@ -118,7 +117,7 @@ const PROMPT_SELECTOR: &str = "?- ";
 
 /// Where a submission's utility header stands, judged before parsing.
 ///
-/// The placement law is the ruling's: first nonblank line, column zero, exact
+/// The placement law: first nonblank line, column zero, exact
 /// spelling, once. A blank line may hold spaces and tabs; LF and CRLF are
 /// both line endings. Nothing else may precede it — not a comment, not a BOM.
 #[derive(Clone, PartialEq, Eq, Debug)]

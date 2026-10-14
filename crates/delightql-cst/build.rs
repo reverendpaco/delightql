@@ -223,7 +223,7 @@ fn judged_runtime(workspace_root: &Path) -> String {
 
 /// Regenerate when the derived output is absent or older than any authored
 /// input. Comparing timestamps rather than always regenerating keeps an
-/// ordinary rebuild from paying for a 13 MB parser it already has.
+/// ordinary rebuild from paying for a parser it already has.
 fn needs_generation(grammar_dir: &Path, parser_c: &Path, node_types: &Path) -> bool {
     let Ok(parser_time) = std::fs::metadata(parser_c).and_then(|m| m.modified()) else {
         return true;

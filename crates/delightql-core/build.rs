@@ -18,7 +18,7 @@ fn main() {
 ///   autoload/std/info.dql            -> std::info
 ///   autoload/std/help.dql            -> std::help
 ///   autoload/std/util/string.dql     -> std::util::string
-///   autoload/sys/build.dql           -> sys::build
+///   autoload/sys/util.dql            -> sys::util
 ///
 /// Files already handled by dedicated loaders (sys/meta.dql) are excluded.
 fn generate_stdlib_manifest(manifest_dir: &std::path::Path) {

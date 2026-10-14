@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! G3a: a collection is its aggregate: one document per group, holding one
+//! A collection is its aggregate: one document per group, holding one
 //! object per contributing row, a row contributing when one of its members
 //! is present; over no row, the empty collection. A document's keys are the
 //! names of the collection's interior heading, one column per position of
@@ -110,8 +110,8 @@ impl Realizer<'_, '_> {
             .ok_or_else(|| self.uncovered("a collection with no interior heading"))
     }
 
-    /// G3a: a collection as the aggregate of its group. A nested level
-    /// reads the document a stage below computed for it (G3b).
+    /// A collection as the aggregate of its group. A nested level
+    /// reads the document a stage below computed for it.
     pub(super) fn collect(&mut self, e: ExprId, at: At<'_>) -> Result<SqlExpr> {
         let tree = self.level_tree(e)?;
         let pick = at.get(Key::Pick(e, 0));
@@ -433,7 +433,7 @@ impl Realizer<'_, '_> {
         )
     }
 
-    /// G3b: the nested levels of a group's collections, each one more stage
+    /// The nested levels of a group's collections, each one more stage
     /// below the group: a level's document is the aggregate of its rows over
     /// the partition its enclosing levels' members make (the window form of
     /// a keyed reduction), with one row picked per such partition for the

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-// RelayParty — Front-End Seam (Epoch 6)
+// RelayParty — Front-End Seam
 //
 // RelayParty is the front-end seam: DQL in, protocol terms out.
 // The back-end seam (SqlParty, SisoParty, etc.) handles SQL execution.
@@ -32,8 +32,8 @@ pub(crate) type ExecutionFailure = DelightQLError;
 /// THE ingress judgment for an error a PARTY answered with. The party's
 /// identity bytes are decoded once against the declared tree: a declared
 /// occurrence is carried on as that typed fact (`DelightQLError::Received`),
-/// a party that refused and named nothing is judged under the one identity
-/// the hook road has always used for that case, and an identity this build
+/// a party that refused and named nothing is judged under the hook road's
+/// identity for that case, and an identity this build
 /// does not declare is a protocol violation — never an occurrence, and never
 /// a family match by the shape of its text.
 pub(crate) fn admitted(received: ReceivedError) -> DelightQLError {
@@ -63,6 +63,17 @@ fn admitted_bytes(identity: &[u8], message: &[u8]) -> DelightQLError {
 /// The one projection of a typed diagnostic onto the wire.
 pub(crate) fn error_term(diagnostic: &DelightQLError) -> ServerTerm {
     ServerTerm::Error(WireError::of(diagnostic))
+}
+
+/// What a submission the host stopped answers, wherever the stop found it:
+/// before a statement, a step, a fetch or an admission.
+pub(super) fn stopped() -> ServerTerm {
+    error_term(
+        &Runtime::Interrupted {
+            message: "Stopped before it finished; its open transaction was rolled back".to_string(),
+        }
+        .into(),
+    )
 }
 
 /// ONE EXECUTED RESULT, BUFFERED WHOLE: the dimensions the engine elected
@@ -144,6 +155,40 @@ impl BufferedResult {
         BufferedResult { dimensions, rows }
     }
 
+    /// A result as a protocol party stated it: its dimensions and cells as
+    /// the party sent them. Nothing is elected and no cell is touched.
+    fn stated(columns: Vec<delightql_types::StatedColumn>, rows: Vec<Vec<Cell>>) -> Self {
+        let dimensions = columns
+            .into_iter()
+            .map(|column| Dimension {
+                position: column.position,
+                name: column.name,
+                descriptor: column.descriptor,
+                naming: if column.minted {
+                    delightql_protocol::Naming::Minted
+                } else {
+                    delightql_protocol::Naming::Authored
+                },
+            })
+            .collect();
+        BufferedResult { dimensions, rows }
+    }
+
+    /// A result an imported connection answered, in the terms it answered
+    /// it: a stated result is carried; typed values, under names alone,
+    /// elect every column.
+    fn answered(answer: delightql_types::ConnectionAnswer) -> Self {
+        match answer {
+            delightql_types::ConnectionAnswer::Cells { columns, rows } => {
+                Self::stated(columns, rows)
+            }
+            delightql_types::ConnectionAnswer::Values { columns, rows } => {
+                let declared = vec![None; columns.len()];
+                Self::elected(columns, declared, rows)
+            }
+        }
+    }
+
     /// The column names, for a consumer that speaks names alone.
     pub(crate) fn names(&self) -> Vec<String> {
         self.dimensions
@@ -156,13 +201,34 @@ impl BufferedResult {
         &self.rows
     }
 
-    /// Every row's cells as text, a NULL as `None`.
-    pub(crate) fn text_rows(&self) -> Vec<Vec<Option<String>>> {
+    /// Every row's cells as the text arguments `call` receives, a NULL as
+    /// `None` (receipt-algebra-law: A LIFTED VALUE IS ITS LITERAL). A cell
+    /// states no class; one whose bytes are not UTF-8 is no text and no
+    /// literal spells it, so it refuses here instead of reaching the act as
+    /// a replacement — a path decoded with a replacement names another file.
+    pub(crate) fn argument_rows(&self, call: &str) -> Result<Vec<Vec<Option<String>>>, DelightQLError> {
+        let names = self.names();
         self.rows
             .iter()
-            .map(|row| {
-                row.iter()
-                    .map(|cell| cell.as_ref().map(|bytes| String::from_utf8_lossy(bytes).into_owned()))
+            .enumerate()
+            .map(|(row, cells)| {
+                cells
+                    .iter()
+                    .enumerate()
+                    .map(|(column, cell)| match cell {
+                        None => Ok(None),
+                        Some(bytes) => String::from_utf8(bytes.clone()).map(Some).map_err(|_| {
+                            crate::diagnostic::DirectiveBinding::Value {
+                                message: format!(
+                                    "{call}! received a value whose bytes are not UTF-8 at row {}, column {} \
+                                     of its piped relation; no literal spells it, so it cannot be an argument",
+                                    row + 1,
+                                    names.get(column).map_or("?", String::as_str),
+                                ),
+                            }
+                            .into()
+                        }),
+                    })
                     .collect()
             })
             .collect()
@@ -251,6 +317,8 @@ mod linear_admission_tests;
 mod pump;
 #[cfg(test)]
 mod pump_tests;
+#[cfg(test)]
+mod run_partition_tests;
 
 // --- Hooks ---
 
@@ -325,6 +393,9 @@ pub struct RelayParty<'a, T: Transport> {
     danger_overrides: Vec<pipeline::ast_unresolved::DangerSpec>,
     option_overrides: Vec<pipeline::ast_unresolved::OptionSpec>,
     hooks: RelayHooks,
+    /// The host's stop for this session's submissions; see
+    /// [`crate::api::DqlHandle::stop_signal`].
+    stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// What this session may do to the world, fixed at construction: an
     /// observing session mints observing compilations, and its every
     /// statement is judged by the admission they carry.
@@ -408,6 +479,7 @@ impl<'a, T: Transport> RelayParty<'a, T> {
             danger_overrides: Vec::new(),
             option_overrides: Vec::new(),
             hooks: RelayHooks::default(),
+            stop: None,
             admission: crate::compiler_limits::Admission::Execute,
         }
     }
@@ -445,6 +517,19 @@ impl<'a, T: Transport> RelayParty<'a, T> {
     /// re-validates as defense in depth.
     pub fn set_danger_overrides(&mut self, specs: Vec<pipeline::ast_unresolved::DangerSpec>) {
         self.danger_overrides = specs;
+    }
+
+    /// The signal a walk consults before each step: while it is set, the
+    /// walk starts no further step.
+    pub fn set_stop_signal(&mut self, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        self.stop = Some(stop);
+    }
+
+    /// Whether the host has asked the running submission to stop.
+    pub(super) fn stop_requested(&self) -> bool {
+        self.stop
+            .as_ref()
+            .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::SeqCst))
     }
 
     /// Handle a Reset control operation: close all open handles and reinit the system.
@@ -528,6 +613,9 @@ impl<'a, T: Transport> RelayParty<'a, T> {
         ) {
             return error_term(&error);
         }
+        if self.stop_requested() {
+            return stopped();
+        }
         let defined = crate::pipeline::inline_ddl::prompt_block_entities(&block);
         if let Err(error) =
             crate::pipeline::inline_ddl::register_prompt_blocks([block], self.system)
@@ -564,16 +652,11 @@ impl<'a, T: Transport> RelayParty<'a, T> {
             return error_term(&error);
         }
 
-        let dql = match String::from_utf8(text) {
-            Ok(s) => s,
-            Err(e) => {
-                return error_term(
-                    &Runtime::Protocol {
-                        message: format!("invalid UTF-8 in query text: {}", e),
-                    }
-                    .into(),
-                )
-            }
+        // The submission is source: a malformed sequence refuses it whole,
+        // before anything in it is read.
+        let dql = match delightql_types::source::text(text, "the submitted query") {
+            Ok(dql) => dql,
+            Err(refused) => return error_term(&refused.into()),
         };
 
         // ONE reading of the submission. The error hook, the effect-entry
@@ -605,7 +688,7 @@ impl<'a, T: Transport> RelayParty<'a, T> {
             return self.handle_error_hook_query(&dql, goal, expected);
         }
 
-        // Every goal is compiled by the new middle and nowhere else.
+        // Every goal is compiled by the middle and nowhere else.
         use crate::pipeline::middle::api::{statement, Route};
         let overridden = !self.danger_overrides.is_empty() || !self.option_overrides.is_empty();
         // `run!` consults its file before its statement is compiled.
@@ -640,11 +723,11 @@ impl<'a, T: Transport> RelayParty<'a, T> {
     ) -> (ServerTerm, Staged) {
         let crate::pipeline::compiled_query::CompiledQuery {
             primary_sql,
-            kind: _,
             obligations,
             prepare_sqls,
             cleanup_sqls: compiled_cleanup,
             connection_id,
+            compiled_for,
             naming,
             trailing,
         } = compiled;
@@ -652,6 +735,14 @@ impl<'a, T: Transport> RelayParty<'a, T> {
             drops: Vec::new(),
             connection_id,
         };
+        // THE ESTABLISHED TARGET, checked once more before anything runs:
+        // the connection the artifact names speaks the dialect it was
+        // written for. The check refuses; it never selects another.
+        if let Some(dialect) = compiled_for {
+            if let Err(refusal) = self.compiled_for_connection(connection_id, dialect) {
+                return (refusal, staged);
+            }
+        }
 
         // Only now is the source evaluated: staged once, so the check and
         // the statement read one relation. Two evaluations of one source are
@@ -664,6 +755,12 @@ impl<'a, T: Transport> RelayParty<'a, T> {
 
         if let Some(refusal) = self.unmet_obligation(&obligations, connection_id) {
             return (refusal, staged);
+        }
+
+        // A stop starts no statement: what was staged is retired by the
+        // caller's settlement, which a stop does not gate.
+        if self.stop_requested() {
+            return (stopped(), staged);
         }
 
         // Route primary SQL based on connection_id
@@ -720,6 +817,14 @@ impl<'a, T: Transport> RelayParty<'a, T> {
         if trailing.is_empty() || matches!(term, ServerTerm::Error(_)) {
             return term;
         }
+        // Admitting them is a further step, and a stop starts none; the
+        // statement's effects stand, as on a refused admission.
+        if self.stop_requested() {
+            if let ServerTerm::Header { handle, .. } = &term {
+                let _ = self.handle_close(handle.clone());
+            }
+            return stopped();
+        }
         match trailing.admit(self.system) {
             Ok(()) => term,
             Err(error) => {
@@ -738,6 +843,9 @@ impl<'a, T: Transport> RelayParty<'a, T> {
         connection_id: Option<i64>,
     ) -> std::result::Result<(), ServerTerm> {
         for sql in prepare_sqls {
+            if self.stop_requested() {
+                return Err(stopped());
+            }
             if let Err(failure) = self.execute_sql_routed(sql, connection_id) {
                 return Err(error_term(&failure));
             }
@@ -757,6 +865,9 @@ impl<'a, T: Transport> RelayParty<'a, T> {
         connection_id: Option<i64>,
     ) -> Option<ServerTerm> {
         for obligation in obligations {
+            if self.stop_requested() {
+                return Some(stopped());
+            }
             match self.execute_sql_routed(&obligation.sql, connection_id) {
                 Ok(result) => {
                     let held = cell_says_yes(result.first_row());
@@ -808,8 +919,8 @@ impl<'a, T: Transport> RelayParty<'a, T> {
     /// exactly as an unannotated one does — authored assertions, staging,
     /// the checks it may not run without, the statement, its handle and its
     /// cleanup — and all that is left is to compare what came back with what
-    /// was expected. A second choreography here is how an annotation came to
-    /// change the way a statement executes.
+    /// was expected. A second choreography here would let an annotation
+    /// change how a statement executes.
     ///
     /// `Ok` is a matched expectation. `Err` carries the refusal to return.
     fn judge_against_hook(
@@ -919,7 +1030,7 @@ impl<'a, T: Transport> RelayParty<'a, T> {
             body_text: expected.display(),
         };
 
-        // Every goal is compiled by the new middle and nowhere else; the hook
+        // Every goal is compiled by the middle and nowhere else; the hook
         // judges its outcome as it judges any other.
         use crate::pipeline::middle::api::{statement, Route};
         let overridden = !self.danger_overrides.is_empty() || !self.option_overrides.is_empty();
@@ -980,6 +1091,19 @@ impl<'a, T: Transport> RelayParty<'a, T> {
             let batch = buffer.rows[buffer.cursor..end].to_vec();
             buffer.cursor = end;
             return ServerTerm::Data { cells: batch };
+        }
+
+        // A stop ends a streaming read between its fetches as it ends a walk
+        // between its steps: the backend's statement is closed, what it
+        // staged is retired, and no further row is computed. Rows already
+        // buffered above were computed before the stop and are served.
+        if self.stop_requested() {
+            if let Some(backend_handle) = self.handles.remove(&handle) {
+                let _ = self.sql_session.close(backend_handle);
+                self.retire_handle_staging(&handle);
+                self.text_by_handle.remove(&handle);
+                return stopped();
+            }
         }
 
         // Streaming path: forward to sql_session
@@ -1131,11 +1255,32 @@ impl<'a, T: Transport> RelayParty<'a, T> {
         let conn_guard = conn_arc
             .lock()
             .map_err(|e| Runtime::poisoned(format!("Connection {} lock", connection_id), e))?;
-        let (columns, rows) = conn_guard.query_all_rows(sql, &[])?;
-        // The connection trait reports names and typed values, never a
-        // declared heading: every column elects.
-        let declared = vec![None; columns.len()];
-        Ok(BufferedResult::elected(columns, declared, rows))
+        Ok(BufferedResult::answered(conn_guard.query_answer(sql)?))
+    }
+
+    /// Whether the connection `connection_id` names (the primary when it
+    /// names none) speaks `dialect`, the one a compiled artifact was
+    /// written for: a mismatch is a defect of the compilation, refused as
+    /// such, and a connection without an established dialect refuses as
+    /// its lookup does. Nothing here chooses a connection or a dialect.
+    pub(crate) fn compiled_for_connection(
+        &self,
+        connection_id: Option<i64>,
+        dialect: crate::pipeline::generator::SqlDialect,
+    ) -> Result<(), ServerTerm> {
+        let connection = connection_id.unwrap_or(2);
+        match self.system.dialect_of_connection(connection) {
+            Ok(speaks) if speaks == dialect => Ok(()),
+            Ok(speaks) => Err(error_term(&crate::diagnostic::Internal::invariant(
+                "relay dispatch",
+                format!(
+                    "SQL written for {} dispatched to connection {connection}, which speaks {}",
+                    dialect.family_name(),
+                    speaks.family_name()
+                ),
+            ))),
+            Err(error) => Err(error_term(&error)),
+        }
     }
 
     /// Execute SQL on the appropriate connection based on connection_id.

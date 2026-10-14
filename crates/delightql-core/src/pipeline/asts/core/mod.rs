@@ -23,7 +23,7 @@ pub use expressions::{
     FieldSelect, FilterOrigin, FunctionApplication, FunctorCall, Glob, Grelex,
     GroundForm, GroundMention, HeaderItem, InfixApplication, IterationPattern, JsonAccess, Lambda,
     MatchArm, MemberCorrelation, Membership, MembershipSource, MetadataBinding, MetadataGroup,
-    MetadataTarget, ModeWitness, NamedReference, NestedPattern, Path, PathBinding, PathStep,
+    MetadataTarget, ModeWitness, NamedReference, Negation, NestedPattern, Path, PathBinding, PathStep,
     PatternTarget, Peel, Polarity, Probe, ProbeAddressing, PureCall, QualifiedName, Record,
     RecordMember, RecordPattern, RecordPatternMember, ReductionPlan, Reference, RegexCase,
     RegexSelector, Relation, RelationalMembership, RenameSource, ScalarRelation,

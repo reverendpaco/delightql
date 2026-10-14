@@ -41,8 +41,7 @@ pub struct Spelling(pub(super) u32);
 /// stage, a compiler wrap, a CTE, a set-op arm, a scratch table.
 ///
 /// Occurrence, not spelling: two unaliased accesses to the same table are
-/// two `ScopeId`s. That is what makes them distinguishable at baptism, and
-/// it is the hole in today's mint monopoly.
+/// two `ScopeId`s. That is what makes them distinguishable at baptism.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ScopeId(pub(super) u32);
 

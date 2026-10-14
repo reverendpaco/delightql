@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! Admission of a dependent member (W5 #4): what the population-bearing run
+//! Admission of a dependent member: what the population-bearing run
 //! cannot preserve refuses by name (top-grammar, the population of a
 //! correlated interior: a keyless reduction, a bare aggregate, a
 //! non-equality bound). The fences hold over the whole population the
@@ -47,8 +47,8 @@ pub(crate) enum NonEquality {
 }
 
 /// The fences: an inline dependent member refuses a keyless reduction and
-/// a bare reduction over its population (F-CORR-2a), and a bound over a
-/// population no equality names (F-CORR-2c).
+/// a bare reduction over its population, and a bound over a
+/// population no equality names.
 pub(crate) fn judge(route: Route, dependent: bool, steps: &PopulationSteps) -> Result<(), Refusal> {
     if !dependent {
         return Ok(());
@@ -87,5 +87,6 @@ pub(crate) fn grade_refusal(callee: &str, contradiction: Contradiction) -> Refus
         Contradiction::PerRowInReduction => refuse::per_row_in_reduction(callee),
         Contradiction::ReducingInReduced => refuse::nested_reduction(callee),
         Contradiction::WindowOutsideWindow => refuse::needs_window(callee),
+        Contradiction::WindowArity { given, min, max } => refuse::window_arity(callee, given, min, max),
     }
 }

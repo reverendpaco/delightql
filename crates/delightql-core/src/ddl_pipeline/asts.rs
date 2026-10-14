@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! A declared table as the companion cells spell it (ddl-grammar.md): each
+//! A declared table as the companion cells spell it: each
 //! cell parsed at the root its column selects, nothing in it judged.
 
 use crate::pipeline::asts::core::expressions::domain::DomainExpression;

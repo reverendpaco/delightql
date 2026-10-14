@@ -20,7 +20,7 @@ use crate::pipeline::middle::core::node::{
 use crate::pipeline::middle::core::refuse::{self, Refusal};
 use crate::pipeline::middle::facade::{
     self, AstPipeOp, CallArguments, CaseExpression, DomainExpression, Enclyph, FrameBound,
-    FrameMode, FunctionApplication, GroupSpec, KnownCall, LiteralValue, NamedProof, NamedReference,
+    FrameMode, FunctionApplication, GroupSpec, KnownCall, LiteralValue, NamedProof, NamedReference, TargetAnswer,
     OutItem, RecordMember, ReductionItem, Reference, ScalarArgument, ScalarRelation, Spread,
     StandardApplication, TruthExpression, TupleElement,
 };
@@ -28,6 +28,17 @@ use crate::pipeline::middle::facade::{
 /// A window elaborated where its use stands: the partition, the order and
 /// the frame.
 pub(super) type Windowing = (Vec<ExprId>, Vec<crate::pipeline::middle::core::node::OrderKey>, Option<Frame>);
+
+/// What an unqualified callee selects, in the callable lookup's order: a
+/// callable formal of the body being read, a query-local value definition
+/// (of the block at its index), a visible DQL function of the catalog; else
+/// none.
+pub(super) enum Selected {
+    Formal(super::calls::Callable),
+    Local(usize),
+    Family(crate::pipeline::middle::select::Family),
+    None,
+}
 
 /// The window a call stands under: none, its own spec, or the window a
 /// windowed use of the definition whose body the call is hands it.
@@ -56,10 +67,14 @@ impl Elaborator<'_, '_> {
     /// in it.
     #[stacksafe::stacksafe]
     pub(super) fn value(&mut self, expr: &DomainExpression, at: CallPosition) -> Result<ExprId, Refusal> {
-        match expr {
-            DomainExpression::Reference(reference) => self.reference(reference),
-            DomainExpression::Application(application) => self.application(application, at),
-        }
+        self.declared_part(
+            super::unread::Part::Value(expr),
+            |e| match expr {
+                DomainExpression::Reference(reference) => e.reference(reference),
+                DomainExpression::Application(application) => e.application(application, at),
+            },
+            |_, stand_in| Ok(stand_in),
+        )
     }
 
     /// A written named reference: its address, resolved.
@@ -104,6 +119,7 @@ impl Elaborator<'_, '_> {
                     | ExprKind::Call { .. }
                     | ExprKind::Window { .. }
                     | ExprKind::Infix(..)
+                    | ExprKind::Negate(_)
                     | ExprKind::Case { .. }
                     | ExprKind::Crossed(_)
                     | ExprKind::Scalar { .. }
@@ -127,6 +143,10 @@ impl Elaborator<'_, '_> {
                 let r = self.value(&infix.right, at)?;
                 self.b.infix(infix.operator, l, r)
             }
+            FunctionApplication::Negation(negation) => {
+                let operand = self.value(&negation.operand, at)?;
+                self.b.negate(operand)
+            }
             FunctionApplication::Case(case) => self.case(case, at),
             FunctionApplication::Crossed(crossing) => {
                 // A crossed truth is a value: its values stand where it does.
@@ -139,7 +159,15 @@ impl Elaborator<'_, '_> {
                 };
                 let chain = (**body).clone().attached();
                 let rel = self.chain(&chain)?;
+                self.read_through_copy(super::unread::Copied::Scalarized(body))?;
                 crate::pipeline::middle::core::decide::effect::fence(&self.b, rel, "a scalar subquery")?;
+                // CARDINALITY IS AUTHORED, DEGREE IS JUDGED: the relation's
+                // heading decides the one-column guarantee here, never the
+                // engine.
+                let width = Arena::rel(&self.b, rel).heading().displayed().count();
+                if width != 1 {
+                    return Err(refuse::compression_degree(width));
+                }
                 Ok(self.b.scalar(rel))
             }
             FunctionApplication::Enclyph(Enclyph::Record(record)) if at == CallPosition::Reduction => {
@@ -604,19 +632,8 @@ impl Elaborator<'_, '_> {
         let call = standard.call.call();
         let (written, qualifier) = self.input.callee_name(&call.callee);
         let name = written.as_str().to_string();
-        // A qualified callee selects only in the one namespace its route
-        // reaches, or names the target provider; a miss refuses and never
-        // reaches the target (THE TARGET SURFACE IS OPEN, steps 3 and 4).
         if let Some(q) = &qualifier {
-            let local = written.clone();
-            let referred = self.judge(&local, Some(q))?;
-            if !matches!(referred, crate::pipeline::middle::select::Referred::Provider) {
-                let spelled = format!("{}.{name}", self.input.qualifier_spelled(q));
-                let family = match referred.referent()? {
-                    Some(crate::pipeline::middle::select::Referent::Family(family)) => family,
-                    Some(_) => return Err(refuse::outside("an engine-served callee")),
-                    None => return Err(refuse::qualified_callee_unknown(&spelled)),
-                };
+            if let Some(family) = self.qualified_callee(&written, q)? {
                 let window = self.windowing(under)?;
                 return self.catalog_call(&family, &call.arguments, at, window);
             }
@@ -628,30 +645,37 @@ impl Elaborator<'_, '_> {
             return self.cast(&call.arguments, at);
         }
         if matches!(&call.arguments, CallArguments::Scalar(args) if args.iter().any(is_star)) {
-            if self.input.target_admits_star(&name, argument_count(&call.arguments)) == Some(false) {
-                return Err(refuse::star_argument(&name, self.input.target_family()));
+            // An open target admits the star: the bound elaboration judges it.
+            if let TargetAnswer::Known(Some(false)) = self.input.target_admits_star(&name, argument_count(&call.arguments)) {
+                return Err(refuse::star_argument(&name, &self.input.target_family()));
             }
         }
         if qualifier.is_none() {
-            let local = written.clone();
-            // A callable formal of the body being read is applied; under a
-            // window, the callable the formal is bound to is windowed.
-            if let Some(callable) = self.callable_formal(&local) {
-                return match self.windowing(under)? {
-                    Some(window) => self.windowed_callable(&local, callable, &call.arguments, window),
-                    None => self.apply_callable(&local, callable, &call.arguments, at),
-                };
+            match self.unqualified_callee(&written)? {
+                // A callable formal of the body being read is applied; under
+                // a window, the callable the formal is bound to is windowed.
+                Selected::Formal(callable) => {
+                    return match self.windowing(under)? {
+                        Some(window) => self.windowed_callable(&written, callable, &call.arguments, window),
+                        None => self.apply_callable(&written, callable, &call.arguments, at),
+                    };
+                }
+                Selected::Local(block) => {
+                    let window = self.windowing(under)?;
+                    let definition = self.local_value_definition(block, &written)?;
+                    return self.value_call(definition, &call.arguments, at, window);
+                }
+                Selected::Family(family) => {
+                    let window = self.windowing(under)?;
+                    return self.catalog_call(&family, &call.arguments, at, window);
+                }
+                Selected::None => {}
             }
-            if let Some((block, _)) = self.claim(&local, facade::QueryLocalDemand::Value)? {
-                let window = self.windowing(under)?;
-                let definition = self.local_value_definition(block, &local)?;
-                return self.value_call(definition, &call.arguments, at, window);
-            }
-            // The callable lookup's first step: a visible DQL value function
-            // of the catalog is selected before the target is called.
-            if let Some(crate::pipeline::middle::select::Referent::Family(family)) = self.refer(&local, None)? {
-                let window = self.windowing(under)?;
-                return self.catalog_call(&family, &call.arguments, at, window);
+            if let Some(stand_in) = self.declaration_stand_in() {
+                // A later definition may bind the callee: only what no
+                // binding of it changes is read (`Self::read_call`).
+                self.read_call(standard)?;
+                return Ok(stand_in);
             }
         }
         // A context marker selects a definition's context calling mode; a
@@ -664,9 +688,7 @@ impl Elaborator<'_, '_> {
             // A scalar built-in is no window function: a window cannot ride
             // it. Its arguments are judged first.
             let args = self.arguments(&call.arguments, CallPosition::Value)?;
-            if self.input.known_call(&name, args.len()) == KnownCall::Scalar {
-                return Err(refuse::not_a_window(&name, "a scalar function"));
-            }
+            self.windowable(&name, args.len())?;
             let (partition, order, frame) = self
                 .windowing(under)?
                 .ok_or_else(|| refuse::elaboration_contract("a windowed call with no window"))?;
@@ -675,11 +697,13 @@ impl Elaborator<'_, '_> {
         let arity = self.argument_arity(&call.arguments)?;
         let known = match self.input.known_call(&name, arity) {
             KnownCall::Scalar => Known::Scalar,
-            KnownCall::Window => Known::Window,
+            KnownCall::Window { .. } => Known::Window,
             KnownCall::Aggregate => Known::Aggregate,
             KnownCall::Unknown => Known::Unknown,
         };
-        let reduces = self.input.target_reduces(&name, arity);
+        // An open target takes the author's position: a call it may or may
+        // not reduce is row-wise here, and the bound elaboration judges it.
+        let reduces = matches!(self.input.target_reduces(&name, arity), TargetAnswer::Known(true));
         let args = self.arguments(&call.arguments, grade::argument_position(at, known, reduces))?;
         let e = match self.column {
             Some(column) => self.b.call_within(callee, args, at, known, reduces, column, &self.switches)?,
@@ -699,6 +723,43 @@ impl Elaborator<'_, '_> {
         Ok(e)
     }
 
+    /// The family a qualified callee selects in the one namespace its route
+    /// reaches; `None` where it names the target provider. A miss refuses
+    /// and never reaches the target (THE TARGET SURFACE IS OPEN, steps 3
+    /// and 4).
+    pub(super) fn qualified_callee(
+        &mut self,
+        written: &Name,
+        qualifier: &facade::Qualifier,
+    ) -> Result<Option<crate::pipeline::middle::select::Family>, Refusal> {
+        let referred = self.judge(written, Some(qualifier))?;
+        if matches!(referred, crate::pipeline::middle::select::Referred::Provider) {
+            return Ok(None);
+        }
+        let spelled = format!("{}.{}", self.input.qualifier_spelled(qualifier), written.as_str());
+        match referred.referent()? {
+            Some(crate::pipeline::middle::select::Referent::Family(family)) => Ok(Some(family)),
+            Some(_) => Err(refuse::outside("an engine-served callee")),
+            None => Err(refuse::qualified_callee_unknown(&spelled)),
+        }
+    }
+
+    /// What an unqualified callee selects (`Selected`).
+    pub(super) fn unqualified_callee(&mut self, written: &Name) -> Result<Selected, Refusal> {
+        if let Some(callable) = self.callable_formal(written) {
+            return Ok(Selected::Formal(callable));
+        }
+        if let Some((block, _)) = self.claim(written, facade::QueryLocalDemand::Value)? {
+            return Ok(Selected::Local(block));
+        }
+        // The callable lookup's first step: a visible DQL value function of
+        // the catalog is selected before the target is called.
+        if let Some(crate::pipeline::middle::select::Referent::Family(family)) = self.refer(written, None)? {
+            return Ok(Selected::Family(family));
+        }
+        Ok(Selected::None)
+    }
+
     /// A guarded call `f:(args | guard)` (domain-expressions FN.45): its
     /// guard a truth over the rows its arguments are read from. On a target
     /// function the call's constructor admits it (`Builder::guarded_call`,
@@ -712,36 +773,42 @@ impl Elaborator<'_, '_> {
         let call = standard.call.call();
         let (local, qualifier) = self.input.callee_name(&call.callee);
         let name = local.as_str().to_string();
-        let defined = qualifier.is_some()
-            || name == "cast"
-            || self.callable_formal(&local).is_some()
-            || self.claim(&local, facade::QueryLocalDemand::Value)?.is_some()
-            || matches!(self.refer(&local, None)?, Some(crate::pipeline::middle::select::Referent::Family(_)));
+        let defined =
+            qualifier.is_some() || name == "cast" || !matches!(self.unqualified_callee(&local)?, Selected::None);
         if defined {
             if under.windowed() {
                 return Err(refuse::outside("a guard on a windowed call of a DQL definition, a formal or a cast"));
             }
             let value = self.standard_under(&StandardApplication::plain(standard.call.clone()), at, Under::None)?;
+            self.read_through_copy(super::unread::Copied::Call(standard))?;
             if crate::pipeline::middle::core::node::expr::population_sensitive(&self.b, value) {
                 return Err(refuse::outside("a guard on a DQL definition whose value reads a population"));
             }
             let holds = self.truth_in(guard, Consumer::Value, at)?;
             return self.b.case(None, vec![(CaseArm::Truth(holds), value)], None, &self.switches);
         }
+        if let Some(stand_in) = self.declaration_stand_in() {
+            self.read_call(standard)?;
+            return Ok(stand_in);
+        }
         let arity = self.argument_arity(&call.arguments)?;
         let known = match self.input.known_call(&name, arity) {
             KnownCall::Scalar => Known::Scalar,
-            KnownCall::Window => Known::Window,
+            KnownCall::Window { .. } => Known::Window,
             KnownCall::Aggregate => Known::Aggregate,
             KnownCall::Unknown => Known::Unknown,
         };
-        let reduces = self.input.target_reduces(&name, arity);
+        // An open target takes the author's position: a call it may or may
+        // not reduce is row-wise here, and a windowed guard on it is
+        // admitted; the bound elaboration judges both.
+        let answer = self.input.target_reduces(&name, arity);
+        let reduces = matches!(answer, TargetAnswer::Known(true));
         let callee = Callee { name: name.clone() };
         if under.windowed() {
             match known {
                 Known::Scalar => return Err(refuse::not_a_window(&name, "a scalar function")),
                 Known::Window => return Err(refuse::guard_on_window_function(&name)),
-                Known::Unknown if !reduces => {
+                Known::Unknown if answer == TargetAnswer::Known(false) => {
                     return Err(refuse::outside("a guard on a windowed call of a function not known to aggregate"))
                 }
                 Known::Aggregate | Known::Unknown => {}
@@ -938,9 +1005,19 @@ impl Elaborator<'_, '_> {
     }
 
     /// A truth whose values stand at `at`: a condition's at a row-wise
-    /// position, a crossed truth's where the crossing stands.
-    #[stacksafe::stacksafe]
+    /// position, a crossed truth's where the crossing stands. Where a
+    /// declaration reads past it, a truth only a use can read stands in as
+    /// the empty conjunction.
     fn truth_in(&mut self, truth: &TruthExpression, consumer: Consumer, at: CallPosition) -> Result<TruthId, Refusal> {
+        self.declared_part(
+            super::unread::Part::Truth(truth),
+            |e| e.truth_read(truth, consumer, at),
+            |e, _| Ok(e.b.and(Vec::new())),
+        )
+    }
+
+    #[stacksafe::stacksafe]
+    fn truth_read(&mut self, truth: &TruthExpression, consumer: Consumer, at: CallPosition) -> Result<TruthId, Refusal> {
         match truth {
             TruthExpression::Comparison(c) => {
                 let l = self.value(&c.left, at)?;
@@ -1137,7 +1214,7 @@ impl Elaborator<'_, '_> {
 
     /// A membership written in a declared table's CHECK. Whether a NULL
     /// probe is in a set holding a NULL candidate is unruled; the switch
-    /// carries today's reading. The probe is in the set when it equals some
+    /// carries the reading in force. The probe is in the set when it equals some
     /// candidate row, component by component, each equality a verdict about
     /// the declared row.
     fn check_membership(&mut self, membership: &facade::Membership, consumer: Consumer) -> Result<TruthId, Refusal> {

@@ -8,9 +8,9 @@
 //! declaration environment, each binding the arguments to its own formals,
 //! and the call is the first clause whose guards hold.
 
-use super::value::{Under, Windowing};
+use super::value::{Selected, Under, Windowing};
 use super::{Building, Elaborator, Form, Frame};
-use crate::pipeline::middle::core::decide::grade::CallPosition;
+use crate::pipeline::middle::core::decide::grade::{self, CallPosition};
 use crate::pipeline::middle::core::heading::Name;
 use crate::pipeline::middle::core::ids::{ExprId, TruthId};
 use crate::pipeline::middle::core::node::expr::CaseArm;
@@ -53,6 +53,116 @@ pub(super) struct ValueDefinition {
     callable: Vec<bool>,
     context: ContextMode,
     clauses: Vec<ValueClause>,
+}
+
+impl ValueDefinition {
+    /// The places of what a call supplies that its formals receive after a
+    /// declared capture written without a context marker (`marked`), which
+    /// takes the first ones.
+    fn captured(&self, marked: bool) -> usize {
+        match (&self.context, marked) {
+            (ContextMode::Explicit(names), false) => names.len(),
+            _ => 0,
+        }
+    }
+
+    /// Whether the formal receiving what a call supplies at `place` takes a
+    /// callable: a captured place and a place past the formals take none.
+    fn takes_callable(&self, marked: bool, place: usize) -> bool {
+        place
+            .checked_sub(self.captured(marked))
+            .and_then(|k| self.callable.get(k))
+            .copied()
+            .unwrap_or(false)
+    }
+}
+
+/// What the formals of a call's callee take, as the callable lookup selects
+/// it where the call stands (`Elaborator::formals`).
+pub(super) enum Formals {
+    /// Every argument is a value: the target's functions, `cast`, a
+    /// callable formal (one value flows into it), a fact function.
+    Values,
+    /// A value definition's formals, by place.
+    Definition(ValueDefinition),
+    /// No definition answers the callee yet, where a declaration is read: a
+    /// later one decides which formal takes a callable.
+    Unanswered,
+}
+
+/// Where a written argument lands among what its call supplies: at one
+/// place, or, past a spread, at a place or after it, since a spread supplies
+/// one value per column of the heading it covers.
+#[derive(Clone, Copy)]
+pub(super) enum Place {
+    At(usize),
+    From(usize),
+}
+
+impl Place {
+    /// The place of the argument written next.
+    pub(super) fn next(self) -> Self {
+        match self {
+            Place::At(place) => Place::At(place + 1),
+            Place::From(place) => Place::From(place + 1),
+        }
+    }
+
+    /// The place after a spread written here.
+    pub(super) fn spread(self) -> Self {
+        match self {
+            Place::At(place) | Place::From(place) => Place::From(place),
+        }
+    }
+}
+
+impl Formals {
+    /// Whether the formal receiving the argument written at `place` may take
+    /// a callable: where no definition answers, it may; past a spread, it
+    /// may where any formal from the least place on does.
+    pub(super) fn may_take_callable(&self, marked: bool, place: Place) -> bool {
+        match (self, place) {
+            (Formals::Values, _) => false,
+            (Formals::Unanswered, _) => true,
+            (Formals::Definition(definition), Place::At(place)) => definition.takes_callable(marked, place),
+            (Formals::Definition(definition), Place::From(least)) => (least
+                ..definition.captured(marked) + definition.callable.len())
+                .any(|place| definition.takes_callable(marked, place)),
+        }
+    }
+}
+
+impl Callable {
+    /// What a callable formal stands for where its definition is declared:
+    /// its composition input unchanged, written in the environment `env`.
+    fn identity(env: usize) -> Self {
+        Callable {
+            landed: DomainExpression::Application(FunctionApplication::Open(facade::DomainHole::CompositionInput)),
+            env,
+            functor: false,
+        }
+    }
+}
+
+/// What one value definition instance binds: by position, each formal's
+/// value or callable; the caller's environment a row capture reads; the
+/// names an explicit capture binds; and the window a windowed use hands to
+/// the one call the body is.
+struct Binding {
+    values: Vec<Option<ExprId>>,
+    callables: Vec<Option<Callable>>,
+    context: Option<usize>,
+    named: Vec<(Name, ExprId)>,
+    handed: Option<(facade::StandardApplication, Windowing)>,
+    /// Whether the values are stand-ins where the definition is declared,
+    /// for what no caller supplies.
+    stands_in: bool,
+}
+
+/// A catalog family a call selects, as the call reads it.
+enum CatalogCallee {
+    Fact(super::instances::Definition),
+    Value(ValueDefinition),
 }
 
 /// One argument as the call supplies it.
@@ -179,15 +289,48 @@ impl Elaborator<'_, '_> {
         at: CallPosition,
         window: Option<Windowing>,
     ) -> Result<ExprId, Refusal> {
+        match self.catalog_callee(family)? {
+            CatalogCallee::Fact(definition) => {
+                if window.is_some() {
+                    return Err(refuse::not_a_window(family.name().as_str(), "a DQL fact function"));
+                }
+                self.fact_call(definition, arguments, None, at)
+            }
+            CatalogCallee::Value(definition) => self.value_call(definition, arguments, at, window),
+        }
+    }
+
+    /// A catalog value function or fact function, as a call reads it.
+    fn catalog_callee(&mut self, family: &crate::pipeline::middle::select::Family) -> Result<CatalogCallee, Refusal> {
         let definition = self.catalog_definition(family, &[facade::DefKind::Function, facade::DefKind::FactFunction])?;
         if fact_mode(&definition).is_ok() {
-            if window.is_some() {
-                return Err(refuse::not_a_window(family.name().as_str(), "a DQL fact function"));
-            }
-            return self.fact_call(definition, arguments, None, at);
+            return Ok(CatalogCallee::Fact(definition));
         }
-        let definition = self.catalog_value_definition(definition)?;
-        self.value_call(definition, arguments, at, window)
+        Ok(CatalogCallee::Value(self.catalog_value_definition(definition)?))
+    }
+
+    /// What the formals of `standard`'s callee take, selected where the
+    /// call stands as `Self::standard_under` selects it, in its order.
+    pub(super) fn formals(&mut self, standard: &facade::StandardApplication) -> Result<Formals, Refusal> {
+        let (written, qualifier) = self.input.callee_name(&standard.call.call().callee);
+        let family = match &qualifier {
+            Some(qualifier) => match self.qualified_callee(&written, qualifier)? {
+                Some(family) => family,
+                None => return Ok(Formals::Values),
+            },
+            None if written.as_str() == "cast" => return Ok(Formals::Values),
+            None => match self.unqualified_callee(&written)? {
+                Selected::Formal(_) => return Ok(Formals::Values),
+                Selected::Local(block) => return Ok(Formals::Definition(self.local_value_definition(block, &written)?)),
+                Selected::Family(family) => family,
+                Selected::None if self.declaration_stand_in().is_some() => return Ok(Formals::Unanswered),
+                Selected::None => return Ok(Formals::Values),
+            },
+        };
+        Ok(match self.catalog_callee(&family)? {
+            CatalogCallee::Fact(_) => Formals::Values,
+            CatalogCallee::Value(definition) => Formals::Definition(definition),
+        })
     }
 
     /// A value definition called at `at`: its arguments read where the call
@@ -246,9 +389,82 @@ impl Elaborator<'_, '_> {
         }
         let env = self.suspended.len();
         let context = matches!(captured, Captured::Row).then_some(env);
-        let named_captures = match captured {
+        let named = match captured {
             Captured::Named(named) => named,
             Captured::None | Captured::Row => Vec::new(),
+        };
+        let binding = Binding {
+            values,
+            callables,
+            context,
+            named,
+            handed,
+            stands_in: false,
+        };
+        self.value_instance(&definition, binding, at)
+    }
+
+    /// A value definition read where it is declared (`read_declared`). Each
+    /// value formal, and each name an explicit capture declares, stands in
+    /// as a column of one declaration row; each callable formal stands in as
+    /// the identity callable, so a call of the formal's name never selects a
+    /// definition so spelled; a row capture reads no row.
+    pub(super) fn declared_value(&mut self, definition: ValueDefinition) -> Result<(), Refusal> {
+        let captured = match &definition.context {
+            ContextMode::Explicit(names) => names.clone(),
+            ContextMode::None | ContextMode::Implicit => Vec::new(),
+        };
+        let plain = definition.callable.iter().filter(|c| !**c).count();
+        let mut stand_ins = self.declaration_values(plain + captured.len())?.into_iter();
+        let env = self.suspended.len();
+        let mut values = Vec::with_capacity(definition.callable.len());
+        let mut callables = Vec::with_capacity(definition.callable.len());
+        for takes_callable in &definition.callable {
+            match takes_callable {
+                true => {
+                    values.push(None);
+                    callables.push(Some(Callable::identity(env)));
+                }
+                false => {
+                    values.push(stand_ins.next());
+                    callables.push(None);
+                }
+            }
+        }
+        let binding = Binding {
+            values,
+            callables,
+            context: (definition.context == ContextMode::Implicit).then_some(env),
+            named: captured.into_iter().zip(stand_ins).collect(),
+            handed: None,
+            stands_in: true,
+        };
+        self.read_declared(|e| e.value_instance(&definition, binding, CallPosition::Value).map(|_| ()))
+    }
+
+    /// One instance of a value definition: the first of its clauses whose
+    /// guards hold, each read in the definition's own environment with
+    /// `binding` bound to that clause's formals. With no clause selected
+    /// the instance is NULL.
+    fn value_instance(&mut self, definition: &ValueDefinition, binding: Binding, at: CallPosition) -> Result<ExprId, Refusal> {
+        let Binding {
+            values,
+            callables,
+            context,
+            named,
+            handed,
+            stands_in,
+        } = binding;
+        // Stand-ins are what a use supplies: the re-entry judgment reads
+        // them as undecided, never as nodes the instance made.
+        let actuals = match stands_in {
+            true => values
+                .iter()
+                .flatten()
+                .chain(named.iter().map(|(_, value)| value))
+                .map(|value| crate::pipeline::middle::core::instance::Actual::Value(*value))
+                .collect(),
+            false => Vec::new(),
         };
         let mut arms: Vec<(CaseArm, ExprId)> = Vec::new();
         let mut fallback = None;
@@ -257,14 +473,14 @@ impl Elaborator<'_, '_> {
             display: definition.display.clone(),
             local: definition.local,
             form: Form::Value,
-            actuals: Vec::new(),
-            stands_in: false,
+            actuals,
+            stands_in,
             frontier: None,
         });
         let read = (|| -> Result<(), Refusal> {
             for clause in &definition.clauses {
                 let mut frame = Frame {
-                    named: named_captures.clone(),
+                    named: named.clone(),
                     context,
                     captures: definition.context != ContextMode::None,
                     ..Frame::default()
@@ -277,7 +493,7 @@ impl Elaborator<'_, '_> {
                         frame.callables.push((formal.clone(), callable.clone()));
                     }
                 }
-                let (guard, result) = self.within_value_definition(&definition, frame, |e| {
+                let (guard, result) = self.within_value_definition(definition, frame, |e| {
                     let mut truths: Vec<TruthId> = Vec::with_capacity(clause.guards.len());
                     for guard in &clause.guards {
                         truths.push(e.truth(guard, Consumer::Value)?);
@@ -356,19 +572,9 @@ impl Elaborator<'_, '_> {
             return Err(refuse::context_without_row(&definition.display));
         }
         let rest = if marked { &written[1..] } else { &written[..] };
-        // A declared capture written without `..` takes the first arguments.
-        let offset = match (&definition.context, marked) {
-            (ContextMode::Explicit(names), false) => names.len(),
-            _ => 0,
-        };
         let mut supplied = Vec::with_capacity(rest.len());
         for argument in rest {
-            let takes_callable = supplied
-                .len()
-                .checked_sub(offset)
-                .and_then(|k| definition.callable.get(k))
-                .copied()
-                .unwrap_or(false);
+            let takes_callable = definition.takes_callable(marked, supplied.len());
             self.supplied(argument, takes_callable, at, &mut supplied)?;
         }
         let captured = match (&definition.context, marked) {
@@ -417,21 +623,11 @@ impl Elaborator<'_, '_> {
         out: &mut Vec<Supplied>,
     ) -> Result<(), Refusal> {
         match argument {
-            ScalarArgument::Value(value) if takes_callable && !value.distinct => match &value.value {
-                DomainExpression::Application(FunctionApplication::Standard(standard))
-                    if no_arguments(&standard.call.call().arguments)
-                        && standard.window.is_none()
-                        && standard.guard.is_none() =>
-                {
-                    out.push(Supplied::Callable(self.callable_actual(&facade::Callable::Functor(standard.clone()))?))
-                }
-                DomainExpression::Application(FunctionApplication::Template(template)) => {
-                    out.push(Supplied::Callable(self.callable_actual(&facade::Callable::String(template.clone()))?))
-                }
-                other => out.push(Supplied::Value(self.value(other, at)?)),
+            ScalarArgument::Value(value) => match supplied_callable(value, takes_callable) {
+                Some(callable) => out.push(Supplied::Callable(self.callable_actual(&callable)?)),
+                None if !value.distinct => out.push(Supplied::Value(self.value(&value.value, at)?)),
+                None => return Err(refuse::outside("a distinct argument to a value definition")),
             },
-            ScalarArgument::Value(value) if !value.distinct => out.push(Supplied::Value(self.value(&value.value, at)?)),
-            ScalarArgument::Value(_) => return Err(refuse::outside("a distinct argument to a value definition")),
             ScalarArgument::Callable(callable) => out.push(Supplied::Callable(self.callable_actual(callable)?)),
             ScalarArgument::Spread(facade::Spread::Glob(glob)) if glob.qualifier.is_none() => {
                 return Err(refuse::unruled("what a bare glob supplies to a value definition's arguments"))
@@ -533,9 +729,7 @@ impl Elaborator<'_, '_> {
             return Err(refuse::outside("a qualified callable applied under a window"));
         }
         let args = self.in_suspended(callable.env, Some(*flowing), |e| e.arguments(&call.arguments, CallPosition::Value))?;
-        if self.input.known_call(&callee, args.len()) == facade::KnownCall::Scalar {
-            return Err(refuse::not_a_window(&callee, "a scalar function"));
-        }
+        self.windowable(&callee, args.len())?;
         self.b.window(
             crate::pipeline::middle::core::node::Callee { name: callee },
             args,
@@ -543,6 +737,22 @@ impl Elaborator<'_, '_> {
             order,
             frame,
         )
+    }
+
+    /// Whether a target function called `name` over `arity` arguments may
+    /// ride a window, by what the language knows of it: a scalar built-in
+    /// takes none, and a window builtin is judged against its signature.
+    /// A windowed call of a target function is judged here, however it is
+    /// spelled, unless an earlier judgment refuses it: `cast` takes no
+    /// window, and a guard on a windowed call judges the callee's grade
+    /// itself.
+    pub(super) fn windowable(&self, name: &str, arity: usize) -> Result<(), Refusal> {
+        match self.input.known_call(name, arity) {
+            facade::KnownCall::Scalar => Err(refuse::not_a_window(name, "a scalar function")),
+            facade::KnownCall::Window { min, max } => grade::window_arity(arity, min, max)
+                .map_err(|c| crate::pipeline::middle::core::decide::admission::grade_refusal(name, c)),
+            facade::KnownCall::Aggregate | facade::KnownCall::Unknown => Ok(()),
+        }
     }
 
     /// Run `f` in the environment a body suspended (`env`), with `flowing`
@@ -618,6 +828,30 @@ impl Elaborator<'_, '_> {
         std::mem::swap(&mut self.scopes, &mut scopes);
         self.suspended[env].scopes = scopes;
         found
+    }
+}
+
+/// The callable a written value argument supplies where its formal takes a
+/// callable (`takes_callable`): a function written with no argument
+/// (`upper:()`) or an open template (`:"<{@}>"`) (FN.4). A distinct argument,
+/// and any other, is a value whatever formal takes it.
+pub(super) fn supplied_callable(
+    argument: &crate::pipeline::asts::core::expressions::ArgumentValue,
+    takes_callable: bool,
+) -> Option<facade::Callable> {
+    if !takes_callable || argument.distinct {
+        return None;
+    }
+    match &argument.value {
+        DomainExpression::Application(FunctionApplication::Standard(standard))
+            if no_arguments(&standard.call.call().arguments) && standard.window.is_none() && standard.guard.is_none() =>
+        {
+            Some(facade::Callable::Functor(standard.clone()))
+        }
+        DomainExpression::Application(FunctionApplication::Template(template)) => {
+            Some(facade::Callable::String(template.clone()))
+        }
+        _ => None,
     }
 }
 

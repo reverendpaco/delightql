@@ -1,6 +1,9 @@
 [package]
 name = "delightql-cli"
-version.workspace = true
+# The component's own version: release.toml names it, and the release check
+# refuses when the two disagree (it cannot inherit the workspace's: each
+# component bumps on its own).
+version = "0.1.0"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -11,9 +14,8 @@ name = "dql"
 path = "src/main.rs"
 
 [features]
-default = ["repl", "prettify", "formatter"]
-repl = ["dep:rustyline", "dep:crossterm", "dep:ctrlc", "dep:rexpect"]
-prettify = ["dep:tree-sitter-highlight"]
+default = ["repl", "formatter"]
+repl = ["dep:rustyline", "dep:ctrlc"]
 formatter = ["dep:delightql-formatter"]
 recursion_stats = ["delightql-core/recursion_stats"]
 
@@ -27,6 +29,7 @@ delightql-types = { path = "../delightql-types" }
 delightql-cli-siso = { path = "../delightql-cli-siso" }
 delightql-protocol = { path = "../delightql-protocol" }
 delightql-sqlite-relay = { path = "../delightql-sqlite-relay" }
+delightql-fatboy-relay = { path = "../delightql-fatboy-relay" }
 # Workspace dependencies
 serde.workspace = true
 serde_json.workspace = true
@@ -35,13 +38,10 @@ chrono.workspace = true
 clap.workspace = true
 clap_complete = "4.5"
 rusqlite.workspace = true
-tree-sitter.workspace = true
 # CLI-specific dependencies
 toml = "0.8"
-url = "2"
 log = "0.4"
 env_logger = "0.11"
-tree-sitter-highlight = { workspace = true, optional = true }
 base64 = "0.22"
 sha2 = "0.10"
 libc = "0.2"
@@ -49,19 +49,24 @@ stacksafe = "1"
 csv = "1"
 tar = "0.4"
 flate2 = "1"
-# The fatboy store lookup (fatboy_exec.rs) needs the platform data dir
-# in every build shape, so this is not gated behind the repl feature.
+# The client's own files (its exit record, the asking road) live in the
+# platform data dir in every build shape, so this is not gated behind the
+# repl feature.
 directories = "5.0"
 # dql man renders via a temp file: BSD/macOS man has no -l and cannot
 # read stdin, but every man treats a slash-containing arg as a file.
 tempfile.workspace = true
 # REPL dependencies (optional, enabled via 'repl' feature)
-rustyline = { path = "../rustyline", optional = true }
-crossterm = { version = "0.28", optional = true }
+# Pinned exactly: the REPL's keymap, hooks and terminal detection are this
+# release's. Default features off: `with-file-history` would make the
+# editor's default history a file-backed one, and the REPL keeps no line
+# history on disk; `with-dirs` serves file-name completion, which the
+# helper does not offer. `custom-bindings` carries Tab and Alt-Enter.
+rustyline = { version = "=18.0.1", default-features = false, features = ["custom-bindings"], optional = true }
 ctrlc = { version = "3.4", optional = true }
-rexpect = { version = "0.7", optional = true }
 
 [build-dependencies]
+cc = "1.0"
 chrono.workspace = true
 rusqlite.workspace = true
 

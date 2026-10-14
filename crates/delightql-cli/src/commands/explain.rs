@@ -17,8 +17,7 @@ use delightql_core::uri_registry::{
 };
 
 /// Load the identifier rows by standing up the in-memory system and
-/// querying the burned table — the same ~25ms a `dql query` pays, so
-/// explain's latency is unchanged (measured).
+/// querying the burned table — the same ~25ms a `dql query` pays.
 fn load_rows() -> Result<Vec<IdentifierEntry>> {
     let mut handle = crate::connection::open_handle(crate::connection::SessionProfile::client())?;
     let mut session = handle.session().map_err(|e| anyhow::anyhow!("{}", e))?;
@@ -123,32 +122,16 @@ fn explain_one(rows: &[IdentifierEntry], kind: UriKind, hierarchy: &str) -> Resu
 fn print_kind_facts(entry: &IdentifierEntry) {
     match entry.kind {
         UriKind::Danger => {
-            // Semantic-class gates are inline-only; the registry delegates
-            // to the compiler's own enforcement, so this cannot disagree
-            // with what the CLI actually accepts.
-            let overridable =
-                delightql_core::uri_registry::danger_cli_overridable(&entry.hierarchy);
+            // A gate is opened in the query text alone: writing the
+            // annotation opens it for that query, and it takes no state.
             println!();
-            if overridable {
-                println!(
-                    "Spellings: inline (~~danger://{} <STATE>~~)  |  CLI --danger {}=<STATE>",
-                    entry.hierarchy, entry.hierarchy
-                );
-            } else {
-                println!(
-                    "Spelling: inline only — (~~danger://{} <STATE>~~). Semantic-class: \
-                     it changes what the query MEANS, so it must be visible in the \
-                     query text, never a shell flag.",
-                    entry.hierarchy
-                );
-            }
-            println!("Session state: query sys.danger(*)");
+            println!("Spelling: inline (~~danger://{}~~)", entry.hierarchy);
         }
         UriKind::Config => {
             println!();
             println!(
-                "Spellings: inline (~~config://{} <STATE>~~)  |  CLI --config {}=<STATE>",
-                entry.hierarchy, entry.hierarchy
+                "Spelling: inline (~~config://{} [VALUE]~~)",
+                entry.hierarchy
             );
         }
         UriKind::Error => {

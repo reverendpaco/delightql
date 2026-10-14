@@ -79,7 +79,7 @@ impl DuckDBConnectionManager {
         if !Path::new(path).exists() {
             return Err(Runtime::Io {
                 message: format!(
-                    "Database file '{}' does not exist. Use --make-new-db-if-missing to create it.",
+                    "Database file '{}' does not exist. Use --create-db to create it.",
                     path
                 ),
             }
@@ -103,14 +103,8 @@ impl DuckDBConnectionManager {
         Ok(DuckDBConnectionManager { connection, info })
     }
 
-    /// Open an EXISTING DuckDB file READ-ONLY.
-    ///
-    /// DuckDB's write lock is exclusive per process, but it permits
-    /// concurrent read-only opens across processes. The stdio fatboy
-    /// spawns one process per relay session (introspection and execution
-    /// are separate children), so read-write would self-conflict on the
-    /// same file. The fatboy is query-only (no load path, DML rejected),
-    /// so read-only loses nothing.
+    /// Open an existing DuckDB file read-only; read-only opens can share
+    /// a file across processes, a writable open takes the exclusive lock.
     pub fn new_file_readonly(path: &str) -> Result<Self> {
         if !Path::new(path).exists() {
             return Err(Runtime::Io {
@@ -161,12 +155,8 @@ impl DuckDBConnectionManager {
 
     /// Interrupt any ongoing database operations
     /// This can be safely called from another thread to cancel a running query
-    ///
-    /// NOTE: DuckDB doesn't currently support interrupt handles like SQLite
     pub fn interrupt(&self) {
-        // DuckDB doesn't support interrupt handles yet
-        // This is a no-op for now
-        // TODO: Implement when DuckDB adds interrupt support
+        // No-op: the manager does not hold the engine's interrupt handle.
     }
 
     /// Execute a simple test query to verify connectivity
@@ -191,8 +181,6 @@ impl DuckDBConnectionManager {
 
     /// Close the connection explicitly
     pub fn close(self) -> Result<()> {
-        // The connection will be dropped when the Arc goes out of scope
-        // DuckDB handles cleanup automatically
         Ok(())
     }
 

@@ -1,11 +1,12 @@
 {
   "name": "delightql",
   "version": "0.1.0",
-  "description": "DelightQL Node.js binding via C-ABI",
+  "description": "The library for DelightQL, a query language that transpiles to SQL",
+  "homepage": "https://delightql.org",
+  "repository": { "type": "git", "url": "git+https://github.com/reverendpaco/delightql.git" },
+  "license": "Apache-2.0",
   "main": "index.js",
   "dependencies": {
-    "koffi": "^2.9",
-    "better-sqlite3": "^11.0",
-    "fzstd": "^0.1"
+    "koffi": "^2.9"
   }
 }

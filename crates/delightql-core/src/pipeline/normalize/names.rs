@@ -19,7 +19,7 @@ use crate::error::{DelightQLError, Result};
 use crate::pipeline::asts::core::metadata::NamespacePath;
 use crate::pipeline::asts::core::QualifiedName;
 use crate::pipeline::asts::vocabulary::{
-    Mark, Namespace, QualifierRoute, Ref, ResolutionMode, Vec1,
+    Mark, Namespace, QualifierRoute, Ref, Vec1,
 };
 use crate::pipeline::syntax::cst;
 use delightql_types::SqlIdentifier;
@@ -42,17 +42,6 @@ impl<'t> Normalizer<'t> {
         crate::pipeline::asts::core::WrittenBinder {
             name: self.identifier(node),
             namespace_path: crate::pipeline::asts::core::NamespacePath::empty(),
-        }
-    }
-
-    /// THE SLASH RIDES THE NAME. The token spans `/name` so that longest-match
-    /// can tell an engine reference from division — `x/2.2` is division,
-    /// because `2.2` is no identifier — which leaves the slash here to drop.
-    pub(crate) fn engine_name(&self, node: cst::EngineName<'t>) -> SqlIdentifier {
-        let text = self.text(node).trim_start_matches('/');
-        match text.starts_with('`') {
-            true => SqlIdentifier::stropped(strop_interior(text)),
-            false => SqlIdentifier::new(text),
         }
     }
 
@@ -99,26 +88,14 @@ impl<'t> Normalizer<'t> {
         })
     }
 
-    /// The one CST-boundary decode of a written reference.
-    pub(crate) fn reference(
-        &self,
-        node: cst::PredicateIdentifier<'t>,
-        mark: Mark,
-        resolution: ResolutionMode,
-    ) -> Result<Ref> {
-        let name = self.require(node.name(), "a predicate identifier has a name")?;
-        self.written_reference(node.namespace(), name, mark, resolution)
-    }
-
-    /// A written reference from its two parts. The citation spells them
-    /// around its mark (`ns.:f`) rather than as one `predicate_identifier`,
-    /// and decodes through the same act.
+    /// The one CST-boundary decode of a written reference, from its two
+    /// parts. The citation spells them around its mark (`ns.:f`) rather
+    /// than as one `predicate_identifier`, and decodes through the same act.
     pub(crate) fn written_reference(
         &self,
         namespace: Option<cst::NamespaceQual<'t>>,
         name: cst::Identifier<'t>,
         mark: Mark,
-        resolution: ResolutionMode,
     ) -> Result<Ref> {
         let name = self.identifier(name);
         Ok(Ref::written(
@@ -126,13 +103,13 @@ impl<'t> Normalizer<'t> {
             self.namespace_of(namespace)?,
             self.registry.intern(name.as_str(), name.is_stropped()),
             mark,
-            resolution,
         ))
     }
 
     /// A plain pure reference — the common case.
     pub(crate) fn plain_reference(&self, node: cst::PredicateIdentifier<'t>) -> Result<Ref> {
-        self.reference(node, Mark::Plain, ResolutionMode::Normal)
+        let name = self.require(node.name(), "a predicate identifier has a name")?;
+        self.written_reference(node.namespace(), name, Mark::Plain)
     }
 
     /// The `!` is part of the NAME: `stdout!` IS the entity, not `stdout`
@@ -151,7 +128,6 @@ impl<'t> Normalizer<'t> {
                     self.namespace_of(inner.namespace())?,
                     self.registry.intern(&marked, name.is_stropped()),
                     Mark::Effect,
-                    ResolutionMode::Normal,
                 ));
             }
         }
@@ -161,32 +137,9 @@ impl<'t> Normalizer<'t> {
         ))
     }
 
-    /// THE ENGINE'S CATALOG IS THE ENGINE'S — the slash routes the lookup
-    /// past DQL's catalog into the target engine's own namespace. The
-    /// engine segment is the namespace and the routing is the mode; nothing
-    /// downstream re-reads a slash.
-    pub(crate) fn engine_reference(&self, node: cst::EngineReference<'t>) -> Result<Ref> {
-        let engine = self.require(node.engine(), "an engine reference names its engine")?;
-        let name = self.require(node.name(), "an engine reference names its relation")?;
-        let engine = self.identifier(engine);
-        let name = self.engine_name(name);
-        Ok(Ref::written(
-            std::rc::Rc::clone(&self.registry),
-            Namespace::Path(Vec1::new(
-                self.registry.intern(engine.as_str(), engine.is_stropped()),
-            )),
-            self.registry.intern(name.as_str(), name.is_stropped()),
-            Mark::Plain,
-            ResolutionMode::TargetPassthrough,
-        ))
-    }
-
-    /// A relation name in either of its two spellings.
+    /// A relation name: a predicate identifier.
     pub(crate) fn relation_reference(&self, node: cst::RelationName<'t>) -> Result<Ref> {
-        match self.require(node.child(), "a relation name has a spelling")? {
-            cst::RelationNameChild::PredicateIdentifier(name) => self.plain_reference(name),
-            cst::RelationNameChild::EngineReference(name) => self.engine_reference(name),
-        }
+        self.plain_reference(self.require(node.child(), "a relation name has a spelling")?)
     }
 
     /// The spelling-shaped name the relational carriers still address by

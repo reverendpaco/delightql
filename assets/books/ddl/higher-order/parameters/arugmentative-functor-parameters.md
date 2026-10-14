@@ -19,7 +19,7 @@ called *scalar lifting*.  Because the definition declares a positional
 contract, a call site *may* pass bare scalars instead of a table:
 
 ```delightql
-foo("first", 2)(*)
+foo("first", 12)(*)
 ```
 
 The scalars are positionally matched to the declared columns `label` and

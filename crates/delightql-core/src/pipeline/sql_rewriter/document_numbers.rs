@@ -37,7 +37,7 @@
 // Only a target whose read is TYPED (SQLite's `json_extract` hands back an
 // integer or a real) makes no judgment. A target whose read erases the
 // category is judged; a target no lane has measured is judged too, because
-// the ruled alpha contract requires proof and an unmeasured read is not
+// the contract requires proof and an unmeasured read is not
 // proof.
 //
 // The document read is recognized by its typed operand, never by a
@@ -61,7 +61,7 @@
 // variant it shares. `TableExpression::TVF` has two producers: a sequence
 // expansion, whose function is the intrinsic iterator and takes a document
 // AS the document it iterates; and
-// `r_lower_tvf`, which lowers every authored relation functor — a catalog
+// `target_function`, which lowers every authored relation functor — a catalog
 // TVF or, under permissive resolution, any unknown target table function
 // (`generate_series`). The second is a callable the compiler did not spell:
 // it has no contract, and handed a document value it refuses, exactly as

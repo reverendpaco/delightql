@@ -29,8 +29,9 @@ use crate::pipeline::asts::core::{
     RegexCase, RegexSelector, Spread, StandardApplication, Tuple, Unresolved,
 };
 use crate::pipeline::asts::core::{NamedReference, Reference};
-use crate::pipeline::asts::vocabulary::{Mark, ResolutionMode, Vec1};
+use crate::pipeline::asts::vocabulary::{Mark, Vec1};
 use crate::pipeline::syntax::cst;
+use crate::pipeline::syntax::cst::TypedNode;
 use delightql_types::SqlIdentifier;
 
 type Domex = DomainExpression<Unresolved>;
@@ -300,8 +301,8 @@ impl<'t> Normalizer<'t> {
                 cst::InfixOperatorChild::BinaryOp(op) => operator = Some(op),
             }
         }
-        let operator = self.require(operator, "an infix form has an operator")?;
-        let text = self.text(operator);
+        let written = self.require(operator, "an infix form has an operator")?;
+        let text = self.text(written);
         let operator = binary_operator(text).ok_or_else(|| {
             Internal::invariant(
                 "normalize::value",
@@ -311,6 +312,26 @@ impl<'t> Normalizer<'t> {
         let mut operands = operands.into_iter();
         let left = self.require(operands.next(), "an infix form has a left operand")?;
         let right = self.require(operands.next(), "an infix form has a right operand")?;
+        // A SUBTRACTION GLUED TO A NEGATION is SQL's comment spelling, and an
+        // author coming from SQL who writes `x -- note` means no arithmetic:
+        // the glued pair refuses as the comment it reads as, whatever the
+        // negation heads (`x--y >> abs:()`). A gap keeps the two signs apart
+        // (`x - -y`), and a signed number is one token, so `x--1` subtracts
+        // the literal.
+        if let (crate::pipeline::asts::vocabulary::BinOp::Sub, Some(negation)) =
+            (operator, leading_negation(right))
+        {
+            let glued = match (
+                self.tree.byte_range(written),
+                self.tree.byte_range(negation),
+            ) {
+                (Some(sign), Some(negated)) => sign.end == negated.start,
+                _ => false,
+            };
+            if glued {
+                return Err(crate::pipeline::parse::diagnosis::dash_comment());
+            }
+        }
         let left = self.operand(left)?;
         let right = self.operand(right)?;
         Ok(DomainExpression::Application(FunctionApplication::Infix(
@@ -333,16 +354,7 @@ impl<'t> Normalizer<'t> {
 
     fn non_infix_application(&mut self, node: cst::NonInfixApplication<'t>) -> Result<Domex> {
         match node {
-            // PARENS ARE ADMISSION, NOT MEANING. They decide which expression
-            // is nested inside which and are spent here; nothing downstream
-            // re-decides grouping, and no receipt survives for a later pass
-            // to consult. An infix operand derives no infix form, so a nested
-            // infix IS the authored grouping and lowering reads it back from
-            // the structure.
-            cst::NonInfixApplication::ParenthesizedOperand(parens) => {
-                let inner = self.require(parens.child(), "parentheses enclose an expression")?;
-                self.domain_expression(inner)
-            }
+            cst::NonInfixApplication::ParenthesizedOperand(parens) => self.parenthesized(parens),
             // The operand stratum of the crossing: a non-infix truth read as
             // a value, standing wherever an operand stands.
             cst::NonInfixApplication::CrossedTruth(crossed) => self.crossed_truth(crossed),
@@ -364,14 +376,49 @@ impl<'t> Normalizer<'t> {
                 FunctionApplication::Enclyph(self.enclyph_like(enclyph)?),
             )),
             cst::NonInfixApplication::JsonAccess(access) => self.json_access(access),
-            // A DEFINITION-OWNED SCALAR REFERENCE leaves as its selection; a
-            // slot it stands in constrains its column, never binds one.
-            cst::NonInfixApplication::ParameterReference(parameter) => Ok(
-                DomainExpression::Reference(crate::pipeline::asts::core::Reference::Argument(
-                    self.parameter_reference(parameter)?,
-                )),
-            ),
+            cst::NonInfixApplication::ParameterReference(parameter) => {
+                self.parameter_expression(parameter)
+            }
+            cst::NonInfixApplication::UnaryNegation(negation) => {
+                let primary = self.require(negation.child(), "a negation negates a primary")?;
+                let operand = self.primary(primary)?;
+                Ok(DomainExpression::Application(
+                    FunctionApplication::Negation(crate::pipeline::asts::core::Negation {
+                        operand: Box::new(operand),
+                    }),
+                ))
+            }
         }
+    }
+
+    /// What a negation negates: the same reading each member has where it
+    /// stands as an application of its own.
+    fn primary(&mut self, node: cst::Primary<'t>) -> Result<Domex> {
+        match node {
+            cst::Primary::Reference(reference) => self.reference_expression(reference),
+            cst::Primary::ParameterReference(parameter) => self.parameter_expression(parameter),
+            cst::Primary::Ground(ground) => self.ground_expression(ground),
+            cst::Primary::FunctorLike(functor) => self.functor_like(functor),
+            cst::Primary::ParenthesizedOperand(parens) => self.parenthesized(parens),
+        }
+    }
+
+    /// PARENS ARE ADMISSION, NOT MEANING. They decide which expression is
+    /// nested inside which and are spent here; nothing downstream re-decides
+    /// grouping, and no receipt survives for a later pass to consult. An
+    /// infix operand derives no infix form, so a nested infix IS the authored
+    /// grouping and lowering reads it back from the structure.
+    fn parenthesized(&mut self, node: cst::ParenthesizedOperand<'t>) -> Result<Domex> {
+        let inner = self.require(node.child(), "parentheses enclose an expression")?;
+        self.domain_expression(inner)
+    }
+
+    /// A DEFINITION-OWNED SCALAR REFERENCE leaves as its selection; a slot it
+    /// stands in constrains its column, never binds one.
+    fn parameter_expression(&mut self, node: cst::ParameterReference<'t>) -> Result<Domex> {
+        Ok(DomainExpression::Reference(
+            crate::pipeline::asts::core::Reference::Argument(self.parameter_reference(node)?),
+        ))
     }
 
     // -----------------------------------------------------------------
@@ -387,12 +434,7 @@ impl<'t> Normalizer<'t> {
             // nothing can tell them apart — which is the point.
             cst::FunctorLike::Citation(citation) => {
                 let name = self.require(citation.name(), "a citation names a function")?;
-                let callee = self.written_reference(
-                    citation.namespace(),
-                    name,
-                    Mark::Plain,
-                    ResolutionMode::Normal,
-                )?;
+                let callee = self.written_reference(citation.namespace(), name, Mark::Plain)?;
                 let call = FunctorCall::scalar(callee, Vec::new());
                 StandardApplication::plain(self.seal_pure(call)?)
             }
@@ -1125,7 +1167,7 @@ has no reading. Parenthesize the operand the pipe receives."
         }
     }
 
-    /// A CONSTRUCTION member builds a value. The four forms are the grammar's,
+    /// A CONSTRUCTION member builds a value. The five forms are the grammar's,
     /// and a pattern's binders, reaches and anaphor have no derivation here.
     fn record_member(&mut self, node: cst::RecordMember<'t>) -> Result<RecordMember<Unresolved>> {
         match node {
@@ -1240,7 +1282,7 @@ has no reading. Parenthesize the operand the pipe receives."
         match node {
             cst::RelationLike::ScalarSubquery(subquery) => {
                 let callee = self.require(subquery.callee(), "an inner form names a relation")?;
-                let (identifier, passthrough) = self.relation_identifier(callee)?;
+                let identifier = self.relation_identifier(callee)?;
                 let interior =
                     self.require(subquery.interior(), "an inner form has an interior")?;
                 // COLON-FIRST: the relation the inner form names may be one
@@ -1266,7 +1308,7 @@ has no reading. Parenthesize the operand the pipe receives."
                             crate::pipeline::asts::vocabulary::FunctorMarks::default(),
                         )?
                     }
-                    None => self.mention_read(identifier.clone(), passthrough, Access::All),
+                    None => self.mention_read(identifier.clone(), Access::All),
                 };
                 let body = self.compressed_interior(interior, base)?;
                 Ok(DomainExpression::Application(
@@ -1504,6 +1546,23 @@ fn sourceless_needs_a_base() -> DelightQLError {
 
 /// The closed binary vocabulary, decoded at the one boundary that sees the
 /// authored glyph.
+/// The negation an operand BEGINS with: the operand itself, or one at the
+/// head of what it is (a function pipe's source), found down the nodes that
+/// start where the operand starts. A signed number is a token, never one.
+fn leading_negation<'t>(operand: cst::Operand<'t>) -> Option<cst::UnaryNegation<'t>> {
+    let mut node = operand.node();
+    loop {
+        if let Some(negation) = cst::UnaryNegation::cast(node) {
+            return Some(negation);
+        }
+        let first = node.child(0)?;
+        if first.start_byte() != node.start_byte() {
+            return None;
+        }
+        node = first;
+    }
+}
+
 fn binary_operator(text: &str) -> Option<crate::pipeline::asts::vocabulary::BinOp> {
     use crate::pipeline::asts::vocabulary::BinOp;
 

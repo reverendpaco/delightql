@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! Definition instances (W5 #5, #16). Every application is its own
+//! Definition instances. Every application is its own
 //! instance: its actuals are elaborated once, at the application, and the
 //! instance's body is elaborated with each formal bound to them. The one
 //! place instance identity decides anything is a recursive definition's
@@ -27,7 +27,7 @@ pub(crate) enum Actual {
     Rule(RuleValue),
 }
 
-/// A configured rule value (W5 #13, FN.48): the definition it designates
+/// A configured rule value (FN.48): the definition it designates
 /// and, by position, each configured actual or `None` for a position the
 /// spend supplies. A configured value read from the construction rows is a
 /// passenger's value, born over `capture`, the construction rows carrying

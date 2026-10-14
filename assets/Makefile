@@ -15,7 +15,18 @@ CONTENT_VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' ../Cargo.toml | h
 # rustc host triple (the same value for any non-cross build).
 TARGET ?= $(shell rustc -vV | sed -n 's/^host: //p')
 
+# The editor parser is machine code that ships inside a dql built for
+# TARGET, so it is TARGET's: build.rs passes the C compiler the cc crate
+# picks for TARGET (under cargo-zigbuild, zig) and that compiler's target
+# flags. Manual runs use the host's cc, right only for the host triple.
+PARSER_CC ?= cc
+PARSER_CFLAGS ?=
+
 GRAMMAR := ../grammar
+# What depends on TARGET lives under bundled/$(TARGET)/, so builds for
+# different targets neither reuse nor overwrite each other's parser.
+TARGET_DIR := bundled/$(TARGET)
+PARSER_SO := $(TARGET_DIR)/delightql.so
 
 .PHONY: bundle books man editor clean
 bundle: books man editor
@@ -28,12 +39,11 @@ man:
 	@mkdir -p bundled
 	uv run bin/bundle.py man --man-dir man/man1 --output bundled/man.sqlite --content-version $(CONTENT_VERSION)
 
-editor: $(GRAMMAR)/delightql.so
+editor: $(PARSER_SO)
 	@test -n "$(TARGET)" || { echo "TARGET is required (platform triple for parser_artifact)"; exit 1; }
-	@mkdir -p bundled
 	uv run bin/bundle.py editor --grammar-dir $(GRAMMAR) --queries-dir $(GRAMMAR)/queries \
-		--parser-so $(GRAMMAR)/delightql.so --parser-src $(GRAMMAR)/src/parser.c \
-		--target $(TARGET) --output bundled/editor.sqlite --content-version $(CONTENT_VERSION)
+		--parser-so $(PARSER_SO) --parser-src $(GRAMMAR)/src/parser.c \
+		--target $(TARGET) --output $(TARGET_DIR)/editor.sqlite --content-version $(CONTENT_VERSION)
 
 # parser.c has ONE producer: delightql-cst's build.rs, which enforces the
 # pinned tree-sitter CLI. No generate rule here — a second invocation
@@ -43,8 +53,11 @@ editor: $(GRAMMAR)/delightql.so
 # target" — run cargo build first).
 # Compilation is the expensive step (seconds, not sub-second), so unlike
 # the bundling targets it carries a real mtime prerequisite.
-$(GRAMMAR)/delightql.so: $(GRAMMAR)/src/parser.c
-	cc -o $@ -I$(GRAMMAR)/src $(GRAMMAR)/src/parser.c -shared -Os -fPIC
+# -g0 comes last because the target's compiler may ask for debug info (zig's
+# wrapper always does), which would only enlarge the copy dql embeds.
+$(PARSER_SO): $(GRAMMAR)/src/parser.c
+	@mkdir -p $(@D)
+	$(PARSER_CC) $(PARSER_CFLAGS) -o $@ -I$(GRAMMAR)/src $(GRAMMAR)/src/parser.c -shared -Os -fPIC -g0
 
 clean:
 	rm -rf bundled

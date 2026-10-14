@@ -44,7 +44,7 @@ fn the_namespace_separator_is_not_the_metadata_sigil() {
     refuses("e(*) |> %(~> country::status::{ fn })");
 }
 
-/// THE SET IS CLOSED: a generic annotation refuses. The five lawful ones and
+/// THE SET IS CLOSED: a generic annotation refuses. The four lawful ones and
 /// the reserved room are the whole set.
 #[test]
 fn a_generic_annotation_refuses() {
@@ -115,17 +115,11 @@ fn a_sigma_body_is_truth_material() {
     refuses("p(x, y) :- 3 + 4");
 }
 
-/// A passthrough DML target is never legal: the engine's catalog is the
-/// engine's, and a mutation target takes a predicate identifier alone. The pair
-/// is unconstructible rather than checked.
+/// The slash names nothing: no mutation target or effect name is spelled with
+/// one, as no relation is.
 #[test]
-fn an_engine_reference_is_never_a_mutation_target() {
+fn a_slash_spells_no_mutation_target_or_effect() {
     refuses("main/x!!(*), a = 1 |> update!(*)");
-}
-
-/// An engine reference is never an effect name either.
-#[test]
-fn an_engine_reference_is_never_an_effect_name() {
     refuses("main/log!(*)");
 }
 

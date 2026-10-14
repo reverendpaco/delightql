@@ -68,9 +68,6 @@ impl Default for NamespacePath {
 #[derive(Debug, Clone, PartialEq)]
 pub struct NamespaceItem {
     pub name: SqlIdentifier,
-    // Future fields for late binding:
-    // pub backend_hint: Option<NamespaceKind>,
-    // pub link_info: Option<DatabaseLink>,
 }
 
 /// Errors that can occur when constructing or using namespace paths

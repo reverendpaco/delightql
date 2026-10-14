@@ -106,7 +106,6 @@ pub(crate) fn diagnose(tokens: &[Token], source: &str) -> Option<DelightQLError>
         .or_else(|| diagnose_dml_marker(&query_tokens(tokens)))
         .or_else(|| diagnose_anonymous_target(&query_tokens(tokens)))
         .or_else(|| diagnose_nested_directive_position(&query_tokens(tokens)))
-        .or_else(|| diagnose_sort_minus(tokens))
         .or_else(|| diagnose_is_null(tokens, source))
         .or_else(|| diagnose_anon_space(tokens))
         .or_else(|| diagnose_empty_anon(tokens))
@@ -390,7 +389,7 @@ fn diagnose_unmarked_effect_label(tokens: &[Token]) -> Option<DelightQLError> {
 /// A PURE HEAD OVER AN EFFECTFUL BODY. A relational rule's body is a `relex`
 /// and an effect rule's is an `effrelex`, so a head without `!` whose body
 /// demands a directive has no derivation — the rule the author broke is the
-/// receipt algebra's R1, and the grammar can only say "unexpected token".
+/// receipt algebra's PURITY law, and the grammar can only say "unexpected token".
 ///
 /// Keyed on what the author TYPED: a neck at group depth zero, a head left of
 /// it that carries no `!` on its own subject, and a directive call to the
@@ -447,7 +446,7 @@ fn diagnose_pure_head_effect_body(tokens: &[Token]) -> Option<DelightQLError> {
     }))
 }
 
-/// A session directive standing INSIDE a group. R9: a session directive is
+/// A session directive standing INSIDE a group. A session directive is
 /// legal at the REPL/CLI top level or in the liminal space, and nowhere else;
 /// the grammar admits an effect call only through the effect chain's own
 /// alternatives, so a directive written in a data position has no derivation
@@ -1104,6 +1103,18 @@ fn diagnose_anonymous_target(tokens: &[Token]) -> Option<DelightQLError> {
     })
 }
 
+/// THE `--` TEACHING, one text for both roads that refuse a glued minus
+/// pair: the recovered parse below, and normalization's refusal of a binary
+/// `-` glued to a negation's sign, which parses.
+pub(crate) fn dash_comment() -> DelightQLError {
+    DelightQLError::from(Parse::Comment {
+        message: "`--` is not a comment in DelightQL — it lexes as two `-` \
+                  operators. Line comments are `//`. (If subtraction of a \
+                  negative was meant, group it: `a - (-b)`.)"
+            .to_string(),
+    })
+}
+
 /// `--` — SQL's line comment, which DelightQL does not have: it lexes as
 /// two `-` operators and breaks the parse. Keyed on an ADJACENT minus
 /// pair (`a - -b` has a gap and stays silent); a pair behind an odd
@@ -1115,31 +1126,7 @@ fn diagnose_dash_comment(tokens: &[Token], source: &str) -> Option<DelightQLErro
             if quotes_before % 2 == 1 {
                 continue; // inside a string literal — ordinary text
             }
-            return Some(DelightQLError::from(Parse::Comment {
-                message: "`--` is not a comment in DelightQL — it lexes as two `-` \
-                          operators. Line comments are `//`. (If subtraction of a \
-                          negative was meant, group it: `a - (-b)`.)"
-                    .to_string(),
-            }));
-        }
-    }
-    None
-}
-
-/// `#(-col)` — minus-prefix descending sort, which DelightQL does not
-/// have; the spelling is `#(col desc)`. Keyed on `-` directly after the
-/// sort sigil's `(`; a minus deeper in the window (`#(0 - col)`) is
-/// arithmetic and stays silent.
-fn diagnose_sort_minus(tokens: &[Token]) -> Option<DelightQLError> {
-    // `#(` is ONE token — the ordering sigil's own opener.
-    for w in tokens.windows(2) {
-        if w[0].text == "#(" && w[1].text == "-" {
-            return Some(DelightQLError::from(Parse::SortMinus {
-                message: "`#(-col)` is not descending sort — the spelling is \
-                          `#(col desc)`, per key: `#(a desc, b)`. (Unary minus \
-                          as arithmetic needs grouping: `#((0 - col))`.)"
-                    .to_string(),
-            }));
+            return Some(dash_comment());
         }
     }
     None
@@ -1222,7 +1209,7 @@ fn diagnose_anon_space(tokens: &[Token]) -> Option<DelightQLError> {
 
 /// `_()` — there is no empty anonymous table. The grammar wants a row
 /// inside the parens and reports a MISSING identifier, which explains
-/// nothing; the ruled reading is that the form names no relation at all.
+/// nothing; `_()` names no relation at all.
 fn diagnose_empty_anon(tokens: &[Token]) -> Option<DelightQLError> {
     // `_(` lexes as one token — the constructor's own opener.
     for pair in tokens.windows(2) {
@@ -1386,10 +1373,12 @@ fn diagnose_mixed_operators(tokens: &[Token]) -> Option<DelightQLError> {
     let is_op = |t: &Token| INFIX_OPS.contains(&t.text.as_str());
     let breaks = |t: &Token| WINDOW_BREAKERS.contains(&t.text.as_str()) || is_connective(t);
     let opens = |t: &Token| OPENERS.contains(&t.text.as_str());
-    // What may stand after a binary operator: an operand token or a group.
+    // What may stand after a binary operator: an operand token or a group,
+    // behind any sign — a sign belongs to the operand it negates.
     let operand_follows = |index: usize| {
-        tokens
-            .get(index)
+        tokens[index.min(tokens.len())..]
+            .iter()
+            .find(|t| t.text != "-")
             .is_some_and(|t| opens(t) || (!is_op(t) && !breaks(t)))
     };
     let mark_operand = |window: &mut Window| {
@@ -1428,6 +1417,13 @@ fn diagnose_mixed_operators(tokens: &[Token]) -> Option<DelightQLError> {
         }
         let window = &mut windows[depth];
         if is_op(token) {
+            // A `-` where an operand stands — leading, or after another
+            // operator — is a sign, part of the operand it begins: it
+            // composes nothing and leaves the window as it was. No other
+            // operator is a sign.
+            if !window.prev_operand && token.text == "-" {
+                continue;
+            }
             if let Some(first) = window.first {
                 if window.operand_after_first && operand_follows(index + 1) {
                     let (a, b) = (&tokens[first].text, &token.text);
@@ -1441,8 +1437,6 @@ fn diagnose_mixed_operators(tokens: &[Token]) -> Option<DelightQLError> {
                     }));
                 }
             }
-            // A binary operator follows an operand; a leading or repeated
-            // operator is a sign, not a composition.
             window.first = window.prev_operand.then_some(index);
             window.operand_after_first = false;
             window.prev_operand = false;
@@ -1833,15 +1827,21 @@ mod tests {
     }
 
     #[test]
-    fn sort_minus_fires_and_arithmetic_stays_silent() {
+    fn a_sign_is_its_operand_and_composes_nothing() {
+        // The composition is `*` with `+`; the sign after `+` begins the
+        // operand that makes it one.
         assert_eq!(
-            subcategory("_(x @ 1) |> #(-x)").as_deref(),
-            Some("sort_minus")
+            subcategory("_(x @ 1), x * 2 + -x = 3").as_deref(),
+            Some("pony")
         );
-        // minus deeper in the window is arithmetic, not descending intent
-        assert_ne!(
-            subcategory("_(x @ 1) |> #(0 - x) is").as_deref(),
-            Some("sort_minus")
+        assert_eq!(
+            subcategory("_(x @ 1) |> (x * 2 + -(x) as y)").as_deref(),
+            Some("pony")
+        );
+        // A sign after the first operator does not hide it from the second.
+        assert_eq!(
+            subcategory("_(x @ 1), x - - 1 > 3").as_deref(),
+            Some("pony")
         );
     }
 
@@ -1874,15 +1874,15 @@ mod tests {
     #[test]
     fn diagnosis_still_fires_after_multibyte_text() {
         // Multibyte text ahead of the pattern must not derail token
-        // positions: the `--` pair is still adjacent, the `#(-` window
-        // still matches.
+        // positions: the `--` pair is still adjacent, and the composition
+        // after it is still read.
         assert_eq!(
             subcategory("_(x @ \"café\"), # < 1 -- note").as_deref(),
             Some("comment")
         );
         assert_eq!(
-            subcategory("_(x @ \"café\") |> #(-x)").as_deref(),
-            Some("sort_minus")
+            subcategory("_(x @ \"café\"), x * 2 + -x = 3").as_deref(),
+            Some("pony")
         );
     }
 }

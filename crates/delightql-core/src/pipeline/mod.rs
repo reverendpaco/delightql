@@ -38,8 +38,8 @@
 #![deny(clippy::match_wildcard_for_single_variants)] // Requires cargo clippy
 
 pub mod asts;
-pub mod normalize; // Phase 1: typed CST → AST(unresolved)
-pub mod parse; // Phase 0: Text → typed CST
+pub mod normalize; // typed CST → AST(unresolved)
+pub mod parse; // Text → typed CST
 pub mod query_features; // Query feature detection
 pub mod syntax; // The typed-CST boundary, re-exported under one internal name
 
@@ -56,7 +56,7 @@ pub mod ast_visit; // Non-consuming whole-tree inspection/collection sibling of 
 pub(crate) mod bindings;
 pub mod compiled_query; // Compiled query output bundle (primary SQL + assertions + emits)
 pub mod resolver;
-pub mod sql_ast; // CONTRACT for Phase 4 (proper SQL syntax tree with builders - PRODUCTION)
+pub mod sql_ast; // Proper SQL syntax tree with builders
 pub mod sql_optimizer;
 pub mod sql_rewriter;
 
@@ -66,7 +66,7 @@ pub(crate) mod type_classes; // Per-compile image of the type_classes targeting 
 pub mod danger_gates; // Danger gate system (named safety boundaries, OFF by default)
 pub mod dialect_pack; // Per-compile image of the dialect_* targeting tables
 
-pub mod generator; // Phase 5: SQL AST v3 → SQL String (PRODUCTION)
+pub mod generator; // SQL AST → SQL String
 pub mod option_map; // Option map system (strategy/preference selection)
 
 // Per-function recursion depth tracking

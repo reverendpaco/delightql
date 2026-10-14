@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! The equality class of one comparison (W5 #10), per leaf: a comparison
+//! The equality class of one comparison, per leaf: a comparison
 //! whose own references read two or more distinct row occurrences, one of
 //! them a row of the relation it stands in, consumed as a truth, matches
 //! independent rows and is correspondence (NULL matches nothing); every

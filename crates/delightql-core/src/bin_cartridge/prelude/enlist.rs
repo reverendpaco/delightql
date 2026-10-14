@@ -40,7 +40,7 @@ impl BinEntity for EnlistPredicate {
                 _is_optional: false,
             }],
             // The receipt heading is the DESCRIPTOR's declaration
-            // Core + ruled §8 additions.
+            // Core plus the descriptor's declared echoes.
             output_schema: OutputSchema::Relation(super::descriptor_receipt_schema("enlist")),
         }
     }
@@ -61,7 +61,6 @@ impl EffectExecutable for EnlistPredicate {
         _alias: Option<String>,
         system: &mut crate::system::DelightQLSystem,
     ) -> Result<EntityResult> {
-        // Validate argument count: exactly 1
         if arguments.len() != 1 {
             return Err(DelightQLError::from(DirectiveBinding::Arity {
     message: format!(
@@ -71,10 +70,8 @@ impl EffectExecutable for EnlistPredicate {
 }));
         }
 
-        // Extract namespace from first argument (must be string literal)
         let namespace = extract_string_literal(&arguments[0], "namespace")?;
 
-        // Validate namespace name
         if namespace.is_empty() {
             return Err(DelightQLError::from(DirectiveBinding::Value {
                 message: "enlist!() namespace cannot be empty".to_string(),
@@ -83,18 +80,19 @@ impl EffectExecutable for EnlistPredicate {
 
         // Execute the side effect - delegate to system. Propagate the original
         // error unchanged (as ground!() does) so its badge survives — e.g. the
-        // imprint/blueprint/inert refusal when enlisting an archived blueprint
-        // (M2). Re-wrapping as a generic runtime error would erase the URI the
+        // imprint/blueprint/inert refusal when enlisting an archived blueprint.
+        // Re-wrapping as a generic runtime error would erase the URI the
         // whole error family exists to carry.
         system.enlist_namespace(&namespace)?;
 
-        Ok(EntityResult::Relation(super::input_receipt_result(
-            "enlist!",
-            &["namespace", "into"],
-            &[vec![Some(namespace.clone()), None]],
-            _alias,
-        )))
+        Ok(EntityResult::Receipt(receipt(&namespace)))
     }
+}
+
+/// `enlist!`'s receipt: the `input` echo of the namespace it enlisted; it
+/// names no destination (`into` NULL).
+pub(crate) fn receipt(namespace: &str) -> crate::system::DirectiveReceipt {
+    super::input_receipt_result("enlist!", &["namespace", "into"], &[vec![Some(namespace.to_string()), None]])
 }
 
 /// Extract a string literal from a domain expression

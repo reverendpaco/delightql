@@ -9,7 +9,7 @@
 // Key principles:
 // 1. CTEs live at statement level, not mixed into expressions
 // 2. Subqueries are first-class with required aliases
-// 3. No weird variants like CteRef - just tables and subqueries
+// 3. Just tables and subqueries - no CTE-reference variant
 // 4. Models SQL's actual grammar, not our semantic model
 
 // ============================================================================

@@ -1,136 +1,296 @@
-.TH DQL-EXAMPLES 1 "2026-07-17" "dql 0.1.0" "DelightQL Manual"
+.TH DQL-EXAMPLES 1 "2026-10-13" "dql 0.1.0" "DelightQL Manual"
 .SH NAME
 dql\-examples \- worked, copy\-pasteable examples: the CLI flags in
 practice, then the language itself
 .SH DESCRIPTION
-Every example on this page was executed against the binary it ships in
-before it was written down. Most language examples use anonymous tables
-(\fB_( ... )\fR) so they run with no database at all \(em paste them
-straight into
-.B dql query
-and they work. Examples that need a database state their schema inline.
+Every example on this page runs as printed. Under
+.BR QUERIES ,
+each block is one complete query that needs no database: paste the
+whole block into
+.B "dql query '...'"
+or into the REPL, where an empty line runs it. A DQL comment starts
+with
+.B //
+(\fB#\fR is not a comment), and the comment lines under a query show
+what it prints, heading first. The other sections share one scratch
+directory: a line starting
+.B $
+is a shell command, followed by its output where the page shows it. An
+example that needs a database or a file creates it first.
 .SH INVOCATION \(em THE FLAGS IN PRACTICE
+Make a database to work on;
+.B \-\-create\-db
+creates the file:
+.EX
+$ dql query --db app.db --create-db '
+_(user_id, name, age @ 1, "ada", 36 ; 2, "bob", 17)
+  |> table!(users(*))(*)'
+success  operation  target      created
+1        table!     main.users  main.users
+.EE
+.PP
 Three ways to supply the query text:
 .EX
-$ dql query --db app.db 'users(*), age > 30'      # inline argument
-$ echo 'users(*) ~> count:(*)' | dql query --db app.db    # stdin
-$ dql query --db app.db --file report.dql --sequential
+$ dql query --db app.db 'users(*), age > 30'                # an argument
+user_id  name  age
+1        ada   36
+$ echo 'users(*) ~> count:(*) as n' | dql query --db app.db  # stdin
+n
+2
+$ echo 'users(_, name, _)' > names.dql
+$ dql query --db app.db --file names.dql                     # a file
+name
+ada
+bob
 .EE
-With
-.BR \-\-sequential ,
-a multi\-statement file executes in order and the \fBfinal\fR
-statement's result is returned; earlier statements run for their
-effects (mounts, consults, writes).
 .PP
-See the SQL instead of running it \(em for any dialect:
+A query may span several lines and is still one statement. With
+.BR \-\-sequential ,
+or when its first nonblank line is
+.BR "#!dql query-sequence" ,
+a file of several statements executes in order and the \fBfinal\fR
+statement's result is returned; earlier statements run for their
+effects (mounts, consults, writes). Without either, two statements in
+one submission are refused.
+.PP
+See the SQL instead of running it, in the dialect of the connection the
+statement reads (here the in-memory SQLite; with its adapter installed,
+.B "\-\-db lake.duckdb"
+shows DuckDB's, see
+.BR dql\-target (1)):
 .EX
 $ dql query --to sql -f raw '_(x @ 1)'
-$ dql query --dialect postgres --to sql -f raw '_(x @ 1)'
+SELECT 1 AS x
 .EE
 .PP
 Stable identities for regression testing:
 .B \-\-to hash
 (data only, column names ignored),
-.B \-\-to totalhash
-(schema + data \(em a column rename changes it; a name the compiler
-invented counts by its position, so the fresh spelling each run draws
-does not move it),
 .B \-\-to fingerprint
-(the full JSON record):
+(the full JSON record; its
+.I tablehash
+covers schema + data \(em a column rename changes it; a name the compiler
+invented counts by its position, so the fresh spelling each run draws
+does not move it):
 .EX
 $ dql query --to hash -f raw '_(x @ 1)'
 .EE
 .PP
-Output formats: \fB-f\fR \fBtable\fR (default), \fBbox\fR, \fBjson\fR,
-\fBjsonl\fR, \fBcsv\fR, \fBtsv\fR, \fBlist\fR, \fBraw\fR.
-.PP
-Query JSON from a pipe as a relation \(em destructure with the
-tree\-unify operator \fB~=\fR, then use the whole language on it:
+Output formats: \fB-f\fR \fBtable\fR, \fBbox\fR, \fBjson\fR,
+\fBjsonl\fR, \fBcsv\fR, \fBtsv\fR, \fBlist\fR, \fBraw\fR; without
+\fB-f\fR the output is tab-separated values with a header row.
+.SH FINDING YOUR WAY
+The tables of the database, then one table's columns in the order a
+positional pattern follows:
 .EX
-$ echo '[{"name":"Ada","age":36},{"name":"Alan","age":41}]' \e
-    | dql tools jstruct 'j(j), j ~= ~> {name, age} |> -(j)'
-name  age
-Ada   36
-Alan  41
+$ dql query --db app.db 'ls(*), namespace = "main"'
+name   namespace  type
+users  main       DBPermanentTable
+$ dql query --db app.db 'users(^)'
+scope  column_name  ordinal
+users  user_id      1
+users  name         2
+users  age          3
 .EE
 .PP
 Every error carries an addressable badge; the badge is a door, not a
-dead end:
+dead end. A refusal is printed on stderr, and
+.B dql explain
+says what it means and how to recover:
 .EX
-$ dql explain parse/pony
-$ dql explain semantic/arity
+$ dql query --db app.db 'user(*)'
+[delightql-error://semantic/resolution/table] Syntax: Table not found: user
+$ dql explain semantic/resolution/table
 .EE
+.PP
+Here
+.B "ls(*), namespace = \(dqmain\(dq"
+finds the name you meant; for a positional pattern with the wrong
+number of slots
+.RI ( semantic/arity ),
+.B "users(^)"
+shows the slots. The operators are a relation too:
+.BR "std::help.operators(*)" .
+.B dql man dql
+lists every page of this manual, and
+.B dql book reference
+prints the language reference.
 .SH QUERIES
 .SS Anonymous tables \(em data with no database
 .EX
-_(x @ 1)                     # one row, one column
-_(a, b @ 1, 2 ; 3, 4)        # header @ rows; ; separates rows
+_(x @ 1)                     // one row, one column
+// x
+// 1
+.EE
+.PP
+.EX
+_(a, b @ 1, 2 ; 3, 4)        // heading @ rows; ; separates rows
+// a  b
+// 1  2
+// 3  4
 .EE
 .SS Positional patterns \(em destructuring, not projection
 A table access is a pattern that must cover \fBevery\fR column: bind a
 position with a name, discard it with \fB_\fR, keep everything with
-\fB*\fR. Assuming \fBusers(user_id, name, age)\fR:
+\fB*\fR. Here the first line makes \fBusers(user_id, name, age)\fR for
+this one query (\fB: users\fR names it):
 .EX
-users(_, name, _)            # just the names
+_(user_id, name, age @ 1, "ada", 36 ; 2, "bob", 17) : users
+users(_, name, _)            // just the names
+// name
+// ada
+// bob
+.EE
+.PP
+.EX
+_(user_id, name, age @ 1, "ada", 36 ; 2, "bob", 17) : users
 users(uid, name, age), age > 30
+// uid  name  age
+// 1    ada   36
+.EE
+.PP
+To see the columns a pattern must cover, in order, meta\-ize the table
+with \fB^\fR:
+.EX
+_(user_id, name, age @ 1, "ada", 36) : users
+users(^)
+// scope  column_name  ordinal
+// users  user_id      1
+// users  name         2
+// users  age          3
 .EE
 .SS The join IS the shared variable
 Two patterns binding the same bare name unify \(em no JOIN, no ON:
 .EX
 _(uid, name @ 1, "ada"), _(uid, total @ 1, 9.5)
-uid  name  total
-1    ada   9.5
+// uid  name  total
+// 1    ada   9.5
 .EE
+.PP
 Caution: \fBglob\fR access qualifies its names, so
 \fBusers(*), orders(*)\fR shares no bare names and cross\-joins.
 Join globs with an explicit condition
 (\fBusers.id = orders.user_id\fR) or bind the key argumentatively.
 .SS Pipelines: group, aggregate, order, limit
 .EX
-_(dept, n @ "eng", 1 ; "eng", 2 ; "ops", 5)
+_(dept, n @ "eng", 1 ; "eng", 2 ; "ops", 5 ; "qa", 1)
   |> %(dept ~> sum:(n) as total)
   |> #(total descending), # < 2
+// dept  total
+// ops   5
+// eng   3
 .EE
+.PP
 \fB|>\fR is the pipe; \fB%()\fR groups (left of \fB~>\fR = keys, right
-= aggregates); \fB#()\fR orders; \fB# < 2\fR limits.
+= aggregates); \fB#()\fR orders; \fB# < 2\fR keeps the first two rows,
+so \fBqa\fR is cut.
 .SS Computed columns \(em and the no\-PEMDAS rule
 .EX
 _(n @ 3) |> +( (n * 2) as dbl )
+// n  dbl
+// 3  6
 .EE
+.PP
 DelightQL has \fBno operator precedence\fR: \fBa * b + c\fR does not
 parse. Group every composition: \fB((a * b) + c)\fR.
 .SS Rename, project, project\-out
 .EX
-_(a, b @ 1, 2) |> *( a as x )    # rename, everything else passes
-_(a, b @ 1, 2) |> (b)            # keep only b
-_(a, b @ 1, 2) |> -(a)           # drop a, keep the rest
+_(a, b @ 1, 2) |> *( a as x )    // rename, everything else passes
+// x  b
+// 1  2
 .EE
-.SS Aggregates, bare and filtered
+.PP
 .EX
-_(n @ 1 ; 2) ~> count:(*)                # whole-relation reduction
-_(n @ 1 ; 2 ; 3) ~> count:(n | n > 1)    # | filters the aggregate
+_(a, b @ 1, 2) |> (b)            // keep only b
+// b
+// 2
 .EE
+.PP
+.EX
+_(a, b @ 1, 2) |> -(a)           // drop a, keep the rest
+// b
+// 2
+.EE
+.SS Aggregates, bare and filtered \(em name what you compute
+.EX
+_(n @ 1 ; 2) ~> count:(*) as n_rows               // whole-relation reduction
+// n_rows
+// 2
+.EE
+.PP
+.EX
+_(n @ 1 ; 2 ; 3) ~> count:(n | n > 1) as big      // | filters the aggregate
+// big
+// 2
+.EE
+.PP
+\fBas\fR gives a result its heading. Without it the compiler invents
+one, spelled afresh on every run (see
+.BR dql\-query (1)),
+so name every column a script or a reader depends on.
 .SS Case analysis
 .EX
 _(n @ 2 ; 5) |> +( _:( n > 3 -> "big"; _ -> "small") as size )
+// n  size
+// 2  small
+// 5  big
 .EE
 .SS Null is spelled with = (there is no `is null`)
 \fB=\fR is the null\-safe equality (IS NOT DISTINCT FROM); \fB+sql_eq(x,y)\fR is
 traditional SQL equality where NULL never matches:
 .EX
-_(x @ 1), x != null          # "x is not null"
+_(x @ 1 ; null), x != null   // "x is not null"
+// x
+// 1
 .EE
 .SS Recursion \(em a CTE that references its own name
+These three lines are one query: the first two define \fBnums\fR, the
+third reads it.
 .EX
 _(n @ 1) : nums
 nums(*), n < 100 |> (n + 1 as n) : nums
-nums(*) ~> sum:(n)           # 5050
+nums(*) ~> sum:(n) as total
+// total
+// 5050
 .EE
 .SS Semi\-join and anti\-join
-With \fBpeople(id, name, age)\fR and \fBgrownups(name, age)\fR:
 .EX
-people(_, name, _), +grownups(name)     # names WITH a grownups row
-people(_, name, _), \e+grownups(name)    # names WITHOUT one
+_(id, name, age @ 1, "ada", 36 ; 2, "bob", 17 ; 3, "cy", 40) : people
+_(name, age @ "ada", 36) : grownups
+people(_, name, age), +grownups(name, age)    // rows WITH a grownups row
+// name  age
+// ada   36
+.EE
+.PP
+.EX
+_(id, name, age @ 1, "ada", 36 ; 2, "bob", 17 ; 3, "cy", 40) : people
+_(name, age @ "ada", 36) : grownups
+people(_, name, age), \e+grownups(name, age)   // rows WITHOUT one
+// name  age
+// bob   17
+// cy    40
+.EE
+.PP
+In this short form each argument is a value from the row being tested,
+one for each column of \fBgrownups\fR, in order. It is not a pattern:
+\fB_\fR and names the row does not have are refused there. To test some
+columns only, name the shared ones with \fB*.(...)\fR, or write the
+condition inside, after a leading comma:
+.EX
+_(id, name, age @ 1, "ada", 36 ; 2, "bob", 17 ; 3, "cy", 40) : people
+_(name, age @ "ada", 36) : grownups
+people(*), \e+grownups(*.(name))               // no grownups row by this name
+// id  name  age
+// 2   bob   17
+// 3   cy    40
+.EE
+.PP
+.EX
+_(id, name, age @ 1, "ada", 36 ; 2, "bob", 17 ; 3, "cy", 40) : people
+_(name, age @ "ada", 36) : grownups
+people(*) as p, +grownups(, name = p.name)
+// id  name  age
+// 1   ada   36
 .EE
 .SS Reshaping: melt (wide to long)
 .EX
@@ -138,46 +298,89 @@ _(region, q1, q2 @ "north", 10, 20), _( quarter, amount
                  ----------------
                  "Q1", q1;
                  "Q2", q2 ) |> (region, quarter, amount)
-region  quarter  amount
-north   Q1       10
-north   Q2       20
+// region  quarter  amount
+// north   Q1       10
+// north   Q2       20
 .EE
 .SS Tree groups \(em a query shaped like the tree it returns
 .EX
 _(dept, n @ "eng", 1 ; "eng", 2 ; "ops", 5)
-  ~> { dept, "items": ~> {n} }
-[{"dept":"eng","items":[{"n":1},{"n":2}]},
- {"dept":"ops","items":[{"n":5}]}]
+  ~> { dept, "ns": ~> {n} } as tree
+// tree
+// [{"dept":"eng","ns":[{"n":1},{"n":2}]},{"dept":"ops","ns":[{"n":5}]}]
+.EE
+.SS Pipe landing is strict
+A piped relation lands at the LAST parameter of a parameterized rule,
+or at exactly one explicit \fB@\fR. Each query below defines its rule
+with \fB:\fR, for that query only:
+.EX
+labelled(label, T(*))(*) : T(*) |> +($.label as tag)
+_(x @ 1 ; 2) |> labelled("young")(*)     // lands at T(*), the last parameter
+// x  tag
+// 1  young
+// 2  young
+.EE
+.PP
+.EX
+tagged(T(*), label)(*) : T(*) |> +($.label as tag)
+_(x @ 1 ; 2) |> tagged(@, "young")(*)    // @ says where the pipe goes
+// x  tag
+// 1  young
+// 2  young
 .EE
 .SH RULES AND EFFECTS
 A directive writes \fBtwo\fR groups \(em \fB(arguments)(receipt
 access)\fR. A lone group is receipt access by position, so
 \fBconsult!("mylib.dql", "mylib")\fR binds no arguments and refuses;
-write the trailing \fB(*)\fR.
+write the trailing (*).
 .PP
-Rule definitions live in files, not at the prompt. A consulted file
+Give app.db the tables this section reads (\fB# < 0\fR keeps no rows,
+so \fBgrownups\fR starts empty, with its two columns):
+.EX
+$ dql query --db app.db --sequential '
+_(pid, name, age @ 1, "ada", 36 ; 2, "bob", 17) |> table!(people(*))(*)
+_(oid, o_pid, total @ 10, 1, 9.5) |> table!(orders(*))(*)
+_(name, age @ "", 0), # < 0 |> table!(grownups(*))(*)'
+success  operation  target         created
+1        table!     main.grownups  main.grownups
+.EE
+.PP
+Rule definitions live in files; the REPL's \fB.ddl\fR input and an
+inline \fB(~~ddl ~~)\fR block are the other two roads. A consulted file
 reads its \fBown\fR data world \(em never the caller's tables, CTEs,
-or session database ambiently \(em so it mounts what it reads. Given
-\fBmylib.dql\fR:
+or session database ambiently \(em so it mounts what it reads.
+\fBmount!\fR attaches a database that exists; \fBmount_new!\fR creates
+one. A relative path, in a consulted file too, resolves against the
+directory dql runs in, so run these commands where the files are.
+Given \fBmylib.dql\fR:
 .EX
 ?- mount!("app.db", "data::app")(*)
 ?- enlist!("data::app")(*)
 
 adults(uid, name) :- people(uid, name, age), age >= 18
 .EE
+.PP
 consult it, enlist it, call it:
 .EX
 $ dql query --db app.db --sequential '
 consult!("mylib.dql", "mylib")(*)
 enlist!("mylib")(*)
 adults(_, name)'
+name
+ada
 .EE
-A write is a relation too \(em evaluate it, get a receipt back:
+.PP
+A write is a relation too \(em evaluate it, get a receipt back. The
+first statement creates \fBlog\fR (in memory, so it lasts for this one
+command); \fBinsert!\fR appends to a table that exists:
 .EX
-_(msg @ "hello") |> insert!(log(*))(*)
+$ dql query --sequential '
+_(msg @ "first") |> table!(log(*))(*)
+_(msg @ "hello") |> insert!(log(*))(*)'
 success  operation  target
 1        insert!    log
 .EE
+.PP
 User \fBeffect rules\fR (rules whose evaluation writes) also live in
 files and execute inside a run \(em never as a bare prompt invocation.
 Given \fBjob.dql\fR:
@@ -188,19 +391,27 @@ Given \fBjob.dql\fR:
 route!(*) :- people(_, name, age), age >= 18 |> insert!(grownups(*))(*)
 main!(*)  :- route!(*)
 .EE
+.PP
+run it, then read what it wrote:
 .EX
 $ dql query --db app.db --sequential '
 consult!("job.dql", "job")(*)
-run_namespace!(job)(*)'
+run_namespace!(job)(*)' > receipt.tsv
+$ dql query --db app.db 'grownups(*)'
+name  age
+ada   36
 .EE
 .SH MENTIONS, GROUNDED HEADS, AND ER EDGES
 A rule head grounds on what has a literal spelling \(em the switch.
 Two clauses of one head, selected by a symbol at the call site. Given
 \fBspeed.dql\fR:
 .EX
-speed(::fast, y)(*) :- _(m @ "f1") |> (m, y as bound)
-speed(::slow, y)(*) :- _(m @ "s1") |> (m, y as bound)
+speed(::fast, y)(*) :- _(m @ "f1") |> (m, $.y as bound)
+speed(::slow, y)(*) :- _(m @ "s1") |> (m, $.y as bound)
 .EE
+.PP
+A scalar formal is read as \fB$.y\fR; a bare name in the body is a
+column, never the formal.
 .EX
 $ dql query --db app.db --sequential '
 consult!("speed.dql", "ns")(*)
@@ -209,6 +420,7 @@ speed(::fast, "z")(*)'
 m   bound
 f1  z
 .EE
+.PP
 A symbol nobody declared refuses at compile time, listing the declared
 spellings \(em a provable miss is an error, not an empty relation.
 .PP
@@ -227,20 +439,25 @@ like every consulted file):
 people(*) &(::normal) orders(*) :-
   people(*), orders(*), people.pid = orders.o_pid
 .EE
+.PP
+The use spells its terms as the declaration does, so the caller enlists
+the file's data namespace rather than opening the same file as its own
+\fB--db\fR, which would make \fBpeople\fR a second relation:
 .EX
-people(*) &(::normal) orders(*)         direct edge: reduces to its join
-users(*) &&(::normal) items(*)          transitive walk: endpoints only
-people(*) as p &(::normal) orders(*)    alias is OUTSIDE the term
+$ dql query --sequential '
+consult!("er.dql", "er")(*)
+enlist!("er")(*)
+enlist!("data::app")(*)
+people(*) &(::normal) orders(*)'
+pid  name  age  oid  o_pid  total
+1    ada   36   10   1      9.5
 .EE
+.PP
+A direct edge, \fB&(::normal)\fR, reduces to its join; a transitive
+walk, \fB&&(::normal)\fR, returns the endpoints only; an alias goes
+OUTSIDE the term, as in \fBpeople(*) as p &(::normal) orders(*)\fR.
 Selection is by the term's exact canonical spelling; an unknown
 context or an undeclared pair is a hard error naming what IS declared.
-.PP
-\fBPipe landing is strict\fR: a piped relation lands at the LAST
-parameter of a parameterized rule, or at exactly one explicit \fB@\fR:
-.EX
-_(x @ 1; 2) |> first_table("young")(*)   lands at T(*), last param
-_(x @ 1; 2) |> tagged(@,"young")(*)     @ says where the pipe goes
-.EE
 .SH FIVE GOTCHAS
 The following are standard learning issues:
 .IP 1. 3

@@ -2,9 +2,9 @@
 // Copyright 2026 Daniel Eklund
 //! `run!()` pseudo-predicate registration.
 //!
-//! Syntax: `run!(file_path)` — REPL/CLI top level ONLY (EFFECT-ALGEBRA R9).
+//! Syntax: `run!(file_path)` — REPL/CLI top level ONLY.
 //!
-//! ## Behavior (EFFECT-ALGEBRA F2)
+//! ## Behavior
 //!
 //! `run!("file.dql")` = consult the file, then demand its `main!` — the
 //! run's value is `main!`'s return table. That behavior lives at the relay
@@ -65,11 +65,11 @@ impl EffectExecutable for RunPredicate {
         _system: &mut crate::system::DelightQLSystem,
     ) -> Result<EntityResult> {
         // An execution directive starts a run; it cannot be a sub-expression
-        // of another statement (EFFECT-ALGEBRA §9/R9). Whole-statement run!
+        // of another statement. Whole-statement run!
         // never reaches here — the relay entry point owns it.
         Err(DelightQLError::from(EffectRun::Position {
             message: "run! starts a run (consult the file, then demand its main! — \
-             EFFECT-ALGEBRA F2) and must be the entire statement at the \
+             receipt-algebra-law: FILES AND THE RUN) and must be the entire statement at the \
              REPL/CLI top level"
                 .to_string(),
         }))
@@ -123,7 +123,7 @@ impl EffectExecutable for RunNamespacePredicate {
     ) -> Result<EntityResult> {
         Err(DelightQLError::from(EffectRun::Position {
             message: "run_namespace! demands a consulted namespace's main! \
-             (EFFECT-ALGEBRA F3) and must be the entire statement at the \
+             (receipt-algebra-law: FILES AND THE RUN) and must be the entire statement at the \
              REPL/CLI top level, or a demand inside an effect-rule body"
                 .to_string(),
         }))

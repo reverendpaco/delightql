@@ -7,10 +7,11 @@
 //! laws over them is the assembler's job: there is exactly one place a
 //! subject's clauses meet, and it is not this one.
 //!
-//! Rule bodies come in exactly three positions — RELATIONAL (`fo_rule`,
-//! `ho_rule`), VALUE (`function_rule`, and `constant_rule` its nullary), and
-//! TRUTH (`sigma_rule`). The grammar already sorted them, so the body's
-//! category is read off the production rather than off the body.
+//! Rule bodies come in exactly four positions — RELATIONAL (`fo_rule`,
+//! `ho_rule`), VALUE (`function_rule`, and `constant_rule` its nullary),
+//! TRUTH (`sigma_rule`) and EFFECT (`effect_rule`). The grammar already
+//! sorted them, so the body's category is read off the production rather
+//! than off the body.
 
 use super::Normalizer;
 use crate::diagnostic::{DdlHead, FactFunction, Internal, Parse, Semantic};

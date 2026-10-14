@@ -39,8 +39,6 @@ pub mod sqlite;
 pub mod duckdb;
 
 // Re-export commonly used types
-#[cfg(all(feature = "sqlite", feature = "duckdb"))]
-pub use executor::execute_sql_with_duckdb_connection;
 #[cfg(feature = "sqlite")]
 pub use executor::{execute_sql, execute_sql_with_connection, QueryResults};
 pub use schema_base::{ColumnInfo, DatabaseSchema, SchemaProvider, TableInfo};
@@ -59,6 +57,5 @@ pub use sqlite::{
 pub use duckdb::{
     connection::{ConnectionInfo as DuckDBConnectionInfo, DuckDBConnectionManager},
     executor::{DuckDBExecutor, DuckDBExecutorImpl},
-    value::SqlValue as DuckDBSqlValue,
     DynamicDuckDBSchema, // This is now defined inline in duckdb/mod.rs
 };

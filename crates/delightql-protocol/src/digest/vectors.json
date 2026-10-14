@@ -1,0 +1,568 @@
+{
+ "version": "dql-result-digest/1",
+ "cells": "A cell is null (SQL NULL) or the lowercase hex of a present cell's bytes.",
+ "vectors": [
+  {
+   "name": "empty result",
+   "heading": [
+    "v"
+   ],
+   "rows": [],
+   "data": "e72b7bf0fcd334fa5599084a423295b0720c8ed9d4551da177eddc3f461f4f13",
+   "pin": "5yt78PzT",
+   "table": "446d9a46faae706ce3d397ae7e9c726a6fae77519f940018857970d7f4919d75"
+  },
+  {
+   "name": "one NULL cell",
+   "heading": [
+    "v"
+   ],
+   "rows": [
+    [
+     null
+    ]
+   ],
+   "data": "b1769384a0bbc6c4eae8f6c784dcd3e33231a89ec1a7be9dbb44f60b23a15eff",
+   "pin": "sXaThKC7",
+   "table": "635973bf4185454b789e272a3bbfc78b3dd023b86c89b7807202a405744b6c25"
+  },
+  {
+   "name": "one empty present cell",
+   "heading": [
+    "v"
+   ],
+   "rows": [
+    [
+     ""
+    ]
+   ],
+   "data": "c1f8ecea16db07c4d3b23c60d20a920b1f44d36291a5e1521f2c6b56f08350a3",
+   "pin": "wfjs6hbb",
+   "table": "7f4e79f0740d54805187fe6fdfd7212157f38cdb31e46cff94e0499fcac1878b"
+  },
+  {
+   "name": "the text NULL",
+   "heading": [
+    "v"
+   ],
+   "rows": [
+    [
+     "4e554c4c"
+    ]
+   ],
+   "data": "6b5d9805e0bcec0a5440c2c7a9b4678ff72024af67d874c4b1dc33decc5b0e84",
+   "pin": "a12YBeC8",
+   "table": "cdfdc9cfb9920eb29cb873832c568d5b52ff1035722a3b77f620190d3f33247b"
+  },
+  {
+   "name": "the text backslash-N",
+   "heading": [
+    "v"
+   ],
+   "rows": [
+    [
+     "5c4e"
+    ]
+   ],
+   "data": "efb7746ed41e332490a935ca67aa922a1b67f84c44dea92dc06c5fcf6bd5ac7f",
+   "pin": "77d0btQe",
+   "table": "a8315bd0fc46e1eac43c56ee07c334d0edfe20ef7804d3882fdf7239ccf10b8f"
+  },
+  {
+   "name": "a lone backslash",
+   "heading": [
+    "v"
+   ],
+   "rows": [
+    [
+     "5c"
+    ]
+   ],
+   "data": "9690847d90e621f16df6c8a9d98e40b5891f2f7dfb4f5b2fb18be212b2c8e712",
+   "pin": "lpCEfZDm",
+   "table": "47e0120afe47b159e96bd9e9617006e32613a018820049ecf064752b43b4b693"
+  },
+  {
+   "name": "a lone pipe",
+   "heading": [
+    "v"
+   ],
+   "rows": [
+    [
+     "7c"
+    ]
+   ],
+   "data": "36025a1e34ca58eff41cb7b63e34a637ac89dbe9f8c6d6ee8b610badb088e2da",
+   "pin": "NgJaHjTK",
+   "table": "bb1593ea017b616bc332b2d1c72ae3ef2b5944e2bd96c437a8979b7e14e1a5a2"
+  },
+  {
+   "name": "an escaped-looking pipe",
+   "heading": [
+    "v"
+   ],
+   "rows": [
+    [
+     "5c7c"
+    ]
+   ],
+   "data": "344100cbb5b5de043d81faf5f26130eae156b1ae16d5a01cffd79ff5be926838",
+   "pin": "NEEAy7W1",
+   "table": "1e37d88f51a6a566b49db91e0f6b646f4401b9058c5725fe01b2e1203df43833"
+  },
+  {
+   "name": "ordinary text",
+   "heading": [
+    "v"
+   ],
+   "rows": [
+    [
+     "416c696365"
+    ]
+   ],
+   "data": "32dc3aab1587a7d255e9a11fe9c9bc3a1c472344365b295bcb2ac7ab3b26f1ab",
+   "pin": "Mtw6qxWH",
+   "table": "df2e5329229ef838059903ca139411e4841c52b425bc2e591d6ba9b7b697fa96"
+  },
+  {
+   "name": "ordinary rows",
+   "heading": [
+    "id",
+    "name"
+   ],
+   "rows": [
+    [
+     "31",
+     "416c696365"
+    ],
+    [
+     "32",
+     "426f62"
+    ]
+   ],
+   "data": "c866d6c65cee37efedd1d730898d745eb80544053b46b522d5bf1170fbf623e1",
+   "pin": "yGbWxlzu",
+   "table": "0c956cbfc6795aded30fff540dbf2701eeaec3cedb3ca74a4a44269e04b9fe8b"
+  },
+  {
+   "name": "ordinary rows reversed",
+   "heading": [
+    "id",
+    "name"
+   ],
+   "rows": [
+    [
+     "32",
+     "426f62"
+    ],
+    [
+     "31",
+     "416c696365"
+    ]
+   ],
+   "data": "c866d6c65cee37efedd1d730898d745eb80544053b46b522d5bf1170fbf623e1",
+   "pin": "yGbWxlzu",
+   "table": "0c956cbfc6795aded30fff540dbf2701eeaec3cedb3ca74a4a44269e04b9fe8b"
+  },
+  {
+   "name": "one row",
+   "heading": [
+    "v"
+   ],
+   "rows": [
+    [
+     "61"
+    ]
+   ],
+   "data": "cacc1cc2bc506d868b49e416b5d081316194891d6e08a2a10a7623b089ca6640",
+   "pin": "yswcwrxQ",
+   "table": "0afa44808ab97385c8ff8728fff46175b1052fb0a26fb9365d6273599a3758f9"
+  },
+  {
+   "name": "the same row twice",
+   "heading": [
+    "v"
+   ],
+   "rows": [
+    [
+     "61"
+    ],
+    [
+     "61"
+    ]
+   ],
+   "data": "82de221f961d14d74d2fbceed7aea5582568eaff7ed80c8c0920fdfca3f83251",
+   "pin": "gt4iH5Yd",
+   "table": "d6244fa98bc099ecac94629b91870712933f16c61f20ace22dc4ddd78815b8d5"
+  },
+  {
+   "name": "pipe closes the left cell",
+   "heading": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     "617c",
+     "62"
+    ]
+   ],
+   "data": "96322cba8469cd7b22e8eeb81ccbb0690fc0048fc8023205fb0c3ce5209a23be",
+   "pin": "ljIsuoRp",
+   "table": "a2a84b0113c2f058b232c6815d82aee8f077296d6c94885602bb255aaa5b0e22"
+  },
+  {
+   "name": "pipe opens the right cell",
+   "heading": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     "61",
+     "7c62"
+    ]
+   ],
+   "data": "e8058d00678bc8d5f9fafdce12c768707c9b3dd9783d10f42da7f59f8d80c3db",
+   "pin": "6AWNAGeL",
+   "table": "4f6831ffc3fca1acfd00658fb9e1299253264b77c4a5db659ccf76277d7cb039"
+  },
+  {
+   "name": "two pipes in one cell",
+   "heading": [
+    "x"
+   ],
+   "rows": [
+    [
+     "617c7c62"
+    ]
+   ],
+   "data": "c380a492c0fb98ff647f6a5e8cf4e63449c3e450fab0708f6ba00275bc2464b4",
+   "pin": "w4CkksD7",
+   "table": "e3fc63d17de640e12a30fb946c5b0b924d88d8d67b63966b30c0d69ba5df58a3"
+  },
+  {
+   "name": "one pipe in one cell",
+   "heading": [
+    "x"
+   ],
+   "rows": [
+    [
+     "617c62"
+    ]
+   ],
+   "data": "0d2a2f8cd8d2332306072923b4327a3b988ccb79bfcd1d5f575932c3a0274f44",
+   "pin": "DSovjNjS",
+   "table": "dd4541cfedfa4716ef72878dc32dc4888530bf393a8a8bf6667350d1a88aae0d"
+  },
+  {
+   "name": "backslash closes the left cell",
+   "heading": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     "615c",
+     "62"
+    ]
+   ],
+   "data": "4b36ce8be430e27fa00db63050ae704f3896ca221ebbbc00d7f03a21e4d43ece",
+   "pin": "SzbOi-Qw",
+   "table": "36145bbf7bc59a44ea78b2fb45720efe626a8c33f6861acb2c142e45a052218a"
+  },
+  {
+   "name": "backslash opens the right cell",
+   "heading": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     "61",
+     "5c62"
+    ]
+   ],
+   "data": "13afea6dd5b8ab83cd4234d98493ce21cde772edc3bd49ec05c5eac3be66fbd3",
+   "pin": "E6_qbdW4",
+   "table": "4250f269df1793e1825b99bc1ba3638b0477d07487956d8deb9946bb719a4ec2"
+  },
+  {
+   "name": "backslash-pipe in one cell",
+   "heading": [
+    "x"
+   ],
+   "rows": [
+    [
+     "615c7c62"
+    ]
+   ],
+   "data": "2f0069afc863f87762e488a42517fa9db4c33e1b382ce1d50f503f6c105988ea",
+   "pin": "LwBpr8hj",
+   "table": "0c53338a917cdfed81961149792af3633dfbeb2167a51694d97e6cee26e10eab"
+  },
+  {
+   "name": "two rows of one cell",
+   "heading": [
+    "x"
+   ],
+   "rows": [
+    [
+     "61"
+    ],
+    [
+     "62"
+    ]
+   ],
+   "data": "90837ffe29739904a672e78eb1882f90c71608f39433fd47776efcc23a959118",
+   "pin": "kIN__ilz",
+   "table": "c00b6c290074ca42884991fa46b1036fd83ce0907f41534574006b473dee9ed6"
+  },
+  {
+   "name": "one row of two cells",
+   "heading": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     "61",
+     "62"
+    ]
+   ],
+   "data": "97996b6be3f8f5e8acdd349e58296f5f7ce7058743f76cd49f53a4a212f72e33",
+   "pin": "l5lra-P4",
+   "table": "df18d74b052f9e47b27888de9c87da0c6bc46c808d1f08e381dfd243ae535227"
+  },
+  {
+   "name": "NULL then empty",
+   "heading": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     null,
+     ""
+    ]
+   ],
+   "data": "24ca19b68d6bc648a9d6e3ef77b0e591e177de70559f4dacb3d953cebb49a971",
+   "pin": "JMoZto1r",
+   "table": "7dd0fe4b9421de089e1565db5b378653e7141ecda9cd53d392dd48956b56526e"
+  },
+  {
+   "name": "empty then NULL",
+   "heading": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     "",
+     null
+    ]
+   ],
+   "data": "5c82869b7e1921db7b498216f1afc5c77cbecfe054ece572282aebaba455985b",
+   "pin": "XIKGm34Z",
+   "table": "8f2bc288ff08c2b4a8a8b80ecf3b6dbc7d75b17e55ac7863bd86178d76f6d7dd"
+  },
+  {
+   "name": "empty twice",
+   "heading": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     "",
+     ""
+    ]
+   ],
+   "data": "0253e09c82d4adc7cf74d4374efeb8be4249117c0a203a2216a69418d49bf6ee",
+   "pin": "AlPgnILU",
+   "table": "c6c2d2af2360c704f4fe2b130a28a192220d562cfeefcc56934489884d777485"
+  },
+  {
+   "name": "NULL twice",
+   "heading": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     null,
+     null
+    ]
+   ],
+   "data": "04e2c5e4bc3ed365bb4d2ab074947a897c03708a30140a1859f7e8a073983a16",
+   "pin": "BOLF5Lw-",
+   "table": "55b05f43ad5fc9df87e94e0420afcd867909f122e048fe04b768f252b0eb0eb4"
+  },
+  {
+   "name": "NULL beside the text NULL",
+   "heading": [
+    "x",
+    "y"
+   ],
+   "rows": [
+    [
+     null,
+     "4e554c4c"
+    ]
+   ],
+   "data": "c9b7936c71a02938e4935e2fa384ed9899566a22d90ceafbe54c4db5ef6d427f",
+   "pin": "ybeTbHGg",
+   "table": "8b6f8ccbdd976aeaba5259151cef98e7d0961b6c5009ac66b794bd92135c5f87"
+  },
+  {
+   "name": "non-UTF-8 BLOB ff",
+   "heading": [
+    "b"
+   ],
+   "rows": [
+    [
+     "ff"
+    ]
+   ],
+   "data": "6a6569ba6c00b5920bca970aa2c19d07fd83dd55905a89cf8a5480303d684541",
+   "pin": "amVpumwA",
+   "table": "da32100aa63df7d7374c181c8a7dd48f9bcd01971d95fa2f054d76b0e8834278"
+  },
+  {
+   "name": "non-UTF-8 BLOB fe",
+   "heading": [
+    "b"
+   ],
+   "rows": [
+    [
+     "fe"
+    ]
+   ],
+   "data": "f71493c34d7ce6f188bad36d98b766098da0f6f708931e363ee2c9bc4a4632f5",
+   "pin": "9xSTw018",
+   "table": "459a16c72ec0b5f7ffb1bf924a847c67d22eb72515a6d7bac5c18cfc387b9de4"
+  },
+  {
+   "name": "BLOB with a NUL byte",
+   "heading": [
+    "b"
+   ],
+   "rows": [
+    [
+     "00ff00"
+    ]
+   ],
+   "data": "32d914751691a42733897b171b7a49931058194b0790ab3500de12460dd8555b",
+   "pin": "MtkUdRaR",
+   "table": "13a4e0b587aea9e36a65809ce595a6346e24027a0a7bb716d505c013a8a12c87"
+  },
+  {
+   "name": "equal-length BLOB 0001",
+   "heading": [
+    "b"
+   ],
+   "rows": [
+    [
+     "0001"
+    ]
+   ],
+   "data": "ea56e4da89b323d1b2cbdaa7afd9f2413078f1a82a10e3fce08fc632e8647eaa",
+   "pin": "6lbk2omz",
+   "table": "149873fb107b5d1ab3ec225879e3df1191e3704c472a5b5e6d0d7e28e79ababe"
+  },
+  {
+   "name": "equal-length BLOB 0002",
+   "heading": [
+    "b"
+   ],
+   "rows": [
+    [
+     "0002"
+    ]
+   ],
+   "data": "64b7807e770aab6832fe86263fa8f74b3dade35d94abb598c221bab35d1d3d00",
+   "pin": "ZLeAfncK",
+   "table": "d97ad1d2f5dd3278dac8cd886f95a65d66435ffddaf1f6b56b42aaec35461b3d"
+  },
+  {
+   "name": "BLOB spelling pipe backslash N",
+   "heading": [
+    "b"
+   ],
+   "rows": [
+    [
+     "7c5c4e"
+    ]
+   ],
+   "data": "d7cdec7501413b59296abe1a2049ccf99ed59bd6fc6944cad409d289c63ec07d",
+   "pin": "183sdQFB",
+   "table": "b0c140c7f6d832045ab7e0a0a3c231ccd8bdb2b38a64ba3a309b968fac527e47"
+  },
+  {
+   "name": "heading name holding a pipe, left",
+   "heading": [
+    "a|",
+    "b"
+   ],
+   "rows": [
+    [
+     "31",
+     "32"
+    ]
+   ],
+   "data": "cddf87fc0533aac6d19932ca4429e14d2730ffc2794b2518f46b716f160e7a31",
+   "pin": "zd-H_AUz",
+   "table": "f8f24b640db0b296e6dea1d5566f0703a0cc5c5770561c31eb26cd2ee3396ca5"
+  },
+  {
+   "name": "heading name holding a pipe, right",
+   "heading": [
+    "a",
+    "|b"
+   ],
+   "rows": [
+    [
+     "31",
+     "32"
+    ]
+   ],
+   "data": "cddf87fc0533aac6d19932ca4429e14d2730ffc2794b2518f46b716f160e7a31",
+   "pin": "zd-H_AUz",
+   "table": "f5025cddc1ee74dbfd7ac0c445cc5428895c155a13ae690d5f0ff5e1e80e701d"
+  },
+  {
+   "name": "minted heading",
+   "heading": [
+    "<mint:1>",
+    "name"
+   ],
+   "rows": [
+    [
+     "31",
+     "416c696365"
+    ]
+   ],
+   "data": "5df9c49fbf4de4a47c3b61140ec67b4a340c78c2c9418c7bb309b48e829d33a2",
+   "pin": "XfnEn79N",
+   "table": "f0b545d17b154a20c9a26ca129e29d4749b8b0fa107ad98f192466557247a468"
+  },
+  {
+   "name": "no rows, no columns",
+   "heading": [],
+   "rows": [],
+   "data": "e72b7bf0fcd334fa5599084a423295b0720c8ed9d4551da177eddc3f461f4f13",
+   "pin": "5yt78PzT",
+   "table": "e4c8d3dcf0bf4e4156fadfc81a4f446d4a280f0d141c7d3a85120b552f2db63f"
+  },
+  {
+   "name": "one row, no columns",
+   "heading": [],
+   "rows": [
+    []
+   ],
+   "data": "25cf362ecc5b449e73d2ffebb910fbe77fbe7a85caac96fbabdf5e0fd5526eab",
+   "pin": "Jc82Lsxb",
+   "table": "b3930e4e7f41663cfe750efb9a02b0bb4f00beea139428da9a0bd3bf4917dbf2"
+  }
+ ]
+}

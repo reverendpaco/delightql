@@ -43,7 +43,7 @@ pub enum DocumentNumberCategory {
     /// DuckDB.
     Erased,
     /// No live lane has measured this target's read. That is not proof:
-    /// the ruled alpha contract requires a category to be established
+    /// the contract requires a category to be established
     /// before a consumer that needs one, so an unmeasured target is judged
     /// exactly as an erased one until its read is measured.
     Unmeasured,

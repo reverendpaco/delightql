@@ -49,7 +49,7 @@ impl BinEntity for ReconsultPredicate {
                 },
             ],
             // The receipt heading is the DESCRIPTOR's declaration
-            // Core + ruled §8 additions.
+            // Core plus the descriptor's declared echoes.
             output_schema: OutputSchema::Relation(super::descriptor_receipt_schema("reconsult")),
         }
     }
@@ -67,7 +67,7 @@ impl EffectExecutable for ReconsultPredicate {
     fn execute(
         &self,
         arguments: &[DomainExpression],
-        alias: Option<String>,
+        _alias: Option<String>,
         system: &mut crate::system::DelightQLSystem,
     ) -> Result<EntityResult> {
         if arguments.is_empty() || arguments.len() > 2 {
@@ -95,10 +95,9 @@ impl EffectExecutable for ReconsultPredicate {
 
         system.reconsult_namespace(&namespace, new_file.as_deref())?;
 
-        Ok(EntityResult::Relation(super::descriptor_core_receipt(
+        Ok(EntityResult::Receipt(super::descriptor_core_receipt(
             "reconsult",
             &[Some(namespace.clone()), new_file.clone()],
-            alias,
         )))
     }
 }

@@ -2,7 +2,7 @@
 // Copyright 2026 Daniel Eklund
 //! File input tracking with auto-numbering for process substitutions
 //!
-//! Handles tracking file inputs for `dql tools munge` command, automatically
+//! Handles tracking file inputs for `dql tools filemunge` command, automatically
 //! detecting process substitutions and assigning appropriate table names.
 
 use crate::modifiers::CsvModifiers;
@@ -58,27 +58,21 @@ impl FileInput {
     ) -> Self {
         let is_pipe = Self::is_process_substitution(&path);
 
-        // Determine table name
         let table_name = if let Some(ref mods) = modifiers {
             if let Some(ref name) = mods.name {
-                // Explicit name from modifiers
                 name.clone()
             } else if is_pipe {
-                // Auto-number pipes
                 let name = format!("_{}", pipe_counter);
                 *pipe_counter += 1;
                 name
             } else {
-                // Derive from filename
                 Self::derive_table_name(&path)
             }
         } else if is_pipe {
-            // Auto-number pipes
             let name = format!("_{}", pipe_counter);
             *pipe_counter += 1;
             name
         } else {
-            // Derive from filename
             Self::derive_table_name(&path)
         };
 
@@ -91,8 +85,6 @@ impl FileInput {
         }
     }
 
-    /// Check if path is a process substitution (named pipe)
-    ///
     /// Detects common patterns for process substitution on different platforms:
     /// - Unix/Linux: `/dev/fd/*` or `/proc/self/fd/*`
     /// - macOS: `/dev/fd/*`
@@ -117,7 +109,6 @@ impl FileInput {
         false
     }
 
-    /// Derive table name from filename (strip extension)
     fn derive_table_name(path: &Path) -> String {
         path.file_stem()
             .and_then(|s| s.to_str())
@@ -125,12 +116,10 @@ impl FileInput {
             .to_string()
     }
 
-    /// Get fully qualified table name with namespace
     pub fn qualified_name(&self) -> String {
         format!("tools.{}", self.table_name)
     }
 
-    /// Get display string for discovery mode
     pub fn display_string(&self) -> String {
         let source = if self.is_pipe {
             "<process substitution>".to_string()

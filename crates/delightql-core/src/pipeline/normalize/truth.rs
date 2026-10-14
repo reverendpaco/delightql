@@ -394,7 +394,7 @@ impl<'t> Normalizer<'t> {
         let probe = self.require(node.probe(), "a membership has a probe")?;
         let probe = self.probe(probe)?;
         let callee = self.require(node.callee(), "a relational membership names a relation")?;
-        let (identifier, _) = self.relation_identifier(callee)?;
+        let identifier = self.relation_identifier(callee)?;
         let interior = self.require(node.interior(), "a relational membership has an interior")?;
         let subquery = self.interior_relation(callee, None, interior)?;
         let negated = node
@@ -515,7 +515,7 @@ impl<'t> Normalizer<'t> {
         interior: cst::InteriorContinuation<'t>,
         polarity: Polarity,
     ) -> Result<Truth> {
-        let (identifier, _) = self.relation_identifier(callee)?;
+        let identifier = self.relation_identifier(callee)?;
         // A dequalifying access inside the probe — `+orders(*.(status))` —
         // is the read's own correlation to the row the probe stands in;
         // the access stays on the mention that carries it.

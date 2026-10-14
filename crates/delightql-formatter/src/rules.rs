@@ -153,11 +153,10 @@ pub enum BlankLines {
     Preserve,
 }
 
-// The frozen defaults ARE the style (ruling 2). These values are
-// FITTED from the book by ./new_test_suite/book_format_check.py --fit
-// — the book is the objective function, not opinion. Refit after
-// behavior changes; the sys::format.bundle 'book' row must match
-// (welded by delightql-cli).
+// The frozen defaults ARE the style. These values are
+// FITTED to the book's own code blocks — the book is the objective
+// function, not opinion. Refit after behavior changes; the
+// sys::format.bundle 'book' row must match (welded by delightql-cli).
 impl Default for FormatConfig {
     fn default() -> Self {
         Self {

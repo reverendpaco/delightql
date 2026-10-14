@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! Dialect-spelling tests: prove the seeded `dialect_render` rows reproduce
-//! the spellings the old `match dialect` arms produced, and that a missing
+//! Dialect-spelling tests: prove the seeded `dialect_render` rows produce
+//! each dialect's spellings, and that a missing
 //! row falls back to the canonical (SQLite) code default.
 
 use super::{SqlDialect, SqlGenerator};
@@ -622,7 +622,7 @@ fn cast_type_spellings() {
 
 #[test]
 fn empty_pack_falls_back_to_canonical() {
-    // Defaults-in-code (DESIGN §7.10): with no pack rows, every dialect
+    // Defaults-in-code: with no pack rows, every dialect
     // renders canonical — proving the table is a patch layer, never the
     // sole source of a spelling.
     let generator =
@@ -784,7 +784,7 @@ fn internal_json_each_array_becomes_lateral_on_postgres() {
 fn user_facing_json_each_tvf_is_not_respelled() {
     // The plain (user-facing, dynamic-document) json_each TVF has no pg row
     // yet — it spells canonically everywhere. The polymorphic shim
-    // owns it; this pins the phase-1 boundary.
+    // owns it; this pins that boundary.
     for dialect in [
         SqlDialect::SQLite,
         SqlDialect::PostgreSQL,
@@ -1480,6 +1480,65 @@ fn an_approximate_literal_is_stated_to_every_target_in_its_category() {
                 plain,
                 "{plain} on {dialect:?}"
             );
+        }
+    }
+}
+
+/// A NEGATION IS THE TARGET'S OWN UNARY MINUS, and no target's text fuses
+/// two signs into its line comment. The realizer parenthesizes a negation
+/// standing as an operand; the generator spaces the sign off whatever it
+/// negates, so even an ungrouped nesting — a negated negative literal under
+/// a subtraction — keeps every pair of signs apart. The probe renders
+/// through each target's seeded pack directly, with no session.
+#[test]
+fn a_negation_is_the_targets_unary_minus_and_never_spells_a_comment() {
+    use crate::pipeline::asts::core::NumericLiteral;
+    use crate::pipeline::sql_ast::UnaryOperator;
+    let number = |spelling: &str| {
+        DomainExpression::literal(LiteralValue::Number(NumericLiteral::from_decimal_spelling(
+            spelling.into(),
+        )))
+    };
+    let negate = |operand: DomainExpression| DomainExpression::Unary {
+        op: UnaryOperator::Minus,
+        expr: Box::new(operand),
+    };
+    let subtract = |left: DomainExpression, right: DomainExpression| DomainExpression::Binary {
+        left: Box::new(left),
+        op: BinaryOperator::Subtract,
+        right: Box::new(right),
+    };
+    for dialect in [
+        SqlDialect::SQLite,
+        SqlDialect::PostgreSQL,
+        SqlDialect::DuckDB,
+        SqlDialect::MySQL,
+        SqlDialect::SqlServer,
+    ] {
+        let generator = seeded_generator(dialect);
+        let render = |e: &DomainExpression| generator.render_expression(e).unwrap();
+        for operand in [
+            generator.column("x"),
+            number("-1"),
+            number("1.25e-2"),
+            DomainExpression::Parens(Box::new(subtract(generator.column("x"), number("-1")))),
+        ] {
+            assert_eq!(
+                render(&negate(operand.clone())),
+                format!("- {}", render(&operand)),
+                "on {dialect:?}"
+            );
+        }
+        for nested in [
+            subtract(
+                generator.column("x"),
+                DomainExpression::Parens(Box::new(negate(generator.column("y")))),
+            ),
+            subtract(generator.column("x"), negate(number("-1"))),
+            negate(negate(number("-1"))),
+        ] {
+            let text = render(&nested);
+            assert!(!text.contains("--"), "{text:?} on {dialect:?}");
         }
     }
 }

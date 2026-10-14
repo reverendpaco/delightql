@@ -31,9 +31,9 @@ $ dql version --json
 .EE
 .PP
 .I fatboy_digests
-is null on dev builds; release builds carry the adapter digests that
-.B dql target verify
-checks against.
+is null on dev builds; a release build carries the sha256 of each
+adapter it was released with, which the release checks compare against
+the adapter installed beside it.
 .SH SEE ALSO
 .BR dql (1),
 .BR dql-target (1)

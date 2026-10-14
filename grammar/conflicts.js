@@ -33,6 +33,11 @@ module.exports = $ => [
   [$.binary_connective, $.comma_continuation],
   [$.binary_connective, $.corresponding_union_continuation],
   [$.binary_connective, $.minus_continuation],
+  // `f(-…` — a negated argument and a minus continuation share the `-` and
+  // the name after it; the group after the name tells them apart: `(` opens
+  // a relation (`f(- g(*))`), `:(` a call and anything else a reference
+  // (`f(-x)`).
+  [$.unary_negation, $.minus_sigil],
   [$.binary_connective, $.positional_union_continuation],
   [$.binary_connective, $.smart_union_continuation],
   [$.reference, $.slot],

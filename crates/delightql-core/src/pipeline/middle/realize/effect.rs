@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! B14: a program. Its acts run in the order the core built them (the
+//! A program. Its acts run in the order the core built them (the
 //! receipts the statement's result reaches, by construction order), each in
 //! the run its place in the statement's top-level union gives it. Per act:
 //! the relation it consumes is staged once, and every later read of that
@@ -141,8 +141,7 @@ impl Realizer<'_, '_> {
     pub(super) fn program(&mut self, program: &decide_effect::Program) -> Result<facade::CompiledPlan> {
         let graph = self.graph;
         let result = program.result();
-        let acts: Vec<RelId> = program.acts().iter().map(|a| a.receipt()).collect();
-        let connection = self.program_connection(&acts)?;
+        let connection = self.program_connection()?;
         let run_count = program.runs().len();
         let mut pending: Vec<Vec<(RelId, String, Pending)>> = (0..run_count).map(|_| Vec::new()).collect();
         let mut created: Vec<Vec<facade::CreatedObject>> = (0..run_count).map(|_| Vec::new()).collect();
@@ -845,9 +844,13 @@ impl Realizer<'_, '_> {
                     let value = self.value(*e, At { local: &local, outer: &outer })?;
                     (value.clone(), value)
                 }
-                (ReceiptCell::Interior(rel), Known::Shape(interior, origin)) => {
-                    (SqlExpr::Literal(LiteralValue::Null), self.interior_document(*rel, *origin, interior)?)
-                }
+                // The shell's cell types the column the document is written
+                // into: a bare NULL is an integer on an engine that types
+                // a literal NULL (DuckDB), and the document would not fit.
+                (ReceiptCell::Interior(rel), Known::Shape(interior, origin)) => (
+                    SqlExpr::cast(SqlExpr::Literal(LiteralValue::Null), "text"),
+                    self.interior_document(*rel, *origin, interior)?,
+                ),
                 (ReceiptCell::Interior(_), _) => {
                     return Err(self.contract("a receipt's carried relation with no interior heading"))
                 }
@@ -1125,23 +1128,11 @@ impl Realizer<'_, '_> {
         self.scratch_table(&staging)
     }
 
-    /// The one connection the program runs on: the connection every
-    /// catalog read of the statement is served by, and every object it
-    /// creates is placed on; the user connection when it names none. A
-    /// connection whose transport cannot surface a statement's failure runs
-    /// no program.
-    fn program_connection(&self, acts: &[RelId]) -> Result<i64> {
-        let mut connections = self.read_connections();
-        for r in acts {
-            if let RelKind::Receipt { act, .. } = self.graph.rel(*r).kind() {
-                if let Write::Object(created) = act.write() {
-                    connections.push(created.placement.connection());
-                }
-            }
-        }
-        connections.sort_unstable();
-        connections.dedup();
-        let connection = self.one_connection(&connections)?;
+    /// The one connection the program runs on: the window's settled
+    /// target, which its reads and placements decided. A connection whose
+    /// transport cannot surface a statement's failure runs no program.
+    fn program_connection(&self) -> Result<i64> {
+        let connection = self.out.connection();
         self.out.program_runs_on(connection)?;
         Ok(connection)
     }

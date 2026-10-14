@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! `mount_new!` (EFFECT-ALGEBRA §6) — the create verb, end to end.
+//! `mount_new!` — the create verb, end to end.
 //!
 //! Why an integration test and not a ball: `mount_new!` PROVISIONS a file on
 //! disk and the acceptance is a CROSS-INVOCATION round-trip — a first `dql`
@@ -66,7 +66,7 @@ fn host_db(dir: &Path) -> std::path::PathBuf {
 
 /// mount_new! PROVISIONS a fresh empty database, then a SECOND session
 /// mount!-attaches the same file — the create-then-attach round-trip that
-/// justifies splitting mount!/mount_new! (EFFECT-ALGEBRA §6).
+/// justifies splitting mount!/mount_new!.
 #[test]
 fn mount_new_then_mount_round_trips() {
     let dir = tempfile::tempdir().unwrap();
@@ -113,7 +113,7 @@ fn mount_new_then_mount_round_trips() {
     );
 }
 
-/// CLOBBER (EFFECT-ALGEBRA §6, refuse-over-clobber): mount_new! on a path
+/// CLOBBER (refuse-over-clobber): mount_new! on a path
 /// holding a real database refuses with the teaching substring, and the
 /// existing database is left untouched.
 #[test]

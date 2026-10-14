@@ -3,6 +3,7 @@
 name = "delightql-buildinfo"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "Build identity for DelightQL binaries (leaf crate, dependency-free)"
 
 # Deliberately NO dependencies: this crate exists to sit at the top of the

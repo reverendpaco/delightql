@@ -85,12 +85,10 @@ impl SqlGeneratable for BetweenPredicate {
             }));
         }
 
-        // Use the render function provided by the generator.
         let value_sql = (context.render_expr)(&args[0])?;
         let low_sql = (context.render_expr)(&args[1])?;
         let high_sql = (context.render_expr)(&args[2])?;
 
-        // Generate the BETWEEN expression
         let operator = if negated { "NOT BETWEEN" } else { "BETWEEN" };
         Ok(format!(
             "{} {} {} AND {}",

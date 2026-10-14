@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! The recursion verdict of a definition family (W5 #15), judged once its
+//! The recursion verdict of a definition family, judged once its
 //! clauses are elaborated and before any SQL exists
 //! (recursion-contract-law).
 

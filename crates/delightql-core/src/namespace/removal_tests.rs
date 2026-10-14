@@ -56,8 +56,7 @@ impl World {
     }
 
     fn all_namespaces(&self) -> BTreeSet<String> {
-        let catalog = self.system.get_bootstrap_connection();
-        let catalog = catalog.lock().unwrap();
+        let catalog = self.system.bootstrap_connection();
         let mut statement = catalog.prepare("SELECT fq_name FROM namespace").unwrap();
         let rows = statement.query_map([], |row| row.get(0)).unwrap();
         rows.collect::<rusqlite::Result<_>>().unwrap()
@@ -73,8 +72,7 @@ impl World {
 
     /// Every grounding row, as (grounded, data, library, root).
     fn groundings(&self) -> BTreeSet<Grounding> {
-        let catalog = self.system.get_bootstrap_connection();
-        let catalog = catalog.lock().unwrap();
+        let catalog = self.system.bootstrap_connection();
         let mut statement = catalog
             .prepare(
                 "SELECT n.fq_name, d.fq_name, l.fq_name, r.fq_name FROM grounding g
@@ -93,8 +91,7 @@ impl World {
     }
 
     fn attach_alias(&self, ns: &str) -> String {
-        let catalog = self.system.get_bootstrap_connection();
-        let catalog = catalog.lock().unwrap();
+        let catalog = self.system.bootstrap_connection();
         catalog
             .query_row(
                 "SELECT m.attach_alias FROM mount m JOIN namespace n ON n.id = m.namespace_id

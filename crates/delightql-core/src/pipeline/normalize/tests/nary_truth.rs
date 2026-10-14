@@ -13,12 +13,10 @@
 //! constructor.
 //!
 //! EVERY SUPPORTED CONSTRUCTOR PRODUCES THE CANONICAL SHAPE, and `all` and
-//! `any` are all of them. A binary `and`/`or` pair beside them took two
-//! members and made a two-member node, declining the splice; it had no
-//! caller and is deleted, with a construction fence saying so. The variants
-//! themselves stay constructible inside the crate — the carrier is not
-//! opaque — so the claim is about the doors, not about what a `match` arm
-//! could assemble by hand.
+//! `any` are all of them. There is no binary `and`/`or` constructor; the
+//! construction fence pins that. The variants themselves stay constructible
+//! inside the crate — the carrier is not opaque — so the claim is about the
+//! doors, not about what a `match` arm could assemble by hand.
 
 use super::support::{definition, lispy, query};
 use crate::pipeline::asts::core::{

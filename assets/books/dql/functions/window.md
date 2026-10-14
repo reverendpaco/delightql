@@ -61,22 +61,24 @@ invoice(*)
 
 :::::{.widen}
 ```sql
+select invoice_id, customer_id, total,
   ntile(10) over
     ( partition by customer_id order by total desc
       groups between
-        unbounded preceding and unbounded following)
+        unbounded preceding and unbounded following) as g_all,
   ntile(10) over
     ( partition by customer_id order by total desc
-      groups between 1 following and unbounded following)
+      groups between 1 following and unbounded following) as g_after,
   ntile(10) over
     ( partition by customer_id order by total desc
-      rows between 1 preceding and current row)
+      rows between 1 preceding and current row) as r_prev,
   ntile(10) over
     ( partition by customer_id order by total desc
-      rows between unbounded preceding and (2*2) preceding)
+      rows between unbounded preceding and (2*2) preceding) as r_upto,
   ntile(10) over
     ( partition by customer_id order by total desc
-      range between current row and (2*2) following)
+      range between current row and (2*2) following) as rg
+from invoice;
 ```
 ::::::
 

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! R1–R6: a member whose relation reads the rows to its left (its carrier)
+//! A member whose relation reads the rows to its left (its carrier)
 //! is realized over them. Its source and join prefix become one relation
-//! joined onto the carrier on the carrier-reading conditions (R1); every
+//! joined onto the carrier on the carrier-reading conditions; every
 //! step after that runs over the joined rows, a population-sensitive step
-//! partitioned by the member's witness (R2, R3); a nested dependent member
-//! takes the current rows as its carrier (R5); a marked member whose tail is
-//! row-wise pads by a left join (R4a). Carrier columns are never rewritten;
+//! partitioned by the member's witness; a nested dependent member
+//! takes the current rows as its carrier; a marked member whose tail is
+//! row-wise pads by a left join. Carrier columns are never rewritten;
 //! a member's private columns end with it.
 
 use super::frame::{Enclosing, Env, Key, Private};
@@ -82,7 +82,7 @@ impl Step {
     }
 }
 
-/// A dependent run's qualifiers in W3's segments over its carrier: the
+/// A dependent run's qualifiers in their segments over its carrier: the
 /// source (the qualifiers before `tail` that read neither the carrier nor
 /// the run, realized once as the run's own population), θ (the row-wise
 /// filters before `tail` reading the carrier, the join stage's condition),
@@ -188,7 +188,7 @@ impl Realizer<'_, '_> {
                 rows.filter.push(is_one(flag));
             }
         }
-        // R4a pads with NULL: on a row the member's join did not match, every
+        // The pad is NULL: on a row the member's join did not match, every
         // position the member publishes is NULL, including one its tail
         // computed from the enclosing row.
         if let (true, Some(k)) = (marked && !keep, owner.matched) {
@@ -399,7 +399,7 @@ impl Realizer<'_, '_> {
         }
     }
 
-    /// R1 over a run: its source joined onto the carrier on the
+    /// A member over a run: its source joined onto the carrier on the
     /// carrier-reading conditions (θ); then its tail. Source and tail are
     /// parts of the run's one population (`population`), each realized in
     /// the order and by the joins it gives.
@@ -510,7 +510,7 @@ impl Realizer<'_, '_> {
         Ok((rows, ordering))
     }
 
-    /// W3's segments of a dependent run over its carrier, decided once for
+    /// The segments of a dependent run over its carrier, decided once for
     /// its realization and its step classification. After the first member,
     /// the source takes members and filters until a qualifier reads the
     /// carrier or the run so far: a member whose relation or match
@@ -581,7 +581,7 @@ impl Realizer<'_, '_> {
         })
     }
 
-    /// R7: a fixpoint per occurrence. The carrier is read once, in the
+    /// A fixpoint per occurrence. The carrier is read once, in the
     /// anchor; the binding carries its columns through every iteration, and
     /// a step's carrier references read them; the member's rows are the
     /// binding's.
@@ -683,7 +683,7 @@ impl Realizer<'_, '_> {
         }))
     }
 
-    /// R8: a clause family over a carrier. Each carrier row is fanned out
+    /// A clause family over a carrier. Each carrier row is fanned out
     /// once per clause under a tag; each clause joins only the rows of its
     /// own tag, on its dispatch guard; a row survives (or, kept, is real)
     /// exactly when its own clause matched; each published column reads its
@@ -815,7 +815,7 @@ impl Realizer<'_, '_> {
         Ok(rows)
     }
 
-    /// R8c: a clause family a clause body of which reads its carrier. Per
+    /// A clause family a clause body of which reads its carrier. Per
     /// carrier row, the family's rows are one collection: the family is
     /// realized as a relation correlated to that row (each clause's guard
     /// and body read the row through the enclosing query) and its rows are
@@ -920,7 +920,7 @@ impl Realizer<'_, '_> {
         })
     }
 
-    /// B10: the rows of a structured value the carrier row holds: the
+    /// The rows of a structured value the carrier row holds: the
     /// target's array expansion of the value, joined on each row; each
     /// interior position extracted by its name.
     fn over_unnest(
@@ -1234,8 +1234,8 @@ impl Realizer<'_, '_> {
         Ok((rows, ordering))
     }
 
-    /// The join stage (R1): the carrier joined with the source on θ, by
-    /// a left join with a match marker when the owner pads (R4a).
+    /// The join stage: the carrier joined with the source on θ, by
+    /// a left join with a match marker when the owner pads.
     fn join_frame(&mut self, rows: Rows, source: super::frame::Frame, theta: Vec<Theta>, owner: &mut Owner, outer: &Enclosing) -> Result<Rows> {
         let mut source = source;
         let padding = owner.marked || owner.keep;
@@ -1344,7 +1344,7 @@ impl Realizer<'_, '_> {
         Ok(())
     }
 
-    /// R4b: one row set per occurrence: its real rows, or, when it has
+    /// One row set per occurrence: its real rows, or, when it has
     /// none, one of its carriers with the member's columns NULL.
     fn collapse(&mut self, rows: Rows, published: &[Key], owner: &Owner, outer: &Enclosing) -> Result<Rows> {
         let w = owner.witness.and_then(|w| rows.frame.env.get(w).cloned()).ok_or_else(|| self.unsupplied("a witness"))?;
@@ -1462,7 +1462,7 @@ impl Realizer<'_, '_> {
         }
     }
 
-    /// An anonymous table whose cells read the carrier (W3 §1.3): its row
+    /// An anonymous table whose cells read the carrier: its row
     /// numbers as the source, joined on nothing; each cell then a value of
     /// its row number.
     fn over_lit(
@@ -1574,7 +1574,7 @@ impl Realizer<'_, '_> {
 
     /// A pipe over a dependent run: one stage, the carrier's columns carried
     /// unchanged; a population-sensitive step partitioned by the owner's
-    /// witness (R3a, R3c, R3f).
+    /// witness.
     fn over_pipe(&mut self, rows: Rows, rel: RelId, input: RelId, op: &PipeOp, owner: &mut Owner, outer: &Enclosing) -> Result<Rows> {
         let graph = self.graph;
         let RelKind::Run(run) = graph.rel(input).kind() else {
@@ -1729,7 +1729,7 @@ impl Realizer<'_, '_> {
             new_env.bind(Key::Pos(rel, i as u16), SqlExpr::Column(col));
         }
         if keyless {
-            // R3d: one row per occurrence, real.
+            // One row per occurrence, real.
             let col = self.out.column(at_scope, None);
             items.push(SelectItem::expression_with_alias(SqlExpr::Literal(integer(1)), col));
             new_env.bind(Key::Private(owner.binder, Private::Flag), SqlExpr::Column(col));
@@ -1758,7 +1758,7 @@ impl Realizer<'_, '_> {
         }))
     }
 
-    /// R3b: a bound over a dependent population: rows ranked within the
+    /// A bound over a dependent population: rows ranked within the
     /// owner's witness by the ordering in force, then filtered to the
     /// bound's ranks.
     fn rank(&mut self, rows: Rows, ordering: &[(Key, SqlDirection)], bound: &Bound, owner: &Owner, outer: &Enclosing) -> Result<Rows> {
@@ -1803,7 +1803,7 @@ impl Realizer<'_, '_> {
         Ok(rows)
     }
 
-    /// R2: the carrier numbered, over every column it carries.
+    /// The carrier numbered, over every column it carries.
     fn witness(&mut self, rows: Rows, owner: &mut Owner, outer: &Enclosing) -> Result<Rows> {
         let mut order_by = Vec::new();
         let mut faithful = true;

@@ -9,7 +9,6 @@ pub mod parser_worker;
 pub mod surface;
 pub mod worker;
 
-#[cfg(feature = "prettify")]
 pub mod syntax_highlighter;
 
 use anyhow::{Context, Result};
@@ -17,7 +16,6 @@ use rustyline::{
     Cmd, ConditionalEventHandler, Editor, Event, EventContext, EventHandler, KeyCode, KeyEvent,
     Modifiers,
 };
-use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -26,202 +24,114 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use self::commands::{handle_dot_command, is_dot_command, process_query, CommandResult, ReplState};
 use self::completions::DotCommandCompleter;
-use self::config::{InputMode, ReplParserOperation};
-use self::parser_worker::{ParserWorkerController, ProbeOutcome};
-use self::worker::WorkerResult;
-
-/// The DelightQL language, for the highlighting substrate.
-///
-/// `tree-sitter-highlight` is grammar-agnostic and takes a raw `Language`; it
-/// is the one place a runtime handle is still the right currency. Everything
-/// else in the prompt reads the typed CST.
-///
-/// Lives here rather than in `syntax_highlighter` because that module is behind
-/// the optional `prettify` feature while the prompt's well-formedness probe is
-/// not — `--no-default-features --features repl` must still build.
-pub(crate) fn dql_language() -> tree_sitter::Language {
-    delightql_cst::language()
-}
-
-/// Every CONTINUATION ANCHOR in the line, as char positions.
-///
-/// A continuation anchor is where the text to the left is already a relational
-/// expression and a continuation may replace what follows — which is exactly
-/// what a reader jumping through a chain wants to land on. The chain's own
-/// start is one, and so is every continuation within it.
-///
-/// The parse crosses the containment worker; a probe that does not answer
-/// yields no stops, so the shortcut no-ops instead of freezing the editor.
-fn find_stop_points(worker: &ParserWorkerController, line: &str) -> Vec<usize> {
-    match worker.probe(ReplParserOperation::ContinuationNavigation, line, None) {
-        ProbeOutcome::Answer(WorkerResult::Continuations { byte_offsets }) => byte_offsets
-            .iter()
-            .map(|&bp| byte_to_char_pos(line, bp))
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// Convert byte position to character position
-fn byte_to_char_pos(s: &str, byte_pos: usize) -> usize {
-    s.char_indices().take_while(|(i, _)| *i < byte_pos).count()
-}
-
-/// Check if the terminal supports Unicode
-fn supports_unicode() -> bool {
-    // Check environment variables for UTF-8 support
-    if let Ok(lang) = std::env::var("LANG") {
-        if lang.contains("UTF-8") || lang.contains("utf8") || lang.contains("utf-8") {
-            return true;
-        }
-    }
-    if let Ok(lc_all) = std::env::var("LC_ALL") {
-        if lc_all.contains("UTF-8") || lc_all.contains("utf8") || lc_all.contains("utf-8") {
-            return true;
-        }
-    }
-    if let Ok(lc_ctype) = std::env::var("LC_CTYPE") {
-        if lc_ctype.contains("UTF-8") || lc_ctype.contains("utf8") || lc_ctype.contains("utf-8") {
-            return true;
-        }
-    }
-
-    // Check for known Unicode-supporting terminals on Windows
-    #[cfg(windows)]
-    {
-        // Windows Terminal or ConEmu support Unicode
-        if std::env::var("WT_SESSION").is_ok() || std::env::var("ConEmuPID").is_ok() {
-            return true;
-        }
-    }
-
-    // Check terminal type - if it's not "dumb" or empty, assume basic Unicode support
-    if let Ok(term) = std::env::var("TERM") {
-        return !term.is_empty() && term != "dumb" && term != "vt100";
-    }
-
-    false
-}
+use self::config::InputMode;
+use self::parser_worker::ParserWorkerController;
 
 /// The prompt's readiness, told to whoever holds the other end of the
-/// pipe named by `DQL_REPL_READY_FD`: one byte before every read. A
-/// replay driver synchronizes on it instead of scraping the prompt.
-/// Unset, it is nothing; a failed write is nothing too — the human at
-/// a real terminal never needs it.
-struct ReadySignal(Option<std::os::fd::RawFd>);
+/// pipe named by `DQL_REPL_READY_FD`: `\n` before every read and `x`
+/// before every execution. A replay driver synchronizes on it instead of
+/// scraping the prompt. With `DQL_REPL_FRAME` naming a nonce as well, the
+/// terminal carries a marker before each read and another after it
+/// returns, so a transcript can be cut at its readlines: the pipe and the
+/// terminal are separate streams, and only a marker inside the terminal's
+/// own stream is ordered with what the REPL printed. Unset, it is
+/// nothing; a failed write is nothing too — the human at a real terminal
+/// never needs it.
+pub(crate) struct ReadySignal {
+    fd: Option<std::os::fd::RawFd>,
+    frame: Option<String>,
+}
+
+/// The one signal of this process, read from its environment once.
+pub(crate) fn ready_signal() -> &'static ReadySignal {
+    static SIGNAL: std::sync::OnceLock<ReadySignal> = std::sync::OnceLock::new();
+    SIGNAL.get_or_init(ReadySignal::from_environment)
+}
 
 impl ReadySignal {
+    /// Whether a driver holds the other end: then no person is at the
+    /// terminal to answer a question.
+    fn driven(&self) -> bool {
+        self.fd.is_some()
+    }
+
     fn from_environment() -> Self {
-        ReadySignal(
-            std::env::var("DQL_REPL_READY_FD")
-                .ok()
-                .and_then(|v| v.trim().parse::<std::os::fd::RawFd>().ok())
-                .filter(|fd| *fd >= 0),
-        )
+        let fd = std::env::var("DQL_REPL_READY_FD")
+            .ok()
+            .and_then(|v| v.trim().parse::<std::os::fd::RawFd>().ok())
+            .filter(|fd| *fd >= 0);
+        let frame = std::env::var("DQL_REPL_FRAME").ok().filter(|nonce| {
+            (1..=64).contains(&nonce.len())
+                && nonce
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        });
+        ReadySignal { fd, frame }
+    }
+
+    fn byte(&self, byte: u8) {
+        #[cfg(unix)]
+        if let Some(fd) = self.fd {
+            // SAFETY: one byte from a live buffer to a descriptor the
+            // parent handed us; a bad descriptor fails, nothing else.
+            let _ = unsafe { libc::write(fd, [byte].as_ptr().cast(), 1) };
+        }
     }
 
     fn signal(&self) {
-        #[cfg(unix)]
-        if let Some(fd) = self.0 {
-            // SAFETY: one byte from a live buffer to a descriptor the
-            // parent handed us; a bad descriptor fails, nothing else.
-            let _ = unsafe { libc::write(fd, b"\n".as_ptr().cast(), 1) };
+        self.byte(b'\n');
+    }
+
+    /// A submission passed its preflight and is about to execute. Says
+    /// nothing about how far execution has got.
+    pub(crate) fn executing(&self) {
+        self.byte(b'x');
+    }
+
+    /// `R<n>` before readline `n`, `A<n>` once it returns: an APC string,
+    /// which terminals do not display. Everything printed before it is
+    /// flushed first.
+    fn mark(&self, kind: char, ordinal: u64) {
+        use std::io::Write;
+        if let (Some(_), Some(nonce)) = (self.fd, &self.frame) {
+            let mut out = std::io::stdout().lock();
+            let _ = out.flush();
+            let _ = write!(out, "\x1b_dql-repl;{nonce};{kind}{ordinal}\x1b\\");
+            let _ = out.flush();
         }
     }
 }
 
-/// The prompt for what the REPL reads, and whether the line continues one.
-/// Definition input names the namespace its definitions land in.
+/// The prompt for what the REPL reads, and whether the line continues one:
+/// fixed ASCII, never redrawn with a verdict. Definition input names the
+/// namespace its definitions land in.
 fn get_prompt(mode: InputMode, is_continuation: bool) -> &'static str {
     if is_continuation {
-        return "  -> "; // Continuation prompt (always ASCII)
+        return "  -> ";
     }
     match mode {
-        InputMode::Sql => "SQL> ",
         InputMode::Definitions => "home> ",
-        InputMode::Query if supports_unicode() => "∂> ", // Delta prompt for DelightQL
-        InputMode::Query => "> ",                        // ASCII fallback
+        InputMode::Query => "dql> ",
     }
 }
 
-/// Custom event handler for Ctrl+X, d to delete to next continuation
-struct DeleteToNextContinuationHandler {
-    worker: Arc<ParserWorkerController>,
-}
+/// Test hook for a line editor that hangs inside a readline, after its
+/// prompt: the key never returns. Bound only under `DQL_TEST_EDITOR_HANG`.
+/// Hidden, test-only — the freeze class this simulates is a key handler
+/// looping in the editor, where no parser-worker deadline reaches.
+struct HangForTests;
 
-impl ConditionalEventHandler for DeleteToNextContinuationHandler {
+impl ConditionalEventHandler for HangForTests {
     fn handle(
         &self,
-        evt: &Event,
+        _: &Event,
         _: rustyline::RepeatCount,
         _: bool,
-        ctx: &EventContext,
+        _: &EventContext,
     ) -> Option<Cmd> {
-        // Check for Ctrl+X, d sequence
-        if let (Some(k1), Some(k2)) = (evt.get(0), evt.get(1)) {
-            if (*k1 == KeyEvent::ctrl('X') || *k1 == KeyEvent::ctrl('x'))
-                && *k2 == KeyEvent(KeyCode::Char('d'), Modifiers::NONE)
-            {
-                let current_pos = ctx.pos();
-                let line = ctx.line();
-
-                let stops = find_stop_points(&self.worker, line);
-                let target = stops
-                    .iter()
-                    .find(|&&p| p > current_pos)
-                    .copied()
-                    .unwrap_or_else(|| line.chars().count());
-                if target > current_pos {
-                    return Some(Cmd::Replace(
-                        rustyline::Movement::ForwardChar(target - current_pos),
-                        None,
-                    ));
-                }
-                return Some(Cmd::Noop);
-            }
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
         }
-        None
-    }
-}
-
-/// Custom event handler for Ctrl+X, D to delete to previous continuation
-struct DeleteToPrevContinuationHandler {
-    worker: Arc<ParserWorkerController>,
-}
-
-impl ConditionalEventHandler for DeleteToPrevContinuationHandler {
-    fn handle(
-        &self,
-        evt: &Event,
-        _: rustyline::RepeatCount,
-        _: bool,
-        ctx: &EventContext,
-    ) -> Option<Cmd> {
-        // Check for Ctrl+X, D sequence
-        if let (Some(k1), Some(k2)) = (evt.get(0), evt.get(1)) {
-            if (*k1 == KeyEvent::ctrl('X') || *k1 == KeyEvent::ctrl('x'))
-                && *k2 == KeyEvent(KeyCode::Char('D'), Modifiers::SHIFT)
-            {
-                let current_pos = ctx.pos();
-                let line = ctx.line();
-
-                let stops = find_stop_points(&self.worker, line);
-                let target = stops
-                    .iter()
-                    .rev()
-                    .find(|&&p| p < current_pos)
-                    .copied()
-                    .unwrap_or(0);
-                if current_pos > target {
-                    return Some(Cmd::Replace(
-                        rustyline::Movement::BackwardChar(current_pos - target),
-                        None,
-                    ));
-                }
-                return Some(Cmd::Noop);
-            }
-        }
-        None
     }
 }
 
@@ -252,10 +162,10 @@ impl ConditionalEventHandler for MultiLineHandler {
 
 /// Custom event handler for Tab to display schema (META-IZE) of current expression
 ///
-/// Meta-izes the prefix LEFT OF THE CURSOR, which is the same span the prompt
-/// reports well-formedness for. The prompt says whether that prefix runs; Tab
-/// says what it publishes. Tab on a prefix the prompt marks `?>` falls through
-/// rather than interrupting the line to print a parse error.
+/// Meta-izes the prefix LEFT OF THE CURSOR when the parser worker calls it
+/// well-formed: Tab says what that prefix publishes. On a prefix that does
+/// not stand alone, Tab falls through rather than interrupting the line to
+/// print a parse error.
 struct SchemaDisplayHandler {
     worker: Arc<ParserWorkerController>,
     trigger_schema_display: Arc<Mutex<bool>>,
@@ -291,7 +201,8 @@ impl ConditionalEventHandler for SchemaDisplayHandler {
                 // prints a parse error, having already torn down the line to do
                 // it. Fall through instead: no interrupt, no error, and Tab
                 // stays available to the completer. A probe that does not
-                // answer falls through too.
+                // answer (budget exceeded, worker unavailable, helpers off)
+                // falls through too.
                 if self::completions::is_well_formed(&self.worker, left) != Some(true) {
                     return None;
                 }
@@ -314,132 +225,6 @@ impl ConditionalEventHandler for SchemaDisplayHandler {
     }
 }
 
-/// Custom event handler for Ctrl-B to jump to previous relational continuation
-struct PrevContinuationHandler {
-    worker: Arc<ParserWorkerController>,
-}
-
-impl ConditionalEventHandler for PrevContinuationHandler {
-    fn handle(
-        &self,
-        evt: &Event,
-        _n: rustyline::RepeatCount,
-        _: bool,
-        ctx: &EventContext,
-    ) -> Option<Cmd> {
-        if let Some(k) = evt.get(0) {
-            if *k == KeyEvent::ctrl('b') || *k == KeyEvent::ctrl('B') {
-                let current_pos = ctx.pos();
-                let line = ctx.line();
-                let stops = find_stop_points(&self.worker, line);
-                if stops.is_empty() {
-                    return Some(Cmd::Noop);
-                }
-                if let Some(&target) = stops.iter().rev().find(|&&p| p < current_pos) {
-                    return Some(Cmd::Move(rustyline::Movement::BackwardChar(
-                        current_pos - target,
-                    )));
-                }
-                // Wrap to last stop
-                if let Some(&target) = stops.last() {
-                    if target > current_pos {
-                        return Some(Cmd::Move(rustyline::Movement::ForwardChar(
-                            target - current_pos,
-                        )));
-                    } else if target < current_pos {
-                        return Some(Cmd::Move(rustyline::Movement::BackwardChar(
-                            current_pos - target,
-                        )));
-                    }
-                }
-                return Some(Cmd::Noop);
-            }
-        }
-        None
-    }
-}
-
-/// Custom event handler for Ctrl-F to jump to next relational continuation
-struct NextContinuationHandler {
-    worker: Arc<ParserWorkerController>,
-}
-
-impl ConditionalEventHandler for NextContinuationHandler {
-    fn handle(
-        &self,
-        evt: &Event,
-        _n: rustyline::RepeatCount,
-        _: bool,
-        ctx: &EventContext,
-    ) -> Option<Cmd> {
-        if let Some(k) = evt.get(0) {
-            if *k == KeyEvent::ctrl('f') || *k == KeyEvent::ctrl('F') {
-                let current_pos = ctx.pos();
-                let line = ctx.line();
-                let stops = find_stop_points(&self.worker, line);
-                if stops.is_empty() {
-                    return Some(Cmd::Noop);
-                }
-                if let Some(&target) = stops.iter().find(|&&p| p > current_pos) {
-                    return Some(Cmd::Move(rustyline::Movement::ForwardChar(
-                        target - current_pos,
-                    )));
-                }
-                // Wrap to first stop
-                if let Some(&target) = stops.first() {
-                    if target < current_pos {
-                        return Some(Cmd::Move(rustyline::Movement::BackwardChar(
-                            current_pos - target,
-                        )));
-                    } else if target > current_pos {
-                        return Some(Cmd::Move(rustyline::Movement::ForwardChar(
-                            target - current_pos,
-                        )));
-                    }
-                }
-                return Some(Cmd::Noop);
-            }
-        }
-        None
-    }
-}
-
-/// Get the path to the history file, creating config directory if needed
-fn get_history_path() -> Option<PathBuf> {
-    // Check if history is disabled via environment variable
-    if let Ok(val) = std::env::var("DELIGHTQL_NO_HISTORY") {
-        if val == "1" || val.to_lowercase() == "true" || val.to_lowercase() == "yes" {
-            return None;
-        }
-    }
-
-    // Get standard config directory
-    if let Some(proj_dirs) = directories::ProjectDirs::from("", "", "delightql") {
-        let config_dir = proj_dirs.config_dir();
-
-        // Try to create config directory if it doesn't exist
-        if let Err(e) = fs::create_dir_all(config_dir) {
-            crate::client::incident::warning(
-                "config",
-                delightql_types::diagnostic::Client::Config {
-                    message: format!("failed to create the config directory: {e}"),
-                },
-            );
-            return None;
-        }
-
-        Some(config_dir.join("history"))
-    } else {
-        crate::client::incident::warning(
-            "config",
-            delightql_types::diagnostic::Client::Config {
-                message: "could not determine the config directory for history".to_string(),
-            },
-        );
-        None
-    }
-}
-
 // Global flag for query interruption
 static QUERY_INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
@@ -448,9 +233,8 @@ pub fn run_interactive(
     db_path: Option<String>,
     output_format: OutputFormat,
     quiet: bool,
-    highlights_path: Option<&std::path::Path>,
 ) -> Result<()> {
-    run_interactive_with_connection(db_path, output_format, quiet, highlights_path, None)
+    run_interactive_with_connection(db_path, output_format, quiet, None)
 }
 
 /// Run the interactive REPL with an optional existing connection
@@ -458,9 +242,17 @@ pub fn run_interactive_with_connection(
     db_path: Option<String>,
     output_format: OutputFormat,
     quiet: bool,
-    highlights_path: Option<&std::path::Path>,
     connection: Option<crate::connection::ConnectionManager>,
 ) -> Result<()> {
+    // A parser worker that died between probes is a closed pipe, which the
+    // controller answers by replacing it. Under the default disposition
+    // the write that finds the pipe closed would end the REPL instead.
+    #[cfg(unix)]
+    // SAFETY: setting a signal disposition; no handler runs Rust code.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
+
     // Set up Ctrl-C handler once at the beginning
     ctrlc::set_handler(|| {
         QUERY_INTERRUPTED.store(true, Ordering::Relaxed);
@@ -474,37 +266,27 @@ pub fn run_interactive_with_connection(
         )
     });
 
-    // Initialize syntax highlighter with config (if prettify feature enabled)
-    #[cfg(feature = "prettify")]
-    {
-        let highlight_config = syntax_highlighter::HighlightConfig::from_path(highlights_path);
-        syntax_highlighter::init_highlighter(highlight_config);
-    }
-
     // In interactive mode, default is verbose unless quiet is specified
     let show_meta = !quiet;
 
-    // Create REPL state (with optional connection)
     let mut repl_state =
         ReplState::new_with_connection(db_path.clone(), output_format, connection)?;
     repl_state.set_show_meta_output(show_meta, "startup");
 
-    // The parser containment boundary: budgets from the typed config, the
-    // raw incident writer, and the highlight configuration the worker must
-    // mirror. Replaces the default controller before anything probes.
+    // The parser containment boundary: budgets from the typed config and
+    // the raw incident writer. Replaces the default controller before
+    // anything probes.
     let parser_worker = Arc::new(ParserWorkerController::new(
         *repl_state.config().parser_budgets(),
         Arc::clone(repl_state.config().editor_helper_policy()),
         repl_state.repl_db.clone(),
-        highlights_path.map(|p| p.to_path_buf()),
     ));
     repl_state.parser_worker = Arc::clone(&parser_worker);
 
-    // Show database type if in verbose mode
     if show_meta {
         let connection = format!(
             "{}, {}",
-            repl_state.db_connection.database_type(),
+            repl_state.engine,
             db_path.as_deref().unwrap_or("in memory")
         );
         let surface = surface::of(repl_state.repl_db.as_deref());
@@ -514,25 +296,22 @@ pub fn run_interactive_with_connection(
         );
     }
 
-    // Set up readline editor with completion
-    let completer = DotCommandCompleter::new(Arc::clone(&parser_worker));
+    // The editor is monochrome: the helper colors nothing and the prompt
+    // carries no verdict, so the editor's highlighting hooks have nothing
+    // to do and are switched off whatever NO_COLOR says.
+    let completer = DotCommandCompleter::new();
     let config = rustyline::Config::builder()
-        .color_mode(rustyline::ColorMode::Enabled)
+        .color_mode(rustyline::ColorMode::Disabled)
         .build();
-    let mut rl = Editor::with_config(config).context("Failed to create readline editor")?;
-    rl.set_helper(Some(completer));
     // The session record certifies which road the prompt ran: a transcript
     // from a plain road (no tty, TERM unsupported) exercised none of the
-    // per-keystroke hooks, and must not pass for one that did.
-    if let Some(db) = &repl_state.repl_db {
-        use crate::client::context::EditorRoad;
-        let road = if rl.is_rich_road() {
-            EditorRoad::Rich
-        } else {
-            EditorRoad::Plain
-        };
-        db.record_editor_road(road);
-    }
+    // per-keystroke hooks, and must not pass for one that did. The helper
+    // witnesses the road from inside the editor (`DotCommandCompleter::
+    // edited`), and the record is written once the first read returns.
+    let edited = completer.edited();
+    let mut road_recorded = false;
+    let mut rl = Editor::with_config(config).context("Failed to create readline editor")?;
+    rl.set_helper(Some(completer));
 
     // The line as it stood when a key handler interrupted the prompt.
     let current_line_storage = Arc::new(Mutex::new(String::new()));
@@ -551,34 +330,6 @@ pub fn run_interactive_with_connection(
         EventHandler::Conditional(Box::new(schema_handler)),
     );
 
-    // Add custom event handler for Ctrl+X, d (delete to next continuation)
-    for ctrl_x_key in [KeyEvent::ctrl('x'), KeyEvent::ctrl('X')] {
-        let delete_next_handler = DeleteToNextContinuationHandler {
-            worker: Arc::clone(&parser_worker),
-        };
-        rl.bind_sequence(
-            Event::KeySeq(vec![
-                ctrl_x_key,
-                KeyEvent(KeyCode::Char('d'), Modifiers::NONE),
-            ]),
-            EventHandler::Conditional(Box::new(delete_next_handler)),
-        );
-    }
-
-    // Add custom event handler for Ctrl+X, D (delete to previous continuation)
-    for ctrl_x_key in [KeyEvent::ctrl('x'), KeyEvent::ctrl('X')] {
-        let delete_prev_handler = DeleteToPrevContinuationHandler {
-            worker: Arc::clone(&parser_worker),
-        };
-        rl.bind_sequence(
-            Event::KeySeq(vec![
-                ctrl_x_key,
-                KeyEvent(KeyCode::Char('D'), Modifiers::SHIFT),
-            ]),
-            EventHandler::Conditional(Box::new(delete_prev_handler)),
-        );
-    }
-
     // Add custom event handler for Alt+Enter to insert newline
     let multiline_handler = MultiLineHandler;
     rl.bind_sequence(
@@ -586,49 +337,10 @@ pub fn run_interactive_with_connection(
         EventHandler::Conditional(Box::new(multiline_handler)),
     );
 
-    // Add custom event handlers for Ctrl-B / Ctrl-F to navigate continuations
-    // Note: Ctrl keys can come through as either uppercase or lowercase
-    let prev_cont_handler_lower = PrevContinuationHandler {
-        worker: Arc::clone(&parser_worker),
-    };
-    rl.bind_sequence(
-        KeyEvent::ctrl('b'),
-        EventHandler::Conditional(Box::new(prev_cont_handler_lower)),
-    );
-    let prev_cont_handler_upper = PrevContinuationHandler {
-        worker: Arc::clone(&parser_worker),
-    };
-    rl.bind_sequence(
-        KeyEvent::ctrl('B'),
-        EventHandler::Conditional(Box::new(prev_cont_handler_upper)),
-    );
-
-    let next_cont_handler_lower = NextContinuationHandler {
-        worker: Arc::clone(&parser_worker),
-    };
-    rl.bind_sequence(
-        KeyEvent::ctrl('f'),
-        EventHandler::Conditional(Box::new(next_cont_handler_lower)),
-    );
-    let next_cont_handler_upper = NextContinuationHandler {
-        worker: Arc::clone(&parser_worker),
-    };
-    rl.bind_sequence(
-        KeyEvent::ctrl('F'),
-        EventHandler::Conditional(Box::new(next_cont_handler_upper)),
-    );
-
-    // Load history if available
-    if let Some(history_path) = get_history_path() {
-        if history_path.exists() {
-            if let Err(e) = rl.load_history(&history_path) {
-                crate::client::incident::warning(
-                    "config",
-                    delightql_types::diagnostic::Client::Config {
-                        message: format!("failed to load history: {e}"),
-                    },
-                );
-            }
+    // Test hook: C-t hangs the editor (`HangForTests`).
+    if std::env::var_os("DQL_TEST_EDITOR_HANG").is_some() {
+        for key in [KeyEvent::ctrl('t'), KeyEvent::ctrl('T')] {
+            rl.bind_sequence(key, EventHandler::Conditional(Box::new(HangForTests)));
         }
     }
 
@@ -640,7 +352,8 @@ pub fn run_interactive_with_connection(
     // only the text forces it to end-of-line.
     let mut preserved_line: Option<(String, String)> = None;
     let mut multiline_buffer: Vec<String> = vec![];
-    let ready = ReadySignal::from_environment();
+    let ready = ready_signal();
+    let mut readline_ordinal: u64 = 0;
 
     loop {
         // A REPL prompt is a recovery boundary: never present an ordinary
@@ -661,14 +374,33 @@ pub fn run_interactive_with_connection(
         // The ready byte: a replay driver holding the other end of the
         // pipe waits for it before typing the next line. Written right
         // before the read, on every road, and nothing else changes.
+        readline_ordinal += 1;
+        ready.mark('R', readline_ordinal);
         ready.signal();
 
-        // Use readline_with_initial if we have a preserved line
         let result = if let Some((before, after)) = preserved_line.take() {
             rl.readline_with_initial(prompt, (&before, &after))
         } else {
             rl.readline(prompt)
         };
+        ready.mark('A', readline_ordinal);
+
+        // The road is known once a read has run: the editing road draws the
+        // prompt through the helper before it reads a key, the plain road
+        // never calls the helper's hint. A session whose first read never
+        // returns records no road.
+        if !road_recorded {
+            road_recorded = true;
+            if let Some(db) = &repl_state.repl_db {
+                use crate::client::context::EditorRoad;
+                let road = if edited.load(Ordering::Relaxed) {
+                    EditorRoad::Rich
+                } else {
+                    EditorRoad::Plain
+                };
+                db.record_editor_road(road);
+            }
+        }
 
         match result {
             Ok(line) => {
@@ -755,7 +487,7 @@ pub fn run_interactive_with_connection(
 
                         // Restore with the cursor where it was. `(left, right)`
                         // is readline_with_initial's (before-cursor,
-                        // after-cursor); passing "" on the right — as this did —
+                        // after-cursor); passing "" on the right
                         // silently jumps the cursor to end of line.
                         preserved_line = Some((left.to_string(), right.to_string()));
                         continue;
@@ -787,20 +519,10 @@ pub fn run_interactive_with_connection(
         }
     }
 
-    // Save history
-    if let Some(history_path) = get_history_path() {
-        if let Err(e) = rl.save_history(&history_path) {
-            crate::client::incident::warning(
-                "config",
-                delightql_types::diagnostic::Client::Config {
-                    message: format!("failed to save history: {e}"),
-                },
-            );
-        }
-    }
-
     // Close the session while the handle — and core's findings in it —
-    // is alive: the interactive road always writes its three files.
+    // is alive. The interactive road writes its three files only into a
+    // directory the user named; otherwise the user is asked, and only
+    // after a crash or a client error.
     {
         let mut handle = repl_state
             .dql_handle
@@ -808,9 +530,68 @@ pub fn run_interactive_with_connection(
             .unwrap_or_else(|e| e.into_inner());
         crate::client::exit::finish(Some(&mut **handle), 0);
     }
+    if crate::client::exit::named_state_dir().is_none() && !ready_signal().driven() {
+        offer_bug_report(&mut repl_state);
+    }
 
     println!("{}", repl_state.say(surface::Message::Goodbye, &[]));
     Ok(())
+}
+
+/// At exit, when the session recorded a crash or a client error: ask
+/// whether to write the `.bug` report, naming what it carries. Only a yes
+/// writes; any other answer, Ctrl-C and Ctrl-D included, leaves nothing on
+/// disk. A fresh plain editor reads the answer, so the parser helpers
+/// never see it as a query.
+fn offer_bug_report(repl_state: &mut ReplState) {
+    let Some(db) = repl_state.repl_db.clone() else {
+        return;
+    };
+    let primary = repl_state.db_path.clone().map(PathBuf::from);
+    let (recorded, copies) = {
+        let mut handle = repl_state
+            .dql_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(recorded) = crate::client::exit::reportable(&db, &mut **handle).summary() else {
+            return;
+        };
+        let (ddl_files, db_files) =
+            crate::client::bug::mounted_resources(&mut **handle, primary.as_deref());
+        let copies: Vec<String> = db_files
+            .iter()
+            .chain(&ddl_files)
+            .filter_map(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect();
+        (recorded, copies)
+    };
+    let contents = if copies.is_empty() {
+        "your inputs, arguments and environment".to_string()
+    } else {
+        format!(
+            "your inputs, arguments and environment, and copies of {}",
+            copies.join(", ")
+        )
+    };
+    let directory = crate::util::asking::shown_dir(&crate::client::exit::state_dir());
+    let question = repl_state.say(
+        surface::Message::ReportOffer,
+        &[
+            ("recorded", &recorded),
+            ("contents", &contents),
+            ("directory", &directory),
+        ],
+    );
+    let Ok(mut ask) = rustyline::DefaultEditor::new() else {
+        return;
+    };
+    let consented = ask
+        .readline(&question)
+        .is_ok_and(|answer| crate::util::asking::consents(&answer));
+    if consented {
+        let _ = commands::handle_bug_command(repl_state, "");
+    }
 }
 
 /// Process a line of input (dot command or query)

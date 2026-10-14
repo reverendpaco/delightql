@@ -30,7 +30,7 @@ pub struct Rendering {
 }
 
 /// Where the mid-run `stdout!` sets of an executing statement go
-/// (EFFECT-ALGEBRA §5; the run's return value never passes through here).
+/// (the run's return value never passes through here).
 ///
 /// The one-shot query road prints them live on the console; the tools and
 /// the prompt execute and discard them. A digest rendering discards them
@@ -73,12 +73,14 @@ pub(crate) fn query(
     session.query(&delightql_cst::prompt_wrap(dql))
 }
 
-/// Send definitions: canonical text as written, admitted into `home` the
-/// way an unnamed `(~~ddl ~~)` block is. Always on an executing session —
+/// Send the user's definitions: canonical text as written, admitted into
+/// `home` the way an unnamed `(~~ddl ~~)` block is. Always on an executing session —
 /// there is no compilation of definitions to observe. Answers what they
 /// defined, as `(namespace, entity)`.
 pub fn define(handle: &mut dyn DqlHandle, text: &str) -> Result<Vec<(String, String)>> {
-    let mut session = handle.session().map_err(|e| anyhow::anyhow!("{}", e))?;
+    let mut session = handle
+        .session_with_hooks(delightql_core::api::SessionHooks::default())
+        .map_err(|e| anyhow::anyhow!("{}", e))?;
     let result = session.query(text)?;
     let mut defined = Vec::new();
     loop {
@@ -434,24 +436,16 @@ fn display_results_jsonl(session: &mut dyn DqlSession, dql: &str) -> Result<Resu
     })
 }
 
-/// `-f raw` — the byte-preservation doctrine's user-facing exit: verbatim
-/// cell bytes, no separators ever (a separator would corrupt binary),
-/// NULL writes zero bytes, multi-row = byte-stream concatenation.
-/// Single column ONLY — multi-column concatenation ("1John2Jane") is
-/// never what anyone wants; refuse and teach.
+/// `-f raw` — the byte-preservation doctrine's user-facing exit: every
+/// cell of every row, in order, with nothing added — no separator between
+/// columns or rows, no newline at the end; NULL writes zero bytes. Any
+/// delimiter raw chose would be arbitrary, so every byte comes from the
+/// query: a user who wants a separator projects it.
 fn display_results_raw(session: &mut dyn DqlSession, dql: &str) -> Result<ResultMetadata> {
     use std::io::{IsTerminal, Write};
 
     let qr = query(session, dql)?;
     let columns: Vec<String> = qr.columns.iter().map(|c| c.name.clone()).collect();
-    if columns.len() != 1 {
-        anyhow::bail!(
-            "raw is byte-faithful extraction of ONE column; this result has \
-             {} ({}). Project the column you want: |> (col)",
-            columns.len(),
-            columns.join(", ")
-        );
-    }
     if std::io::stdout().is_terminal() {
         // The poweruser sharp edge, --no-sanitize style: verbatim bytes
         // to a terminal are an injection surface. Warn, never block;
@@ -475,14 +469,7 @@ fn display_results_raw(session: &mut dyn DqlSession, dql: &str) -> Result<Result
             break;
         }
 
-        for row in &fr.rows {
-            for cell in row {
-                if let Some(bytes) = cell {
-                    stdout.write_all(bytes)?;
-                }
-                // NULL → zero bytes (nothing written)
-            }
-        }
+        write_raw(&mut stdout, &fr.rows)?;
         total_rows += fr.rows.len();
     }
 
@@ -496,19 +483,40 @@ fn display_results_raw(session: &mut dyn DqlSession, dql: &str) -> Result<Result
     })
 }
 
+/// The raw rendering of rows: each present cell's bytes, in row order,
+/// concatenated. Nothing is added — no separator, no terminator, no mark
+/// for SQL NULL, which writes zero bytes — and nothing is decoded: the
+/// final result and every mid-run shipped set are written by this alone.
+fn write_raw(out: &mut impl std::io::Write, rows: &[Vec<Option<Vec<u8>>>]) -> std::io::Result<()> {
+    for cell in rows.iter().flatten().flatten() {
+        out.write_all(cell)?;
+    }
+    Ok(())
+}
+
 /// THE ONE DIGEST RENDERING: fetch the whole result, print its digest.
 ///
 /// Reached from an observing road (`--to hash` and siblings, where the
 /// session has already refused any effect) and from an executing one
 /// (`-f hash` under `--to results`); the digest itself does not know
 /// which, and must not — the road was decided before the statement ran.
+/// The line ends with a newline, except under `-f raw`, which adds
+/// nothing after the digest as it adds nothing after any other output.
 fn render_digest(
     session: &mut dyn DqlSession,
     dql: &str,
     digest: Digest,
+    format: OutputFormat,
 ) -> Result<ResultMetadata> {
+    use std::io::Write;
+
     let (line, meta) = digest_of(session, dql, digest)?;
-    println!("{}", line);
+    let mut stdout = std::io::stdout().lock();
+    stdout.write_all(line.as_bytes())?;
+    if format != OutputFormat::Raw {
+        stdout.write_all(b"\n")?;
+    }
+    stdout.flush()?;
     Ok(meta)
 }
 
@@ -539,7 +547,6 @@ fn digest_of(
     let heading = digest_heading(&columns, &naming);
     let line = match digest {
         Digest::Hash => observation.data().hex(),
-        Digest::TotalHash => observation.table(&heading).hex(),
         Digest::Fingerprint => serde_json::to_string(&Fingerprint::of(heading, &observation))
             .map_err(|e| anyhow::anyhow!("Failed to render fingerprint: {}", e))?,
     };
@@ -560,35 +567,95 @@ pub fn run_dql_query(dql: &str, session: &mut dyn DqlSession) -> Result<QueryRes
     fetch_all(session, dql)
 }
 
+/// The first failure to write a mid-run shipped set on the console.
+///
+/// The ship hook answers nothing, so the road that installed it owns its
+/// failures. No later write can be trusted to report one: a write too large
+/// to buffer fails directly and leaves nothing for a later flush to meet,
+/// and the final result may write no bytes at all. Once a set has failed,
+/// no later set is written beside the gap.
+#[derive(Clone, Default)]
+struct ShipFailure(std::rc::Rc<std::cell::RefCell<Option<std::io::Error>>>);
+
+impl ShipFailure {
+    fn failed(&self) -> bool {
+        self.0.borrow().is_some()
+    }
+
+    fn record(&self, error: std::io::Error) {
+        self.0.borrow_mut().get_or_insert(error);
+    }
+
+    /// A statement's answer, unless a shipped set failed to reach the
+    /// console while it ran: that failure came first, so it is the answer.
+    fn settle<T>(&self, answer: Result<T>) -> Result<T> {
+        match self.0.borrow_mut().take() {
+            Some(error) => Err(anyhow::anyhow!(
+                "a stdout! set could not be written to the console: {error}"
+            )),
+            None => answer,
+        }
+    }
+}
+
+/// One mid-run shipped set on the console, in the rendering the final
+/// result takes: raw writes the set's present payload bytes as the final
+/// raw result does; every other format renders it as a display. A write
+/// that fails is recorded in `failure`.
+fn ship_to_console(
+    columns: &[String],
+    rows: &[Vec<Option<Vec<u8>>>],
+    rendering: Rendering,
+    failure: &ShipFailure,
+) {
+    use std::io::Write;
+    if failure.failed() {
+        return;
+    }
+    let mut stdout = std::io::stdout().lock();
+    let written = if rendering.format == OutputFormat::Raw {
+        write_raw(&mut stdout, rows)
+    } else {
+        let display_rows: Vec<Vec<Option<String>>> =
+            rows.iter().map(|row| cells_to_text(row)).collect();
+        let output = crate::output_format::format_output(
+            columns,
+            &display_rows,
+            rendering.format,
+            rendering.no_headers,
+            rendering.no_sanitize,
+        );
+        stdout.write_all(output.as_bytes())
+    };
+    if let Err(error) = written.and_then(|()| stdout.flush()) {
+        failure.record(error);
+    }
+}
+
 /// The session a road runs on, opened from the handle by the road alone.
+/// It runs the user's statements, so it states the user's settings.
 ///
 /// The observing road cannot receive a console sink: nothing it runs ships.
 /// The executing road receives one only when the caller asked for it AND
-/// the rendering is not a digest.
+/// the rendering is not a digest. The road answers the sink's failures
+/// beside the session.
 fn open_session<'h>(
     handle: &'h mut dyn DqlHandle,
     road: Road,
     rendering: Rendering,
     shipped: ShippedSets,
-) -> Result<Box<dyn DqlSession + 'h>> {
+) -> Result<(Box<dyn DqlSession + 'h>, ShipFailure)> {
+    let failure = ShipFailure::default();
     let session = match road {
         Road::Observe => handle.observation_session(),
         Road::Execute => {
             let console = shipped == ShippedSets::Console && rendering.format.digest().is_none();
             let hooks = if console {
+                let failure = failure.clone();
                 delightql_core::api::SessionHooks {
                     on_ship: Some(Box::new(
                         move |columns: &[String], rows: &[Vec<Option<Vec<u8>>>]| {
-                            let display_rows: Vec<Vec<Option<String>>> =
-                                rows.iter().map(|row| cells_to_text(row)).collect();
-                            let output = crate::output_format::format_output(
-                                columns,
-                                &display_rows,
-                                rendering.format,
-                                rendering.no_headers,
-                                rendering.no_sanitize,
-                            );
-                            print!("{}", output);
+                            ship_to_console(columns, rows, rendering, &failure)
                         },
                     )),
                 }
@@ -598,18 +665,27 @@ fn open_session<'h>(
             handle.session_with_hooks(hooks)
         }
     };
-    session.map_err(|e| anyhow::anyhow!("{}", e))
+    Ok((session.map_err(|e| anyhow::anyhow!("{}", e))?, failure))
 }
 
 /// Execute a DQL query: choose the road, open its session, run, render.
 ///
-/// When `sequential` is true, multi-query input is split client-side via
-/// `split_queries()`. Each query is sent as a separate `session.query()`
+/// When `sequential` is true, or the source declares itself a query
+/// sequence (its first nonblank line is `#!dql query-sequence`), multi-query
+/// input is split client-side via `split_queries()`. Each query is sent as a
+/// separate `session.query()`
 /// call ON THE SAME SESSION — so under an observing `--to`, every statement
-/// of the sequence is judged, not only the last — earlier statements run
-/// for their effects and only the FINAL statement's result is
-/// displayed/returned. Without `sequential`, multi-query input is rejected
-/// by the relay per the protocol contract.
+/// of the sequence is judged, not only the last. Under an executing road,
+/// earlier statements run for their effects and only the FINAL statement's
+/// result is displayed/returned. Under a COMPILE stage, every earlier
+/// statement is compiled to that stage and none is run: a compilation
+/// renders, and a pure statement run on the way to the last one is a
+/// statement run for nothing — on an engine whose functions can advance a
+/// sequence, a write made by an inspection. Under a digest stage the last
+/// statement itself executes by design, and the earlier ones run on the
+/// same observing session, which refuses an effect before any dispatcher.
+/// Without `sequential`, multi-query input is rejected by the relay per
+/// the protocol contract.
 pub fn execute_query(
     source_code: &str,
     handle: &mut dyn DqlHandle,
@@ -618,20 +694,45 @@ pub fn execute_query(
     shipped: ShippedSets,
     sequential: bool,
 ) -> Result<Option<ResultMetadata>> {
-    let mut session = open_session(handle, road_of(target_stage), rendering, shipped)?;
-    if sequential {
+    let (mut session, shipping) = open_session(handle, road_of(target_stage), rendering, shipped)?;
+    let declared = matches!(
+        delightql_cst::submission_road(source_code),
+        delightql_cst::Root::QuerySequence
+    );
+    if sequential || declared {
         let queries = delightql_core::api::split_queries(source_code)
             .map_err(|e| anyhow::anyhow!("{}", e))?;
 
-        for q in &queries[..queries.len() - 1] {
-            fetch_all(&mut *session, q)?;
+        let (last, earlier) = queries
+            .split_last()
+            .expect("split_queries answers at least one statement");
+        match target_stage.and_then(Stage::compile_stage) {
+            Some(stage) => {
+                for q in earlier {
+                    compiled_representation(&mut *session, stage, q)?;
+                }
+            }
+            None => {
+                for q in earlier {
+                    shipping.settle(fetch_all(&mut *session, q))?;
+                }
+            }
         }
 
-        let last = queries.last().unwrap();
-        return execute_single_query(last, &mut *session, target_stage, rendering);
+        return shipping.settle(execute_single_query(
+            last,
+            &mut *session,
+            target_stage,
+            rendering,
+        ));
     }
 
-    execute_single_query(source_code, &mut *session, target_stage, rendering)
+    shipping.settle(execute_single_query(
+        source_code,
+        &mut *session,
+        target_stage,
+        rendering,
+    ))
 }
 
 fn execute_single_query(
@@ -644,11 +745,13 @@ fn execute_single_query(
         return display_compile_stage(session, stage, source_code, rendering);
     }
     if let Some(digest) = target_stage.and_then(Stage::digest) {
-        return render_digest(session, source_code, digest).map(Some);
+        return render_digest(session, source_code, digest, rendering.format).map(Some);
     }
 
     let meta = match rendering.format {
-        OutputFormat::Digest(digest) => render_digest(session, source_code, digest)?,
+        OutputFormat::Digest(digest) => {
+            render_digest(session, source_code, digest, rendering.format)?
+        }
         OutputFormat::Raw => display_results_raw(session, source_code)?,
         OutputFormat::Json => {
             let (document, meta) = json_document(session, source_code)?;
@@ -665,9 +768,11 @@ fn execute_single_query(
     Ok(Some(meta))
 }
 
-/// Build a `sys::execution.compile(stage, b64:source)` DQL string.
-/// Projects BOTH representation and error — the caller must consult the
-/// error column, never print a NULL representation as if it were output.
+/// Build a `sys::execution.compile(stage, b64:source)` DQL string: the
+/// compilation is spelled for the connection the statement's reads reach,
+/// as execution would spell it. Projects BOTH representation and error —
+/// the caller must consult the error column, never print a NULL
+/// representation as if it were output.
 fn compile_stage_dql(stage: &str, source: &str) -> String {
     use base64::Engine as _;
     let encoded = base64::engine::general_purpose::STANDARD.encode(source.as_bytes());
@@ -675,6 +780,41 @@ fn compile_stage_dql(stage: &str, source: &str) -> String {
         "sys::execution.compile(\"{}\", b64:\"{}\") |> (representation, error, error_message)",
         stage, encoded
     )
+}
+
+/// A statement compiled to `stage` through `sys::execution.compile` on
+/// `session`, which runs nothing: its representation, or the compile's own
+/// refusal as the error. The full message rides alongside the URI: printing
+/// only the URI and telling the user to re-run without --to would withhold
+/// the message this call already has, at exactly the moment the user asked
+/// the CLI to explain itself.
+fn compiled_representation(
+    session: &mut dyn DqlSession,
+    stage: &str,
+    source_code: &str,
+) -> Result<String> {
+    let dql = compile_stage_dql(stage, source_code);
+    let (_, rows) = fetch_all_raw(session, &dql)?;
+    let row = rows
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("sys::execution.compile returned no rows"))?;
+
+    if let Some(uri) = &row[1] {
+        let uri = String::from_utf8_lossy(uri);
+        let message = row[2]
+            .as_ref()
+            .map(|m| String::from_utf8_lossy(m).to_string())
+            .unwrap_or_else(|| "compilation failed".to_string());
+        anyhow::bail!(
+            "[{uri}] {message}\n\
+             (run `dql explain {uri}` for the identifier's prose)"
+        );
+    }
+
+    match &row[0] {
+        Some(bytes) => Ok(String::from_utf8_lossy(bytes).to_string()),
+        None => anyhow::bail!("sys::execution.compile returned neither output nor error"),
+    }
 }
 
 /// Display a compile stage (`--to sql`, `--to ast-*`, …). A failed compile
@@ -688,40 +828,19 @@ fn display_compile_stage(
 ) -> Result<Option<ResultMetadata>> {
     use crate::output_format::format_output;
 
-    let dql = compile_stage_dql(stage, source_code);
-    let (_, rows) = fetch_all_raw(session, &dql)?;
-    let row = rows
-        .first()
-        .ok_or_else(|| anyhow::anyhow!("sys::execution.compile returned no rows"))?;
-
-    if let Some(uri) = &row[1] {
-        // The full message rides alongside the URI: printing only the URI
-        // and telling the user to re-run without --to would withhold the
-        // message this call already has, at exactly the moment the user
-        // asked the CLI to explain itself.
-        let uri = String::from_utf8_lossy(uri);
-        let message = row[2]
-            .as_ref()
-            .map(|m| String::from_utf8_lossy(m).to_string())
-            .unwrap_or_else(|| "compilation failed".to_string());
-        anyhow::bail!(
-            "[{uri}] {message}\n\
-             (run `dql explain {uri}` for the identifier's prose)"
-        );
-    }
-
-    let representation = match &row[0] {
-        Some(bytes) => String::from_utf8_lossy(bytes).to_string(),
-        None => anyhow::bail!("sys::execution.compile returned neither output nor error"),
-    };
+    let representation = compiled_representation(session, stage, source_code)?;
     let columns = vec!["representation".to_string()];
 
     // Raw = the pasteable artifact itself: bare text, real newlines, no
-    // header. A digest of a representation is not a thing anyone asked
+    // header, and nothing after it — the same nothing-added rule as a raw
+    // result. A digest of a representation is not a thing anyone asked
     // for; the digests render executed results and are refused here.
     match rendering.format {
         OutputFormat::Raw => {
-            println!("{}", representation);
+            use std::io::Write;
+            let mut stdout = std::io::stdout().lock();
+            stdout.write_all(representation.as_bytes())?;
+            stdout.flush()?;
             return Ok(Some(ResultMetadata {
                 columns,
                 row_count: 1,
@@ -794,7 +913,7 @@ mod tests {
     #[test]
     fn a_name_bearing_digest_repeats_across_compilations() {
         let query = "_(a @ 1) |> (a, a + 1) ; _(a @ 2) |> (a, a + 1)";
-        for digest in [Digest::TotalHash, Digest::Fingerprint] {
+        for digest in [Digest::Fingerprint] {
             let mut digests = Vec::new();
             for _ in 0..2 {
                 let mut handle = handle();
@@ -813,13 +932,10 @@ mod tests {
         for stage in [
             Stage::Cst,
             Stage::AstUnresolved,
-            Stage::AstResolved,
-            Stage::AstRefined,
-            Stage::AstSql,
+            Stage::Graph,
             Stage::Sql,
             Stage::Fingerprint,
             Stage::Hash,
-            Stage::TotalHash,
         ] {
             assert_eq!(road_of(Some(stage)), Road::Observe, "{stage:?}");
             assert!(

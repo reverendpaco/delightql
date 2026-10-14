@@ -131,6 +131,71 @@ impl DbValue {
     }
 }
 
+/// One value as its connection read it, for a reader that judges text
+/// itself: the storage classes of [`DbValue`], with TEXT kept as the bytes
+/// the engine holds. SQLite TEXT need not be UTF-8, so a reader that must
+/// admit text — a value fed to a served call, a companion cell read as
+/// source — judges these bytes, never a decoded copy of them.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StoredValue {
+    Null,
+    Integer(i64),
+    Real(f64),
+    /// TEXT as stored; not necessarily UTF-8.
+    Text(Vec<u8>),
+    Blob(Vec<u8>),
+    /// A present value whose storage class its connection does not state —
+    /// a protocol adapter's cell — as its bytes. No class is inferred from
+    /// them.
+    Unclassified(Vec<u8>),
+}
+
+impl From<DbValue> for StoredValue {
+    fn from(value: DbValue) -> Self {
+        match value {
+            DbValue::Null => StoredValue::Null,
+            DbValue::Integer(i) => StoredValue::Integer(i),
+            DbValue::Real(f) => StoredValue::Real(f),
+            DbValue::Text(s) => StoredValue::Text(s.into_bytes()),
+            DbValue::Blob(b) => StoredValue::Blob(b),
+        }
+    }
+}
+
+/// One column of a result as the party that produced the result stated it:
+/// its result-protocol dimension. The name and descriptor are bytes the
+/// reader carries without interpreting; the descriptor is the only place a
+/// column's type travels, and an empty one states nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatedColumn {
+    pub position: u64,
+    pub name: Vec<u8>,
+    pub descriptor: Vec<u8>,
+    /// The party's statement that nobody chose `name`.
+    pub minted: bool,
+}
+
+/// A whole result as a connection answers it.
+#[derive(Debug, Clone)]
+pub enum ConnectionAnswer {
+    /// Values the connection read from its engine in the engine's own
+    /// vocabulary, under bare column names. A reader that needs a column's
+    /// descriptor elects one from the values.
+    Values {
+        columns: Vec<String>,
+        rows: Vec<Vec<DbValue>>,
+    },
+    /// A result as its producer stated it — a result-protocol party, or an
+    /// engine whose cells the connection reads as bytes: every column with
+    /// its stated descriptor, and every cell absent (SQL NULL) or exactly
+    /// the bytes produced. Nothing about it is decoded, elected or
+    /// re-encoded: whether those bytes are text is not this answer's to say.
+    Cells {
+        columns: Vec<StatedColumn>,
+        rows: Vec<Vec<Option<Vec<u8>>>>,
+    },
+}
+
 /// Trait for accessing column values from a database row
 pub trait Row {
     /// Get value by column index (0-based)
@@ -171,12 +236,13 @@ pub trait DatabaseConnection: Send + Sync {
 
     /// Query for all rows and return (column_names, rows) as typed values.
     ///
-    /// The one way to read a whole result set from a connection. It answers
-    /// in the engine's own value vocabulary, so NULL is `DbValue::Null` and
-    /// never a text spelling: text whose characters are `NULL` is an
-    /// ordinary `DbValue::Text` and stays distinct from it. A caller that
-    /// wants strings converts at its own boundary, where the choice is
-    /// visible.
+    /// The reading for a caller that interprets values — a catalog or
+    /// metadata read, a probe. It answers in the engine's own value
+    /// vocabulary, so NULL is `DbValue::Null` and never a text spelling:
+    /// text whose characters are `NULL` is an ordinary `DbValue::Text` and
+    /// stays distinct from it. A caller that wants strings converts at its
+    /// own boundary, where the choice is visible. A statement's result
+    /// travels by [`DatabaseConnection::query_answer`] instead.
     ///
     /// Default implementation returns an error; connections override.
     fn query_all_rows(
@@ -190,6 +256,38 @@ pub trait DatabaseConnection: Send + Sync {
                 .to_string(),
         }
         .into())
+    }
+
+    /// Run one statement and answer its whole result in the connection's
+    /// own terms: typed values by default, stated columns and cells for a
+    /// result-protocol party or an engine whose values are not all text a
+    /// `DbValue` can hold (SQLite TEXT need not be UTF-8). The relay reads
+    /// statement results through this, so stated cells and descriptors
+    /// reach it as produced; a party connection must override it and
+    /// answer on the same engine session its other operations use.
+    fn query_answer(&self, sql: &str) -> Result<ConnectionAnswer> {
+        let (columns, rows) = self.query_all_rows(sql, &[])?;
+        Ok(ConnectionAnswer::Values { columns, rows })
+    }
+
+    /// Query for all rows as stored values: [`query_all_rows`]'s typed
+    /// reading with TEXT kept as its bytes, for a reader that admits text
+    /// itself. A value's class is the engine's report of it, never a guess
+    /// from its bytes; a connection that states none answers
+    /// [`StoredValue::Unclassified`].
+    ///
+    /// The default reads [`query_all_rows`], whose text is already decoded.
+    /// A connection whose engine can hold TEXT that is not UTF-8, or whose
+    /// values arrive as bytes, overrides it.
+    ///
+    /// [`query_all_rows`]: DatabaseConnection::query_all_rows
+    fn query_stored_rows(&self, sql: &str) -> Result<(Vec<String>, Vec<Vec<StoredValue>>)> {
+        let (columns, rows) = self.query_all_rows(sql, &[])?;
+        let rows = rows
+            .into_iter()
+            .map(|row| row.into_iter().map(StoredValue::from).collect())
+            .collect();
+        Ok((columns, rows))
     }
 
     /// Attach a read-only in-memory schema deserialized from a static SQLite

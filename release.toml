@@ -1,0 +1,142 @@
+# The release manifest: the release being prepared, each component's version
+# and source boundary, each package family's registry versions, the SQLite
+# sources the artifacts carry, and what distributing the release requires.
+# The build embeds version information in the binaries; the Makefile names
+# every package and tarball from this manifest.
+#
+# Three identities, never one:
+#   release            names a publication: the source tag and
+#                      the website path /<release>/. Not a SemVer; releases
+#                      order by sequence.
+#   components.*       each component's own compatibility SemVer, frozen
+#                      against its declared inputs: a published version is
+#                      never reused with different inputs.
+#   packages.*         the registry spellings of the bundle a package ships
+#                      (npm SemVer, PyPI PEP 440). The accepted record
+#                      freezes this mapping; it is neither the release nor
+#                      a component's version.
+#
+# A component's inputs are globs over the tracked files of the source
+# snapshot (untracked build products never count), plus the external crates
+# its crate resolves to in Cargo.lock, plus any pins named. Every path crate
+# its crate reaches (dev-dependencies aside) must be covered by its inputs or
+# by another component's; the check refuses otherwise. Inputs may overlap: a
+# crate two products ship counts for both, and a change to it bumps both.
+# Optional dependencies count whether or not an artifact enables them: an
+# extra bump is accepted, a missed dependency is not.
+
+schema = 1
+release = "alpha.1"
+sequence = 1
+
+# --- components --------------------------------------------------------------
+
+[components.core]
+version = "0.1.0"
+crate = "delightql-core"
+inputs = [
+    "crates/delightql-core/**",
+    "crates/delightql-types/**",
+    "crates/delightql-macros/**",
+    "crates/delightql-protocol/**",
+    "crates/delightql-formatter/**",
+    # The CST crate is derived: its parser is generated from grammar/ by the
+    # pinned tree-sitter CLI, so the generator's pin is a source input.
+    "crates/delightql-cst/**",
+    "grammar/**",
+]
+pins = [{ file = "Makefile", key = "TREE_SITTER_EXPECTED_VERSION" }]
+
+[components.cabi]
+version = "0.1.0"
+crate = "delightql-cabi"
+inputs = [
+    "crates/delightql-cabi/**",
+    # Shared with cli_book: the engine integration both products ship.
+    "crates/delightql-backends/**",
+    "crates/delightql-sqlite-relay/**",
+    "crates/delightql-fatboy-relay/**",
+    "crates/delightql-buildinfo/**",
+]
+
+[components.cli_book]
+version = "0.1.0"
+crate = "delightql-cli"
+inputs = [
+    "crates/delightql-cli/**",
+    "crates/delightql-cli-siso/**",
+    "crates/delightql-buildinfo/**",
+    "crates/delightql-backends/**",
+    "crates/delightql-sqlite-relay/**",
+    "crates/delightql-fatboy-relay/**",
+    # The book and man pages the binary embeds (assets/Makefile bundles them).
+    "assets/**",
+]
+
+# --- the SQLite sources ------------------------------------------------------
+# Each engine is the SQLite source one kind of artifact is built from: the
+# crate in Cargo.lock that carries the amalgamation, whose header declares
+# the SQLite version and source id, and the compile options the build passes
+# it. The record names the engine per artifact; a native CLI's own report is
+# never the authority.
+
+[engines.native]
+crate = "libsqlite3-sys"
+flags = { file = ".cargo/config.toml", key = "LIBSQLITE3_FLAGS" }
+
+[engines.browser]
+crate = "sqlite-wasm-rs"
+flags = { file = "Makefile", key = "WASM_SQLITE_CFLAGS" }
+
+# --- package families --------------------------------------------------------
+# What each family's artifacts contain (components, engine), how they are
+# named on each registry, and the registry versions of this release's bundle.
+
+[packages.cli]
+npm = "delightql-cli"
+npm_platforms = "@delightql/cli-*"
+pypi = "delightql-cli"
+tarballs = "dql-*"
+npm_version = "0.1.0-alpha.1"
+pypi_version = "0.1.0a1"
+components = ["cli_book", "core"]
+engine = "native"
+
+[packages.lib]
+npm = "delightql"
+npm_platforms = "@delightql/lib-*"
+pypi = "delightql"
+npm_version = "0.1.0-alpha.1"
+pypi_version = "0.1.0a1"
+components = ["cabi", "core"]
+engine = "native"
+
+# The DuckDB adapter beside the library: no component of the ruling owns it
+# yet, and it links no SQLite.
+[packages.duckdb]
+npm = "delightql-duckdb"
+npm_platforms = "@delightql/duckdb-*"
+pypi = "delightql-duckdb"
+npm_version = "0.1.0-alpha.1"
+pypi_version = "0.1.0a1"
+components = []
+engine = "none"
+
+# The browser package the website carries, named by the release.
+[packages.browser]
+tarballs = "delightql-wasm-*"
+components = ["core"]
+engine = "browser"
+
+# --- distribution ------------------------------------------------------------
+# What close-verified freezes into the plan: the destinations the release
+# must reach (deploy it's targets), the npm channel its packages publish
+# under, whether the website's default moves to it, and the human
+# attestations verification needs beside the gates' receipts (the public
+# build has no automation here; a Mac's validation is attested from the Mac).
+
+[distribution]
+destinations = ["binaries", "cli-npm", "cli-pypi", "lib-npm", "lib-pypi", "duckdb-npm", "duckdb-pypi", "web"]
+npm_dist_tag = "next"
+website_default = false
+attestations = ["public-build"]

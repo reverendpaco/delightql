@@ -14,8 +14,7 @@
 //! raw engine error ("use DROP TABLE to delete table …") is only
 //! observable at this level.
 //!
-//! Connection attribution + EFFECT-ALGEBRA §3
-//! (temp replacement is by NAME, not kind).
+//! Connection attribution: temp replacement is by NAME, not kind.
 
 use std::io::Write;
 use std::path::Path;
@@ -100,7 +99,7 @@ fn fixture(dir: &Path) -> std::path::PathBuf {
 /// CTAS lands in the ephemeral `:memory:` primary) and invocation 2
 /// dies "Table not found: archived".
 ///
-/// `table!` is the DURABLE analog of `temp_table!` (materialize-pipe §1):
+/// `table!` is the DURABLE analog of `temp_table!`:
 /// an unqualified target is the session's default write target, `main`, so
 /// the CTAS lands in main's backing — the mounted `--db` file — and survives
 /// the session.
@@ -160,8 +159,8 @@ fn table_bang_persists_to_the_db_file_across_sessions() {
     );
 }
 
-/// Cross-kind temp replace, direction 1 (EFFECT-ALGEBRA §3:
-/// replacement is by NAME, not kind). A temp view over an
+/// Cross-kind temp replace, direction 1 (replacement is by NAME,
+/// not kind). A temp view over an
 /// existing temp TABLE drops the table first. A replace drop
 /// kind-matched to the DIRECTIVE instead of the holder misbinds:
 /// `Error: Connection: use DROP TABLE to delete table sw` (raw engine
@@ -215,7 +214,7 @@ fn temp_table_over_temp_view_replaces_the_view() {
 
 /// Without `--db`, `main` is backed by the in-memory primary: a session
 /// object is created in its temp schema and read back through its recorded
-/// placement, never re-derived from a mount `main` does not have (R9).
+/// placement, never re-derived from a mount `main` does not have.
 #[test]
 fn temp_create_then_read_without_db() {
     let dir = tempfile::tempdir().unwrap();
@@ -233,7 +232,7 @@ fn temp_create_then_read_without_db() {
 /// The same with a durable `table!` first: it creates an ordinary object in
 /// the in-memory primary, and the durable and session objects of one name
 /// stay two identities — the exact durable route reads the durable one even
-/// though the temp schema holds the name (R9, R5).
+/// though the temp schema holds the name.
 #[test]
 fn durable_then_temp_create_then_read_without_db() {
     let dir = tempfile::tempdir().unwrap();
@@ -263,7 +262,7 @@ fn durable_then_temp_create_then_read_without_db() {
 
 /// A qualified target places the object in its own namespace's file, even
 /// though that file shares the primary connection with `main`; the `--db`
-/// file never receives it (F26).
+/// file never receives it.
 #[test]
 fn qualified_table_bang_lands_in_the_mounted_file_across_sessions() {
     let dir = tempfile::tempdir().unwrap();
@@ -355,7 +354,7 @@ fn a_session_object_outlives_its_unmounted_owner_on_the_primary() {
 }
 
 /// An immutable embedded image is not data backing a creation may write:
-/// `cli::surface` refuses rather than landing the object in `main` (R8).
+/// `cli::surface` refuses rather than landing the object in `main`.
 #[test]
 fn cli_surface_is_not_a_creation_target() {
     let dir = tempfile::tempdir().unwrap();

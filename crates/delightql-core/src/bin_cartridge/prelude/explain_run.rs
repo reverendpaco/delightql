@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! `sys::execution.explain_run()` bin relation — D4's acceptance vehicle
-//! (DOGFOODING-EFFECT-EXECUTION-PLAN §9 D4; Q-D4's owner-named consumer).
+//! `sys::execution.explain_run()` bin relation.
 //!
 //! Syntax: `sys::execution.explain_run("runfile.dql")`
 //!
 //! Consult the file (exactly as `run!` would: liminal directives execute
 //! at load, rules register, an existing namespace reconsults), COMPILE its
 //! `main!` into the typed effect plan, execute NOTHING of it, and RETURN
-//! the plan's scheduled steps directly as the result — the ruled
+//! the plan's scheduled steps directly as the result — the
 //! observation contract. Heading:
 //!
 //! ```text
@@ -20,7 +19,7 @@
 //! `requires` is the step's requirement edges as a schema-known interior
 //! (the return-side convenience; the NORMALIZED effect_plan /
 //! effect_guard / effect_requirement relations are the artifact's
-//! persistent form and land with the materialization step). A step with
+//! persistent form, populated by materialize_effect_plan on every call). A step with
 //! no edges carries the EMPTY interior (`[]`, via all-NULL contributor
 //! elision) — `always` is the absence of a requirement row, structurally.
 
@@ -133,7 +132,7 @@ impl EffectExecutable for ExplainRunPredicate {
             )
         })?;
 
-        // D4: the queryable artifact — populate the sys::execution
+        // The queryable artifact — populate the sys::execution
         // relations (clear-then-insert; explain's whole purpose is the
         // artifact, so a materialization failure surfaces).
         system.materialize_effect_plan(typed)?;

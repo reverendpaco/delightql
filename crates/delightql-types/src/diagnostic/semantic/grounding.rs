@@ -64,13 +64,6 @@ pub enum Grounding {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Taxon)]
 #[taxon(lineage(DelightQLError::Semantic, Semantic::Grounding, Grounding::Er))]
 pub enum Er {
-    /// Declaration-side terms are naked: the alias is call-site export
-    /// vocabulary (people(*) as p & …), never part of the term that names
-    /// the edge.
-    #[leaf("alias_in_declaration", class = Syntax, summary = "An alias inside an edge-declaration term.")]
-    #[error("Validation error: {message}")]
-    AliasInDeclaration { message: String },
-
     /// An edge body reads exactly its two endpoints, each spelled as its
     /// term, and carries only simple conditions: at least one connection
     /// — a comparison between the two endpoints standing as a top-level
@@ -132,13 +125,6 @@ pub enum Er {
     #[leaf("endpoint", class = Syntax, summary = "An edge endpoint is ill-determined.")]
     #[error("Validation error: {message}")]
     Endpoint { message: String },
-
-    /// An outer marker (`?`) on an ER endpoint: the edge's pair-set decides
-    /// which side is optional, and the marker's side is not one the
-    /// declared edge admits.
-    #[leaf("outer_endpoint", class = Syntax, summary = "An outer marker on an ER endpoint the edge does not admit.")]
-    #[error("Validation error: {message}")]
-    OuterEndpoint { message: String },
 
     /// A transitive chain (&&) cannot carry an outer marker: its merged
     /// join has no one side to keep.

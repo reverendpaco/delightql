@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! SCHEMA-MOUNT Phases B & C (EFFECTS-ON-TARGETS-PLAN §4.2/§4.3) against
-//! LIVE Postgres and DuckDB: fragment-spelled single-schema `mount!` and
+//! Schema mounting against LIVE Postgres and DuckDB: fragment-spelled single-schema `mount!` and
 //! the whole-database `mount_tree!`, verified through a real dql process, a
 //! real fatboy child, and the engine's OWN door (psql / the duckdb CLI).
 //!
 //! Environment gating mirrors effects_on_targets.rs: PG needs TCP
-//! 127.0.0.1:5433 (new_test_suite/sweep.py's `dql-sweep-pg`), the
+//! 127.0.0.1:5433 (user postgres, trust auth), the
 //! `dql-fatboy-postgres` sibling, and a `psql` on PATH; DuckDB needs the
 //! `dql-fatboy-duckdb` sibling and a `duckdb` CLI. Each PG test creates and
 //! panic-safely drops its own UNIQUE scratch database. A test SKIPS with an
@@ -172,7 +171,7 @@ fn pg_two_schema_fixture(db: &ScratchDb) {
 }
 
 // ════════════════════════════════════════════════════════════════════════
-// Phase B — fragment `mount!`
+// Fragment `mount!`
 // ════════════════════════════════════════════════════════════════════════
 
 /// `mount!("pg://…/db#sales", ns)` binds the sales schema: `ns.t` returns
@@ -203,7 +202,7 @@ fn pg_mount_fragment_binds_named_schema() {
     );
 }
 
-/// A `#schema` that does not exist on the target refuses loudly (R-S4),
+/// A `#schema` that does not exist on the target refuses loudly,
 /// naming the missing schema — never binds an empty namespace.
 #[test]
 fn pg_mount_nonexistent_fragment_refuses() {
@@ -223,8 +222,7 @@ fn pg_mount_nonexistent_fragment_refuses() {
     );
 }
 
-/// A bare `mount!` (no fragment) still binds public — behavior-identical to
-/// Phase A: bare `t(*)` reads public.t.
+/// A bare `mount!` (no fragment) binds public: bare `t(*)` reads public.t.
 #[test]
 fn pg_bare_mount_binds_public() {
     if !pg_env_or_skip("pg_bare_mount_binds_public") {
@@ -242,7 +240,7 @@ fn pg_bare_mount_binds_public() {
     );
 }
 
-/// A `#schema` fragment on a SQLite target refuses (R-S5) — SQLite has no
+/// A `#schema` fragment on a SQLite target refuses — SQLite has no
 /// schema concept. Driven through a `file://` URI (the fragment surface is
 /// a URI feature).
 #[test]
@@ -268,13 +266,13 @@ fn sqlite_fragment_refuses() {
 }
 
 // ════════════════════════════════════════════════════════════════════════
-// Phase C — `mount_tree!`
+// `mount_tree!`
 // ════════════════════════════════════════════════════════════════════════
 
 /// `mount_tree!("pg://…/db", ns)` binds one sub-namespace per PERSISTENT
 /// schema: public, sales, information_schema, pg_catalog are present; the
 /// transient pg_temp_*/pg_toast* are ABSENT; the receipt is ONE row whose
-/// JSON-array column lists the created sub-namespaces (R-S2/R-S3); and a
+/// JSON-array column lists the created sub-namespaces; and a
 /// table in a NON-public schema resolves via `ns::sales.<t>`.
 #[test]
 fn pg_mount_tree_creates_persistent_subnamespaces() {
@@ -320,7 +318,7 @@ fn pg_mount_tree_creates_persistent_subnamespaces() {
     assert!(stdout.contains("99"), "allpg::sales.only_sales resolves.\nstdout:\n{stdout}");
 }
 
-/// The load-bearing R-S1 property: all sub-namespaces share ONE connection,
+/// The load-bearing property: all sub-namespaces share ONE connection,
 /// so a cross-schema read joining `ns::public.t` and `ns::sales.t` compiles
 /// as a SINGLE-connection plan (no cross-connection refusal) and executes.
 #[test]
@@ -352,7 +350,7 @@ fn pg_mount_tree_cross_schema_single_connection() {
     );
 }
 
-/// A SQLite target refuses `mount_tree!` cleanly (R-S5).
+/// A SQLite target refuses `mount_tree!` cleanly.
 #[test]
 fn sqlite_mount_tree_refuses() {
     let dir = tempfile::tempdir().unwrap();

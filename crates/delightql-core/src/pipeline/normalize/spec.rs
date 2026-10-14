@@ -818,7 +818,7 @@ impl<'t> Normalizer<'t> {
             }
             // The law admits a `reference` here, and an ordinal is one. The
             // carrier is a SPELLING, so the position is a build gap, not a
-            // refusal: SEMANTICS admits it and no ruling removed it.
+            // refusal.
             cst::Reference::PositionalReference(ordinal) => Err(gap(
                 Deferred::OperatorOrdinal,
                 format!(

@@ -5,10 +5,9 @@
 //! Every field is private to this module: the typed value is the operational
 //! authority, and the ONLY writers are the constructor and the typed
 //! mutation operations below — a call site cannot assign a configuration
-//! field, the compiler refuses. The `repl::config.option` rows and the TUI
-//! snapshot are projections written FROM this state by the `ReplState`
-//! operations that wrap these; no database row or snapshot field is ever an
-//! authority.
+//! field, the compiler refuses. The `repl::config.option` rows are a
+//! projection written FROM this state by the `ReplState` operations that
+//! wrap these; no database row is ever an authority.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -22,17 +21,14 @@ use crate::output_format::OutputFormat;
 /// operation without a budget or an option row is a compile error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplParserOperation {
+    /// Tab's probe: does the text left of the cursor stand on its own?
     PromptWellFormed,
-    SyntaxHighlight,
-    ContinuationNavigation,
     SubmissionPreflight,
 }
 
 impl ReplParserOperation {
-    pub const ALL: [ReplParserOperation; 4] = [
+    pub const ALL: [ReplParserOperation; 2] = [
         ReplParserOperation::PromptWellFormed,
-        ReplParserOperation::SyntaxHighlight,
-        ReplParserOperation::ContinuationNavigation,
         ReplParserOperation::SubmissionPreflight,
     ];
 
@@ -40,8 +36,6 @@ impl ReplParserOperation {
     pub fn as_str(self) -> &'static str {
         match self {
             ReplParserOperation::PromptWellFormed => "prompt_well_formed",
-            ReplParserOperation::SyntaxHighlight => "syntax_highlight",
-            ReplParserOperation::ContinuationNavigation => "continuation_navigation",
             ReplParserOperation::SubmissionPreflight => "submission_preflight",
         }
     }
@@ -50,15 +44,13 @@ impl ReplParserOperation {
     pub fn option_name(self) -> &'static str {
         match self {
             ReplParserOperation::PromptWellFormed => "parser_budget_prompt_ms",
-            ReplParserOperation::SyntaxHighlight => "parser_budget_highlight_ms",
-            ReplParserOperation::ContinuationNavigation => "parser_budget_navigation_ms",
             ReplParserOperation::SubmissionPreflight => "parser_budget_preflight_ms",
         }
     }
 }
 
-/// The ruled classification of parser operations. Optional editor helpers
-/// stand behind the session circuit breaker; mandatory safety operations
+/// The classification of parser operations. The optional editor helper
+/// stands behind the session circuit breaker; mandatory safety operations
 /// cross the worker regardless of it. The mapping in
 /// [`ReplParserOperation::kind`] matches every variant by name — a new
 /// operation must choose its side there or nothing compiles.
@@ -72,19 +64,15 @@ impl ReplParserOperation {
     /// Which side of the breaker this operation stands on.
     pub fn kind(self) -> ReplParserOperationKind {
         match self {
-            ReplParserOperation::PromptWellFormed
-            | ReplParserOperation::SyntaxHighlight
-            | ReplParserOperation::ContinuationNavigation => {
-                ReplParserOperationKind::OptionalEditorHelper
-            }
+            ReplParserOperation::PromptWellFormed => ReplParserOperationKind::OptionalEditorHelper,
             ReplParserOperation::SubmissionPreflight => ReplParserOperationKind::MandatorySafety,
         }
     }
 }
 
 /// The session's optional-helper circuit breaker: ONE shared typed authority
-/// for whether the optional editor helpers (prompt well-formedness, syntax
-/// highlighting, continuation navigation) may contact the parser worker.
+/// for whether the optional editor helper (Tab's well-formedness probe)
+/// may contact the parser worker.
 /// `ReplConfig` performs the manual changes and the worker controller
 /// performs the automatic trip on the SAME shared instance; neither side
 /// holds a second boolean. Submission preflight never consults it.
@@ -126,19 +114,15 @@ impl ReplEditorHelperPolicy {
 #[derive(Clone, Copy, Debug)]
 pub struct ReplParserBudgets {
     prompt_well_formed: Duration,
-    syntax_highlight: Duration,
-    continuation_navigation: Duration,
     submission_preflight: Duration,
 }
 
 impl ReplParserBudgets {
     /// Defaults chosen from focused debug-build measurements (medians over
-    /// 20 runs; the handoff carries the full table): keystroke-scale inputs
+    /// 20 runs): keystroke-scale inputs
     /// — valid (0.12 ms), malformed (0.57 ms), and the 46-byte freeze-cliff
-    /// prefix (0.95 ms) — all parse in ~1 ms or less, so the per-keystroke
-    /// probes get 25 ms: >20× headroom, still below perception when a parse
-    /// wedges. Navigation is invoked per shortcut, not per keystroke, and
-    /// tolerates 50 ms. Preflight runs once per submission and must admit a
+    /// prefix (0.95 ms) — all parse in ~1 ms or less, so Tab's probe gets
+    /// 25 ms: >20× headroom, still below perception when a parse wedges. Preflight runs once per submission and must admit a
     /// legitimately large paste (100 KB valid ≈ 0.9–2.0 s debug), so it
     /// gets 2 s; a 140 KB MALFORMED paste measured ~14 s and is refused —
     /// the in-process compiler would otherwise spend that time
@@ -146,19 +130,14 @@ impl ReplParserBudgets {
     pub fn measured_defaults() -> ReplParserBudgets {
         ReplParserBudgets {
             prompt_well_formed: Duration::from_millis(25),
-            syntax_highlight: Duration::from_millis(25),
-            continuation_navigation: Duration::from_millis(50),
             submission_preflight: Duration::from_millis(2_000),
         }
     }
 
-    /// Every operation under ONE budget — the test harness's containment
-    /// probes and a future `.repl` control both want this shape.
+    /// Every operation under ONE budget.
     pub fn uniform(budget: Duration) -> ReplParserBudgets {
         ReplParserBudgets {
             prompt_well_formed: budget,
-            syntax_highlight: budget,
-            continuation_navigation: budget,
             submission_preflight: budget,
         }
     }
@@ -166,31 +145,35 @@ impl ReplParserBudgets {
     pub fn effective(&self, operation: ReplParserOperation) -> Duration {
         match operation {
             ReplParserOperation::PromptWellFormed => self.prompt_well_formed,
-            ReplParserOperation::SyntaxHighlight => self.syntax_highlight,
-            ReplParserOperation::ContinuationNavigation => self.continuation_navigation,
             ReplParserOperation::SubmissionPreflight => self.submission_preflight,
         }
     }
 }
 
-/// What the prompt reads: queries (the default), definitions, or SQL.
+/// What the prompt reads: queries (the default) or definitions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputMode {
     /// One DQL goal per submission; the host writes the prompt wrap.
     Query,
     /// DQL definitions, sent as written and admitted into `home`.
     Definitions,
-    /// Raw SQL on the session's database.
-    Sql,
 }
 
 impl InputMode {
+    /// The ledger kind a submission in this mode records.
+    pub(crate) fn ledger_kind(self) -> crate::client::database::InputKind {
+        use crate::client::database::InputKind;
+        match self {
+            InputMode::Query => InputKind::Dql,
+            InputMode::Definitions => InputKind::Ddl,
+        }
+    }
+
     /// The `repl::config.option` spelling.
     pub fn as_str(self) -> &'static str {
         match self {
             InputMode::Query => "query",
             InputMode::Definitions => "ddl",
-            InputMode::Sql => "sql",
         }
     }
 }
@@ -301,14 +284,11 @@ impl ReplConfig {
             None => "results",
             Some(Stage::Cst) => "cst",
             Some(Stage::AstUnresolved) => "ast-unresolved",
-            Some(Stage::AstResolved) => "ast-resolved",
-            Some(Stage::AstRefined) => "ast-refined",
-            Some(Stage::AstSql) => "ast-sql",
+            Some(Stage::Graph) => "graph",
             Some(Stage::Sql) => "sql",
             Some(Stage::Results) => "results",
             Some(Stage::Fingerprint) => "fingerprint",
             Some(Stage::Hash) => "hash",
-            Some(Stage::TotalHash) => "totalhash",
         }
     }
 
@@ -364,8 +344,6 @@ impl ReplConfig {
                 "integer",
                 match operation {
                     ReplParserOperation::PromptWellFormed => "25",
-                    ReplParserOperation::SyntaxHighlight => "25",
-                    ReplParserOperation::ContinuationNavigation => "50",
                     ReplParserOperation::SubmissionPreflight => "2000",
                 },
             ));
@@ -396,12 +374,12 @@ mod tests {
         }
     }
 
-    /// The operation classification, pinned member by member: exactly the
-    /// three editor operations are optional, and submission preflight is the
-    /// one mandatory safety operation. Iterating ALL keeps the pin exhaustive
+    /// The operation classification, pinned member by member: Tab's probe
+    /// is the one optional helper, and submission preflight is the one
+    /// mandatory safety operation. Iterating ALL keeps the pin exhaustive
     /// when the vocabulary grows.
     #[test]
-    fn the_classification_holds_exactly_three_optional_helpers() {
+    fn the_classification_holds_exactly_one_optional_helper() {
         let mut optional = Vec::new();
         let mut mandatory = Vec::new();
         for operation in ReplParserOperation::ALL {
@@ -412,12 +390,8 @@ mod tests {
         }
         assert_eq!(
             optional,
-            [
-                "prompt_well_formed",
-                "syntax_highlight",
-                "continuation_navigation"
-            ],
-            "the optional set is exactly the three editor helpers"
+            ["prompt_well_formed"],
+            "the optional set is exactly Tab's probe"
         );
         assert_eq!(
             mandatory,

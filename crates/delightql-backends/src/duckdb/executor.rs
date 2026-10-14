@@ -1,25 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
 use crate::duckdb::connection::DuckDBConnectionManager;
+use crate::duckdb::db_adapter::duckdb_value_to_db_value;
 use delightql_types::diagnostic::{DuckDb, Resolution, Runtime};
 /// DuckDB SQL Execution Interface
 ///
 /// Provides SQL execution capabilities for DuckDB databases with support for
 /// queries, statements, transactions, and prepared statements.
-use delightql_types::{DelightQLError, Result};
+use delightql_types::{DbValue, DelightQLError, Result};
 use duckdb::Connection;
 use std::sync::{Arc, Mutex};
 
-/// Query result structure that the DuckDB executor provides
-#[derive(Debug, Clone, PartialEq)]
+/// Query result structure that the DuckDB executor provides. Its cells are
+/// the engine's values, SQL NULL being `DbValue::Null`: a display spelling
+/// here would reach every consumer as data.
+#[derive(Debug, Clone)]
 pub struct QueryResult {
     pub columns: Vec<String>,
-    pub rows: Vec<Vec<String>>,
+    pub rows: Vec<Vec<DbValue>>,
     pub affected_rows: Option<usize>,
 }
 
 impl QueryResult {
-    pub fn new(columns: Vec<String>, rows: Vec<Vec<String>>) -> Self {
+    pub fn new(columns: Vec<String>, rows: Vec<Vec<DbValue>>) -> Self {
         Self {
             columns,
             rows,
@@ -40,7 +43,7 @@ impl QueryResult {
         self.columns.len()
     }
 
-    pub fn get_value(&self, row: usize, column: &str) -> Option<&String> {
+    pub fn get_value(&self, row: usize, column: &str) -> Option<&DbValue> {
         let col_index = self.columns.iter().position(|c| c == column)?;
         self.rows.get(row)?.get(col_index)
     }
@@ -98,7 +101,7 @@ impl PreparedStatement for DuckDBPreparedStatement {
             message: format!("DuckDB error: {}", e),
         })?;
 
-        // Convert parameters to rusqlite format
+        // Convert parameters to duckdb's ToSql
         let param_values: Vec<String> = params.iter().map(|p| p.to_string()).collect();
         let param_refs: Vec<&dyn duckdb::ToSql> = param_values
             .iter()
@@ -112,17 +115,11 @@ impl PreparedStatement for DuckDBPreparedStatement {
             .map(|name| name.to_string())
             .collect();
 
-        // Execute and collect results with type information preserved
         let rows = stmt
             .query_map(param_refs.as_slice(), |row| {
-                let mut row_values = Vec::new();
+                let mut row_values = Vec::with_capacity(columns.len());
                 for i in 0..columns.len() {
-                    // Use SqlValue to preserve type information
-                    let value = match super::value::SqlValue::from_duckdb_value(row, i) {
-                        Ok(sql_val) => sql_val.to_display_string(),
-                        Err(_) => "ERROR".to_string(),
-                    };
-                    row_values.push(value);
+                    row_values.push(duckdb_value_to_db_value(row.get_ref(i)?));
                 }
                 Ok(row_values)
             })
@@ -159,7 +156,7 @@ impl PreparedStatement for DuckDBPreparedStatement {
             message: format!("DuckDB error: {}", e),
         })?;
 
-        // Convert parameters to rusqlite format
+        // Convert parameters to duckdb's ToSql
         let param_values: Vec<String> = params.iter().map(|p| p.to_string()).collect();
         let param_refs: Vec<&dyn duckdb::ToSql> = param_values
             .iter()
@@ -176,7 +173,7 @@ impl PreparedStatement for DuckDBPreparedStatement {
     }
 }
 
-/// SQL execution interface for SQLite
+/// SQL execution interface for DuckDB
 pub trait DuckDBExecutor {
     /// Execute a query and return results
     fn execute_query(&mut self, sql: &str) -> Result<QueryResult>;
@@ -197,7 +194,7 @@ pub trait DuckDBExecutor {
     fn get_table_schema(&self, table_name: &str) -> Result<TableSchema>;
 }
 
-/// SQLite executor implementation
+/// DuckDB executor implementation
 pub struct DuckDBExecutorImpl {
     connection: Arc<Mutex<Connection>>,
 }
@@ -231,16 +228,10 @@ impl DuckDBExecutor for DuckDBExecutorImpl {
         // Execute the query - this makes column info available
         let rows = stmt
             .query_map([], |row| {
-                // Get column count from the row
                 let column_count = row.as_ref().column_count();
-                let mut values = Vec::new();
+                let mut values = Vec::with_capacity(column_count);
                 for i in 0..column_count {
-                    // Use SqlValue to preserve type information
-                    let value = match super::value::SqlValue::from_duckdb_value(row, i) {
-                        Ok(sql_val) => sql_val.to_display_string(),
-                        Err(_) => "ERROR".to_string(),
-                    };
-                    values.push(value);
+                    values.push(duckdb_value_to_db_value(row.get_ref(i)?));
                 }
                 Ok(values)
             })
@@ -470,8 +461,10 @@ mod tests {
 
         assert_eq!(result.columns, vec!["id", "name"]);
         assert_eq!(result.row_count(), 2);
-        assert_eq!(result.get_value(0, "name"), Some(&"Alice".to_string()));
-        assert_eq!(result.get_value(1, "name"), Some(&"Bob".to_string()));
+        assert!(
+            matches!(result.get_value(0, "name"), Some(DbValue::Text(name)) if name == "Alice")
+        );
+        assert!(matches!(result.get_value(1, "name"), Some(DbValue::Text(name)) if name == "Bob"));
     }
 
     #[test]

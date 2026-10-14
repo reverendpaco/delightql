@@ -1,10 +1,11 @@
-.TH DQL-EDITOR 1 "2026-08-08" "dql 0.1.0" "DelightQL Manual"
+.TH DQL-EDITOR 1 "2026-10-10" "dql 0.1.0" "DelightQL Manual"
 .SH NAME
 dql-editor \- export the embedded editor-support artifacts
 .SH SYNOPSIS
-.B dql editor export-artifacts
-.RB [ \-\-dir
-.IR DIR ]
+.B dql editor export
+.B \-\-dir
+.I DIR
+.RB [ \-\-force ]
 .SH DESCRIPTION
 The
 .B dql
@@ -33,19 +34,68 @@ closing output line names both, so a mismatch is visible before an
 editor attempts to load the library.
 .SH COMMANDS
 .TP
-.BR export-artifacts " [" \-\-dir " \fIDIR\fP]"
+.BR export " " \-\-dir " \fIDIR\fP [" \-\-force ]
 Write every artifact into
+.IR DIR ,
+which must be named: nothing is written anywhere the user did not
+choose. A
 .I DIR
-(default: the current directory). Directories are created as needed;
-existing files are overwritten. Each written path is printed on its own
-line, followed by the parser's platform target and tree-sitter ABI
-version.
+that does not exist is created.
+.IP
+When
+.I DIR
+already holds
+.BR grammar/ ,
+.B parser/
+or
+.BR queries/ ,
+the command names them and asks on standard error whether to overwrite
+their files, before writing anything. Only
+.B y
+or
+.B yes
+overwrites; any other answer writes nothing and exits 1. With no
+terminal to ask on, it writes nothing and exits 1 unless
+.B \-\-force
+is given. Overwriting is file by file: a file the export does not
+carry is left in place.
+.IP
+On success the command prints the top-level folders it wrote as a
+tree, then the parser's platform target and tree-sitter ABI version:
+.IP
+.EX
+~/tmp/
+    grammar/
+    parser/
+    queries/
+
+written (parser for x86_64-unknown-linux-gnu, tree-sitter ABI 15)
+.EE
+.IP
+A directory under the home directory is shown as
+.BR ~/ .
 .SH OPTIONS
 .TP
 .BI \-\-dir " DIR"
 Output directory for
-.BR export-artifacts .
-Defaults to the current directory.
+.BR export .
+Required.
+.TP
+.B \-\-force
+Overwrite the files of an earlier export without asking.
+.SH EXIT STATUS
+.TP
+.B 0
+Every artifact was written.
+.TP
+.B 1
+The export did not complete. When the user declined, or there was no
+terminal to ask on, nothing was written; a bundle that could not be
+read writes nothing either.
+.TP
+.B 2
+Usage error, such as a missing
+.BR \-\-dir .
 .SH DATA ACCESS
 The same artifacts are queryable in any session without touching disk:
 .PP

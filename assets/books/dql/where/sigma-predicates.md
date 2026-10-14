@@ -74,7 +74,7 @@ select *
 from customer
 where not exists (
   select 1
-  from (values ('%.com'), ('%.org')) as p(pattern)
+  from (select '%.com' as pattern union all select '%.org') as p
   where email like p.pattern
 );
 ```

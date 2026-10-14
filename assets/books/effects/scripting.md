@@ -12,7 +12,7 @@ makes scripting principled:
  - certain built-in directives -- run! chief among them -- have a well-known protocol
 
 
-```{.delightql .am}
+```{.delightql .script}
 
 ?- mount!("etl.sqlite", "etl")(*)
 ?- enlist!("main")(*)    // track, customer, and staged are read bare

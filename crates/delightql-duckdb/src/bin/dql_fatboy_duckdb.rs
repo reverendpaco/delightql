@@ -5,12 +5,12 @@
 //! Pattern sibling of dql-fatboy-postgres: relay protocol over its
 //! stdin/stdout (the LSP model), the duckdb crate behind it. dql spawns
 //! one per duckdb-file connection and reaps it on drop; the pipe is the
-//! lifecycle. The database opens WRITABLE by default (E-T3b) and
+//! lifecycle. The database opens WRITABLE by default and
 //! LAZILY — the first Query takes DuckDB's exclusive
 //! write lock, which then excludes ALL other opens of the file (even
-//! read-only ones) for this process's lifetime. `--readonly` opts back
-//! into the old posture: concurrent read-only opens across processes,
-//! every write refused by the engine.
+//! read-only ones) for this process's lifetime. `--readonly` opens
+//! read-only: concurrent read-only opens across processes, every write
+//! refused.
 
 use clap::Parser;
 use delightql_duckdb::DuckParty;
@@ -31,7 +31,7 @@ struct Args {
     #[arg(long, default_value = ":memory:")]
     database: String,
 
-    /// Open the database read-only (the pre-write-mode posture).
+    /// Open the database read-only.
     /// Read-only opens can share one file across processes; the default
     /// writable open takes an exclusive lock at first query. dql does
     /// not pass this flag today (no dql-side surface yet); it serves

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! THE HELD QUESTIONS, RULED (RULINGS 2026-10-04, "Held questions, ruled one
-//! at a time"). Each contract runs a statement through the CLI and reads
+//! Language contracts pinned at the CLI boundary. Each contract runs a
+//! statement through the CLI and reads
 //! either its rows, as a bag, or the identity of its refusal. Expected rows
 //! are written by hand.
 
@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 fn answer(dir: &Path, source: &str) -> Result<Vec<String>, String> {
     let database = dir.join("empty.sqlite");
     let output = Command::new(env!("CARGO_BIN_EXE_dql"))
-        .args(["query", "--make-new-db-if-missing", "--sequential", "-f", "json", "--db"])
+        .args(["query", "--create-db", "--sequential", "-f", "json", "--db"])
         .arg(&database)
         .arg(source)
         .current_dir(dir)
@@ -53,7 +53,7 @@ fn refuses(source: &str, identity: &str) {
     }
 }
 
-// --- R1, R27: the min_multiplicity gate -----------------------------------
+// --- the min_multiplicity gate ---------------------------------------------
 
 #[test]
 fn r1_a_gate_no_correlated_union_spends_refuses() {
@@ -95,7 +95,7 @@ fn r27_the_gate_over_the_whole_row_pairs() {
     );
 }
 
-// --- R30, R34: the scope/duplicate gate is retired ------------------------
+// --- two live scopes sharing a name refuse; no gate admits them ------------
 
 #[test]
 fn r30_two_live_scopes_sharing_a_name_refuse() {
@@ -131,7 +131,7 @@ fn r30_the_alias_teaches_the_same_rows() {
     rows("_(x @ 1) as t, _(y @ 2) as u", &[r#"{"x": 1, "y": 2}"#]);
 }
 
-// --- R4: a project-out takes selectors -----------------------------------
+// --- a project-out takes selectors -----------------------------------------
 
 #[test]
 fn r4_a_project_out_removes_what_a_pattern_addresses() {
@@ -144,7 +144,7 @@ fn r4_a_project_out_removes_a_range_and_a_qualified_glob() {
     rows(r#"_(a, b @ 1, 2) as t, _(c @ 3) as u |> -(t.*)"#, &[r#"{"c": 3}"#]);
 }
 
-// --- R6: a selector must address a column --------------------------------
+// --- a selector must address a column --------------------------------------
 
 #[test]
 fn r6_a_pattern_matching_nothing_refuses_beside_other_items() {
@@ -161,7 +161,7 @@ fn r6_a_pattern_matching_nothing_refuses_in_a_project_out() {
     refuses(r#"_(name, age @ "ann", 3) |> -(/_tmp$/)"#, "delightql-error://semantic/constraint/selector_empty");
 }
 
-// --- R7, R14, R25: duplicate authored publications ------------------------
+// --- duplicate authored publications ---------------------------------------
 
 #[test]
 fn r7_a_payload_naming_its_grouping_key_refuses() {
@@ -215,7 +215,7 @@ fn r25_a_cover_over_a_riding_name_refuses() {
     rows(r#"_(a @ "x"; "y") |> +$(upper:() as :"{@}_up")(a)"#, &[r#"{"a": "x", "a_up": "X"}"#, r#"{"a": "y", "a_up": "Y"}"#]);
 }
 
-// --- R10, R33: name templates ---------------------------------------------
+// --- name templates --------------------------------------------------------
 
 #[test]
 fn r10_a_template_position_is_the_displayed_position() {
@@ -247,7 +247,7 @@ fn refuses_with(files: &[(&str, &str)], source: &str, identity: &str) {
     }
 }
 
-// --- R2, R17: the signed witness ------------------------------------------
+// --- the signed witness ----------------------------------------------------
 
 #[test]
 fn r2_the_signed_witness_widens_every_row() {
@@ -263,7 +263,7 @@ fn r17_a_clause_ending_in_a_witness_refuses() {
     );
 }
 
-// --- R12: no once-only promise --------------------------------------------
+// --- no once-only promise --------------------------------------------------
 
 #[test]
 fn r12_a_volatile_configured_value_compiles_without_a_promise() {
@@ -278,7 +278,7 @@ fn r12_a_volatile_configured_value_compiles_without_a_promise() {
     assert_eq!(got.len(), 1, "{got:?}");
 }
 
-// --- R22, R32, R36, R37, R38: definitions ---------------------------------
+// --- definitions -----------------------------------------------------------
 
 #[test]
 fn r22_a_correlated_population_through_an_instance_refuses() {
@@ -322,7 +322,7 @@ fn r38_a_consulted_function_captures_its_callers_row() {
     );
 }
 
-// --- D3, R20, R29: pivots --------------------------------------------------
+// --- pivots ----------------------------------------------------------------
 
 #[test]
 fn d3_a_text_key_names_its_column() {
@@ -352,7 +352,7 @@ fn r20_a_template_names_a_further_pivot() {
     );
 }
 
-// --- R3, R9, R28: documents ------------------------------------------------
+// --- documents -------------------------------------------------------------
 
 #[test]
 fn r3_iterating_a_made_record_refuses() {
@@ -373,7 +373,7 @@ fn r28_side_by_side_iteration_refuses() {
     );
 }
 
-// --- R11, R19, R21: guards and the keyless delegate -------------------------
+// --- guards and the keyless delegate ---------------------------------------
 
 #[test]
 fn r11_a_row_wise_guard_makes_the_value_null_where_it_fails() {
@@ -412,7 +412,7 @@ fn r21_a_keyless_delegate_over_no_rows_publishes_one_row() {
     );
 }
 
-// --- R5, R24, R26, R35, D1, D2: access, edges, targets -----------------------
+// --- access, edges, targets ------------------------------------------------
 
 fn rows_in(dir: &Path, source: &str, expected: &[&str]) {
     let mut want: Vec<String> = expected
@@ -515,7 +515,7 @@ fn d2_a_patterned_boundary_after_a_set_operator_patterns_its_arm() {
     rows("_(a @ 1) ; _(a @ 2) as u(x) |> (x)", &[r#"{"x": null}"#, r#"{"x": 2}"#]);
 }
 
-// --- R13, R15, R16, R18, R23, R31, R39: set operations ----------------------
+// --- set operations --------------------------------------------------------
 
 #[test]
 fn r13_a_condition_naming_one_arm_filters_that_arm() {
@@ -580,7 +580,7 @@ fn r39_a_correlation_names_only_what_its_arm_publishes() {
     refuses("_(id @ 1) as x ; _(id, w @ 1, 5) as y, x.w = y.w", "delightql-error://semantic/resolution/column");
 }
 
-// --- review.1 R1, R2: routing by resolved dependency; the gate's whole key --
+// --- routing by resolved dependency; the gate's whole key ------------------
 
 #[test]
 fn review1_r1_a_condition_routes_by_the_arms_it_reads() {
@@ -604,7 +604,7 @@ fn review1_r2_the_gate_judges_a_key_written_in_several_conjuncts_whole() {
     refuses(&format!("{gate}a.k = b.k"), "delightql-error://semantic/setop/min_multiplicity/partial");
 }
 
-// --- review.2 R1: no spelling decides before resolution ---------------------
+// --- no spelling decides before resolution ---------------------------------
 
 #[test]
 fn review2_r1_a_local_qualifier_triggers_no_arm_check() {
@@ -622,7 +622,7 @@ fn review2_r1_an_arm_addressed_condition_keeps_its_refusals() {
     refuses("_(a @ 1) as x || _(z @ 2) as y, z = 2", "delightql-error://semantic/resolution/column");
 }
 
-// --- review.3 R1: a qualified-only arm scope stays so under nesting ---------
+// --- a qualified-only arm scope stays so under nesting ---------------------
 
 #[test]
 fn review3_r1_a_nested_region_keeps_the_enclosing_arms_qualified_only() {

@@ -34,7 +34,6 @@ impl SourceType {
 
 /// Install a cartridge from a given source
 ///
-/// This is Step 3 of the bootstrap process (REUSABLE).
 /// Works for any cartridge type: bootstrap://sys, file://app.dql, postgres://prod-db
 ///
 /// # Arguments
@@ -57,8 +56,8 @@ impl SourceType {
 /// - Populates entity and entity_attribute tables
 /// - All discovered entities are automatically "grounded" (no external dependencies)
 ///
-/// For other types (File, Bin):
-/// - Not yet implemented (will parse source, analyze references, etc.)
+/// File, FileBin and Bin install the cartridge row only; their entities are
+/// registered by their own roads.
 ///
 /// # Example
 /// ```ignore

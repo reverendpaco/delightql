@@ -12,31 +12,31 @@ use anyhow::Result;
 use std::io::{self, IsTerminal, Read};
 use std::path::Path;
 
-fn check_database_exists(db_path: &str, make_new_db_if_missing: bool) -> Result<()> {
+fn check_database_exists(db_path: &str, create_db: bool) -> Result<()> {
     // URI schemes are not files; their reachability (or refusal, for
     // unsupported schemes) is handled by the connection path — never by
-    // file existence, and never by --make-new-db-if-missing.
-    if connection::looks_like_uri(db_path) {
+    // file existence, and never by --create-db.
+    if delightql_fatboy_relay::looks_like_uri(db_path) {
         return Ok(());
     }
-    if !make_new_db_if_missing && !Path::new(db_path).exists() {
+    if !create_db && !Path::new(db_path).exists() {
         anyhow::bail!(
-            "Database file '{}' does not exist. Use --make-new-db-if-missing to create it.",
+            "Database file '{}' does not exist. Use --create-db to create it.",
             db_path
         );
     }
     Ok(())
 }
 
-/// A plain-file `--db` target is CREATE intent when `--make-new-db-if-missing`
+/// A plain-file `--db` target is CREATE intent when `--create-db`
 /// is set and the path is missing or a 0-byte stub: the primary mount then
 /// routes through `mount_new!` (which materializes a VALID empty database)
-/// rather than the attach-only `mount!` (EFFECT-ALGEBRA §6 — `mount!`
+/// rather than the attach-only `mount!` (`mount!`
 /// rejects missing/empty/invalid files). An
 /// existing non-empty database, or any URI, keeps `mount!`.
-/// Pinned by tests/mount_validation.rs::make_new_db_if_missing_creates_and_works.
-fn wants_provision(db_path: &str, make_new_db_if_missing: bool) -> bool {
-    if !make_new_db_if_missing || connection::looks_like_uri(db_path) {
+/// Pinned by tests/mount_validation.rs::create_db_creates_and_works.
+fn wants_provision(db_path: &str, create_db: bool) -> bool {
+    if !create_db || delightql_fatboy_relay::looks_like_uri(db_path) {
         return false;
     }
     match std::fs::metadata(db_path) {
@@ -47,11 +47,11 @@ fn wants_provision(db_path: &str, make_new_db_if_missing: bool) -> bool {
 
 fn make_connection(
     db_path: &Option<String>,
-    make_new_db_if_missing: bool,
+    create_db: bool,
     via: Option<&str>,
 ) -> Result<connection::ConnectionManager> {
     if let Some(ref path) = db_path {
-        check_database_exists(path, make_new_db_if_missing)?;
+        check_database_exists(path, create_db)?;
         Ok(connection::ConnectionManager::open(path, via)?)
     } else {
         Ok(connection::ConnectionManager::new_memory()?)
@@ -60,7 +60,7 @@ fn make_connection(
 
 /// Execute a query string on the road its `--to` chooses (exec_ng owns the
 /// choice). The one-shot road is the console: mid-run `stdout!` result
-/// sets print live as an executing run proceeds (EFFECT-ALGEBRA §5; the
+/// sets print live as an executing run proceeds (the
 /// run's return value still arrives as the ordinary result).
 fn run_query(
     source: &str,
@@ -118,13 +118,9 @@ pub fn handle_query_subcommand(command: &Command, base_args: &CliArgs) -> Result
         format,
         no_headers,
         no_sanitize,
-        attach,
         sequential,
-        dangers,
         #[cfg(feature = "repl")]
         quiet,
-        #[cfg(feature = "repl")]
-        highlights,
         #[cfg(feature = "repl")]
         replay_repl,
         ..
@@ -161,16 +157,12 @@ pub fn handle_query_subcommand(command: &Command, base_args: &CliArgs) -> Result
     }
 
     // Build the connection manager. For a fatboy target this classifies the
-    // route WITHOUT spawning a child (fatboy_exec: FatboyManager is lazy);
-    // for SQLite it opens (and, with --make-new-db-if-missing, creates) the
+    // route WITHOUT spawning a child (the relay's FatboyManager is lazy);
+    // for SQLite it opens (and, with --create-db, creates) the
     // file. It also validates existence/provisioning intent. The session's
     // one backend is created by the mount! below (one-shot) or by the REPL's
     // own mount (interactive) — never by this manager directly.
-    let conn = make_connection(
-        &db_path,
-        base_args.make_new_db_if_missing,
-        base_args.via.as_deref(),
-    )?;
+    let conn = make_connection(&db_path, base_args.create_db, base_args.via.as_deref())?;
 
     // Interactive REPL: it builds AND mounts its own session
     // (repl::run_interactive_with_connection → new_with_connection), so
@@ -186,44 +178,30 @@ pub fn handle_query_subcommand(command: &Command, base_args: &CliArgs) -> Result
                 db_path,
                 output_format,
                 *quiet,
-                highlights.as_deref(),
                 Some(conn),
             );
         }
         #[cfg(not(feature = "repl"))]
         {
+            drop(conn);
             anyhow::bail!("Interactive REPL mode requires the 'repl' feature")
         }
     }
 
     let mut handle = connection::open_handle(connection::SessionProfile::client())?;
 
-    // Apply --danger session-baseline overrides. Core parses and
-    // validates the textual specs — unknown gates, bad states, and
-    // non-CLI-overridable (semantic) gates refuse with teaching errors;
-    // a --danger that cannot take effect refuses, never no-ops.
-    if !dangers.is_empty() {
-        handle
-            .set_danger_overrides(&dangers)
-            .map_err(|e| anyhow::anyhow!("{}", e))?;
-    }
-
     // mount! the user database as "main" (if specified). Under
-    // --make-new-db-if-missing a missing/empty target is CREATE intent and
+    // --create-db a missing/empty target is CREATE intent and
     // routes through mount_new! (see wants_provision). This is the sole
     // backend-creating step on the one-shot path.
     if let Some(ref path) = db_path {
         let mut session = handle.session().map_err(|e| anyhow::anyhow!("{}", e))?;
-        let directive = if wants_provision(path, base_args.make_new_db_if_missing) {
+        let directive = if wants_provision(path, base_args.create_db) {
             format!("mount_new!(\"{}\", \"main\")(*)", path)
         } else {
             format!("mount!(\"{}\", \"main\")(*)", path)
         };
         crate::exec_ng::run_dql_query(&directive, &mut *session)?;
-    }
-
-    if !attach.is_empty() {
-        crate::attach::process_attach_flags(&mut *handle, attach)?;
     }
 
     // Run, then close the session while the handle — and core's findings
@@ -265,14 +243,14 @@ fn run_one_shot(
             sequential,
         )
     } else if let Some(f) = file {
-        // `--file -` means stdin, per convention (R2.4) — otherwise the
+        // `--file -` means stdin, per convention — otherwise the
         // OS goes looking for a file literally named "-".
         let source_code = if f.as_os_str() == "-" {
-            let mut buffer = String::new();
-            io::stdin().read_to_string(&mut buffer)?;
-            buffer
+            let mut buffer = Vec::new();
+            io::stdin().read_to_end(&mut buffer)?;
+            source_text(buffer, "standard input")?
         } else {
-            std::fs::read_to_string(f)?
+            source_text(std::fs::read(f)?, &format!("--file '{}'", f.display()))?
         };
         run_query(
             &source_code,
@@ -295,8 +273,9 @@ fn run_one_shot(
             "reading query from stdin (end with EOF; or pass the query as \
              an argument, or --file <path>)"
         );
-        let mut buffer = String::new();
-        io::stdin().read_to_string(&mut buffer)?;
+        let mut buffer = Vec::new();
+        io::stdin().read_to_end(&mut buffer)?;
+        let buffer = source_text(buffer, "standard input")?;
         if buffer.trim().is_empty() {
             anyhow::bail!("No input provided via stdin");
         }
@@ -310,4 +289,21 @@ fn run_one_shot(
             sequential,
         )
     }
+}
+
+/// Bytes this command read as the program, admitted as source text: a
+/// malformed sequence refuses the whole input before any of it is sent.
+/// The refusal is the client's own, so its incident is recorded here.
+fn source_text(bytes: Vec<u8>, input: &str) -> Result<String> {
+    delightql_types::source::text(bytes, input).map_err(|refused| {
+        let refused = delightql_types::DelightQLError::from(refused);
+        if let Some(db) = crate::client::context::process_database() {
+            db.record_incident(crate::client::incident::Incident::of(
+                crate::client::incident::IncidentKind::Error,
+                "query",
+                &refused,
+            ));
+        }
+        anyhow::Error::new(refused)
+    })
 }

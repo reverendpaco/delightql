@@ -1,30 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! Unruled questions the core would otherwise answer. Each is a statement
-//! input read only by its named decider; the default is today's behavior,
-//! and the alternative is the other reading the question leaves open.
+//! Unruled questions the core answers one way; each enum names the reading
+//! in force so the question stays visible. Each is a statement input read
+//! only by its named decider.
 
 /// A comparison of two occurrences computed as a value and consumed by an
-/// outer match (open question O-EQ-9).
+/// outer match (an open question).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CrossedComparison {
-    /// Today: a comparison read as a value is a within-row verdict.
+    /// A comparison read as a value is a within-row verdict.
     WithinRow,
 }
 
 /// A configured value's lineage reaching a reduction that merges its
-/// construction rows (open question O-OCC-8).
+/// construction rows (an open question).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LineageDrop {
-    /// Today: the spend refuses.
+    /// The spend refuses.
     Refuse,
 }
 
 /// Two completions of one configured value joined on a column (open
-/// question C4).
+/// question: whether they pair by value or by construction row).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CompletionPairing {
-    /// Today: the join refuses as uncovered.
+    /// The join refuses as uncovered.
     Refuse,
 }
 
@@ -34,7 +34,7 @@ pub(crate) enum CompletionPairing {
 /// is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LatentUnderGlob {
-    /// Today: the glob refuses as a latent name.
+    /// The glob refuses as a latent name.
     Refuse,
 }
 
@@ -43,7 +43,7 @@ pub(crate) enum LatentUnderGlob {
 /// candidate).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CheckMembership {
-    /// Today: the CHECK is a verdict about one row. The probe equals a
+    /// The CHECK is a verdict about one row. The probe equals a
     /// candidate row when every component equals null-safe, so a NULL row is
     /// admitted by a NULL candidate.
     NullSafe,

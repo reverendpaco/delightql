@@ -96,8 +96,8 @@ fn an_authored_name_lands_on_the_item_and_not_on_the_value() {
     );
 }
 
-/// The same fence for the value kinds that each used to hold an alias of
-/// their own. Every one of them now computes the same thing named or not.
+/// The same fence for the value kinds that carry no alias of their own.
+/// Every one of them computes the same thing named or not.
 #[test]
 fn no_value_kind_changes_when_its_position_names_it() {
     for (bare, named) in [

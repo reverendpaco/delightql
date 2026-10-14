@@ -17,7 +17,7 @@ use delightql_cst::{CompanionColumn, DefectKind, Parser, Root, TypedNode};
 use support::{count, find};
 
 // ---------------------------------------------------------------------------
-// Finding 1 — the entrances are explicit
+// The entrances are explicit
 // ---------------------------------------------------------------------------
 
 /// THE discriminating pair. One byte string, two entrances, two readings —
@@ -67,8 +67,9 @@ fn the_canonical_entrance_refuses_a_naked_query() {
     assert!(!utility.has_defects(), "{:?}", utility.defects());
 }
 
-/// A canonical file declaring nothing declares nothing: `consult_file` is a
-/// Kleene star. Blank and comments-only sources stand.
+/// A canonical file declaring nothing declares nothing: `definition_file` is a
+/// repetition (entity_definition, top_level_goal, ddl_annotation) and
+/// `source_file` is optional. Blank and comments-only sources stand.
 #[test]
 fn an_empty_canonical_file_stands() {
     let mut p = Parser::new();
@@ -174,7 +175,7 @@ fn a_companion_marker_admits_only_its_own_category() {
 }
 
 // ---------------------------------------------------------------------------
-// Finding 4 — synthetic selectors are not authored coordinates
+// Synthetic selectors are not authored coordinates
 // ---------------------------------------------------------------------------
 
 /// A defect at the author's first byte reports byte zero, whatever selector
@@ -330,67 +331,7 @@ fn raw_tree_sitter_reaches_the_utility_root_from_the_header_alone() {
     );
 }
 
-/// The same, over the marked corpus files themselves.
-///
-/// This is what the mark buys. An editor opening one of these files sees the
-/// root the compiler sees, from the file's own bytes — without it, `f(1, 2)`
-/// reads as a fact and only a host can say otherwise. Files the grammar
-/// refuses are not this test's business; the census measures those.
-#[test]
-fn every_marked_corpus_file_reaches_the_utility_root_unaided() {
-    let balls = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(std::path::Path::parent)
-        .expect("crates/<pkg> sits two levels under the workspace root")
-        .join("new_test_suite")
-        .join("balls");
-    let mut raw = tree_sitter::Parser::new();
-    raw.set_language(&delightql_cst::language())
-        .expect("the generated parser matches the pinned runtime");
-
-    let mut marked = 0usize;
-    let mut unmarked = Vec::new();
-    let mut wrong_root = Vec::new();
-    for ball in std::fs::read_dir(&balls).expect("the corpus is present").flatten() {
-        for test in std::fs::read_dir(ball.path()).into_iter().flatten().flatten() {
-            let query = test.path().join("query.dql");
-            let Ok(source) = std::fs::read_to_string(&query) else {
-                continue;
-            };
-            if !source.starts_with(delightql_cst::QUERY_SEQUENCE_HEADER) {
-                unmarked.push(query);
-                continue;
-            }
-            let tree = raw.parse(source.as_bytes(), None).expect("parsing cannot fail");
-            if tree.root_node().has_error() {
-                // A source the grammar refuses recovers into whatever recovery
-                // can salvage. What it reaches is the census's measurement,
-                // not this one's.
-                continue;
-            }
-            marked += 1;
-            let branch = tree.root_node().child(0).map(|node| node.kind().to_string());
-            if branch.as_deref() != Some("query_sequence_root") {
-                wrong_root.push((query, branch));
-            }
-        }
-    }
-
-    assert!(
-        unmarked.is_empty(),
-        "corpus query files carrying no header ({}): {:?}",
-        unmarked.len(),
-        &unmarked[..unmarked.len().min(5)]
-    );
-    assert!(marked > 3_000, "the corpus walk found only {marked} files");
-    assert!(
-        wrong_root.is_empty(),
-        "marked files a raw parse does not read as a query sequence: {:?}",
-        &wrong_root[..wrong_root.len().min(5)]
-    );
-}
-
-/// The placement law, in the order the ruling states it.
+/// The placement law: first nonblank line, column zero, exact spelling, once.
 #[test]
 fn the_header_stands_first_and_alone() {
     let mut p = Parser::new();

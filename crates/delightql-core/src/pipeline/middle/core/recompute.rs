@@ -117,7 +117,7 @@ pub(super) fn check(graph: &Graph) {
                     "recompute: selected positions of {id:?}"
                 );
             }
-            RelKind::SetOp { left, right, op, alignment, correlation } => {
+            RelKind::SetOp { left, right, op, arms: _, alignment, correlation } => {
                 let again = rel::align(graph.rel(*left).heading(), graph.rel(*right).heading(), *op);
                 assert!(again.as_ref().ok() == Some(alignment), "recompute: alignment of {id:?}");
                 if let Some(c) = correlation {

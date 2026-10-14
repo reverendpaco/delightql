@@ -24,8 +24,8 @@ pub const EDITOR_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/editor
 /// Post-mount contract check: the
 /// mounted bundle's `bundle_meta.schema_version` must be the version this
 /// binary's subcommand consumes. Runs through DQL against the mounted
-/// namespace — the cheap, semantic runtime check that survives now that
-/// byte-level validation lives in the producers and at bind time.
+/// namespace — the cheap, semantic runtime check; byte-level validation
+/// is done by the producers and at bind time.
 pub fn verify_bundle_schema_version(
     session: &mut dyn delightql_core::api::DqlSession,
     namespace: &str,

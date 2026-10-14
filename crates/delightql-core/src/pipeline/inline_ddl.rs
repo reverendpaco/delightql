@@ -6,7 +6,9 @@
 //! there is no text entrance here and nothing to reparse. What remains are
 //! the consultation-time judgments: definition agreement (the assembler
 //! inside load publication), namespace collision, redefinition, registration,
-//! and rollback through whatever transaction the caller already holds.
+//! the body laws of what the block declares, and rollback: a prompt block is
+//! its own load program, and a block nested in a consultation is part of
+//! that consultation's.
 
 use crate::error::Result;
 use crate::host::CompilerHost;
@@ -40,7 +42,7 @@ impl Trailing {
     }
 }
 
-/// Register the inline blocks a prompt statement carries in their ruled
+/// Register the inline blocks a prompt statement carries in their
 /// `home` / `home::<suffix>` namespaces, in authored order. Each block is its
 /// own load and captures the session's lexical world as it stands when the
 /// block is admitted.
@@ -59,7 +61,13 @@ pub(crate) fn register_prompt_blocks(
         if ddl.namespace.is_some() {
             crate::system::validate_user_namespace_target(&namespace)?;
         }
-        register_inline_ddl_block(&ddl.body, &namespace, system)?;
+        // The block's publication and the judgment of its bodies are one
+        // program: a refusal publishes nothing and replaces nothing.
+        crate::bin_cartridge::prelude::consult::run_liminal_program(
+            system,
+            crate::system::LiminalProgramKind::Block,
+            |system| register_inline_ddl_block(&ddl.body, &namespace, system).map(|_| ()),
+        )?;
     }
     Ok(())
 }
@@ -128,7 +136,7 @@ pub fn register_inline_ddl_block(
             namespace,
             body.definitions.clone(),
         ))?;
-    crate::pipeline::middle::api::judge_declared_heads(system, namespace, published.relational_families())?;
+    crate::pipeline::middle::api::judge_declared_bodies(system, namespace, published.declared_families())?;
     let replaced_entities = published.replaced_entities().to_vec();
 
     // Nested blocks are subordinate to this one: same transaction, child

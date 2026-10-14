@@ -336,11 +336,11 @@ fn admission_projection_and_decoding_read_one_tree() {
     }
     // The defect the projection must not have: a multi-segment leaf's
     // intermediate family is a row, not merely an accepted path.
-    assert!(rows.iter().any(|r| r.hierarchy
-        == "semantic/constraint/ho_param/argumentative_functor"
-        && r.role == Role::Family));
+    assert!(rows
+        .iter()
+        .any(|r| r.hierarchy == "target/sqlite/protocol" && r.role == Role::Family));
     // A received identity decodes to the same node the tree emits.
-    let uri = b"delightql-error://semantic/constraint/ho_param/argumentative_functor/arity";
+    let uri = b"delightql-error://target/sqlite/protocol/text";
     let got = received(uri, b"peer text").expect("an emitted leaf decodes");
     let carried: DelightQLError = got.into();
     assert_eq!(carried.error_uri(), String::from_utf8_lossy(uri));
@@ -348,7 +348,7 @@ fn admission_projection_and_decoding_read_one_tree() {
     assert_eq!(carried.to_string(), "peer text");
     // A pure family is not an occurrence; a foreign or malformed identity
     // is not one either.
-    assert!(received(b"delightql-error://semantic/constraint/ho_param", b"").is_none());
+    assert!(received(b"delightql-error://target/sqlite/protocol", b"").is_none());
     assert!(received(b"delightql-error://semantic/invented", b"").is_none());
     assert!(received(b"not a badge", b"").is_none());
     // A provider tail decodes under its root with the class its word says.

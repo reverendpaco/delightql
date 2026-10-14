@@ -373,7 +373,7 @@ impl DelightQLSystem {
     ) -> Result<CreatedObjectReadback> {
         let name = target.name();
         let connection_id = target.connection_id();
-        let dialect = self.dialect_for_connection(Some(connection_id));
+        let dialect = self.dialect_of_connection(connection_id)?;
         let Some(probe) = target.probe(dialect) else {
             return Ok(CreatedObjectReadback {
                 existence: ObjectExistence::Unsupported {
@@ -565,7 +565,7 @@ impl DelightQLSystem {
     /// A same-name durable entity keeps its registration when a shadow
     /// lands: the two are distinct identities in distinct namespaces, and
     /// selection applies the overlay inside the recorded owner while exact
-    /// routes reach either. Pinned by session_shadow_tests.
+    /// routes reach either.
     ///
     /// Returns `NotPresent` when an independent existence probe proves the
     /// object does not exist (an exit-flagged run skipped its CREATE).
@@ -592,12 +592,7 @@ impl DelightQLSystem {
                     outcomes.push(RegistrationOutcome::Unsupported { reason });
                 }
                 ObjectExistence::Present => {
-                    let bootstrap = self.bootstrap_connection.lock().map_err(|e| {
-                        Runtime::poisoned(
-                            "Failed to acquire bootstrap lock for created-object namespace",
-                            format!("Connection was poisoned: {e}"),
-                        )
-                    })?;
+                    let bootstrap = &self.bootstrap_connection;
                     // THE DURABLE OWNER is the namespace the creation target
                     // selected, by the identity the target recorded. It must
                     // still be that namespace: the plan ran, so a namespace
@@ -641,7 +636,6 @@ impl DelightQLSystem {
                             }
                         }
                     };
-                    drop(bootstrap);
                     registrations.push(CreatedObjectRegistration::judged(
                         target.name().to_string(),
                         target.materialization().shape(),
@@ -668,12 +662,7 @@ impl DelightQLSystem {
             return Ok(outcomes);
         }
 
-        let bootstrap = self.bootstrap_connection.lock().map_err(|e| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap lock for created-object reconciliation",
-                format!("Connection was poisoned: {e}"),
-            )
-        })?;
+        let bootstrap = &self.bootstrap_connection;
         let transaction = CatalogSavepoint::begin(
             &bootstrap,
             "dql_created_object_reconcile",
@@ -681,7 +670,6 @@ impl DelightQLSystem {
         )?;
         catalog.reconcile(&bootstrap, &registrations)?;
         transaction.commit("Failed to commit created-object reconciliation")?;
-        drop(bootstrap);
         Ok(outcomes)
     }
 }
@@ -722,9 +710,7 @@ mod created_object_catalog_tests {
     fn failed_later_registration_rolls_back_the_complete_batch() {
         let system = fresh_system();
         let bootstrap = system
-            .bootstrap_connection()
-            .lock()
-            .expect("bootstrap lock");
+            .bootstrap_connection();
         // A fault trigger on a protected catalog table is engine-level
         // surgery; the scoped capability is the one road that admits it.
         let window = system.bootstrap_guard.migration_window();
@@ -881,9 +867,7 @@ mod created_object_catalog_tests {
     fn replacing_a_nested_object_retires_all_of_its_prior_entity() {
         let system = fresh_system();
         let bootstrap = system
-            .bootstrap_connection()
-            .lock()
-            .expect("bootstrap lock");
+            .bootstrap_connection();
         let placement = session_placement(&bootstrap);
         let interiors = table_count(&bootstrap, "interior_entity");
         let overlays = table_count(&bootstrap, "session_overlay");
@@ -919,9 +903,7 @@ mod created_object_catalog_tests {
     fn a_refused_replacement_leaves_the_prior_nested_object_whole() {
         let system = fresh_system();
         let bootstrap = system
-            .bootstrap_connection()
-            .lock()
-            .expect("bootstrap lock");
+            .bootstrap_connection();
         let placement = session_placement(&bootstrap);
         register(&system, &bootstrap, &[created("t", &placement, 2, true)])
             .expect("first creation");
@@ -972,9 +954,7 @@ mod created_object_catalog_tests {
     fn a_retired_pool_takes_its_nested_objects_whole() {
         let system = fresh_system();
         let bootstrap = system
-            .bootstrap_connection()
-            .lock()
-            .expect("bootstrap lock");
+            .bootstrap_connection();
         let placement = session_placement(&bootstrap);
         bootstrap
             .execute(

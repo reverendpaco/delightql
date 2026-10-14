@@ -26,8 +26,8 @@ pub enum SelectItem {
     /// `printed` says whether SQL writes an `AS`: a bare column reference
     /// already carries the name, so writing it again is noise. That is a
     /// RENDERING decision, made here, and it is not the absence of an
-    /// identity — which is what an `Option` alias used to make it look
-    /// like, forcing every reader to recover the identity from the
+    /// identity — an `Option` alias would make it look like one,
+    /// forcing every reader to recover the identity from the
     /// expression's shape.
     Publishing {
         expr: DomainExpression,

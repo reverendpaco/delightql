@@ -35,9 +35,11 @@ fn created_object_registration_error(message: String) -> ServerTerm {
 }
 
 impl<'a, T: Transport> RelayParty<'a, T> {
-    /// Play the compiled plan. Every plan-scratch shell replaces residue
-    /// adjacent to its CREATE, before guards or exit checks can observe it,
-    /// so repeated runs on one session start with empty scratch. Pinned by
+    /// Play the compiled plan. Every plan-scratch shell replaces a relation
+    /// of its name adjacent to its CREATE: a gated act's shell is created
+    /// before each run that may play it, so a later CREATE meets the empty
+    /// shell an earlier run of the same plan left. The plan's ending retires
+    /// the shells, so no statement starts on another's scratch. Pinned by
     /// the CLI integration test
     /// `run_twice_on_one_session_gets_fresh_scratch`.
     ///

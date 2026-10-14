@@ -12,27 +12,24 @@ use std::process::{Command, Stdio};
 const R: &str = "r(*) : _(id, s @ 1, 20; 2, 30; 3, 10)\n";
 
 fn sql(dir: &Path, query: &str) -> String {
-    sql_for(dir, None, &format!("{R}{query}"))
+    sql_for(dir, &format!("{R}{query}"))
 }
 
-fn sql_for(dir: &Path, dialect: Option<&str>, source: &str) -> String {
+fn sql_for(dir: &Path, source: &str) -> String {
     let database = dir.join("empty.sqlite");
     let mut command = Command::new(env!("CARGO_BIN_EXE_dql"));
     command
-        .args(["query", "--make-new-db-if-missing", "--db"])
+        .args(["query", "--create-db", "--db"])
         .arg(&database)
         .args(["--to", "sql", source])
         .current_dir(dir)
         .env("DQL_STATE_DIR", dir.join("state"))
+        .env_remove("DQL_DIALECT")
         .stdin(Stdio::null());
-    match dialect {
-        Some(dialect) => command.env("DQL_DIALECT", dialect),
-        None => command.env_remove("DQL_DIALECT"),
-    };
     let output = command.output().expect("spawn dql");
     assert!(
         output.status.success(),
-        "{dialect:?} {source}: {}",
+        "{source}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout)
@@ -95,10 +92,19 @@ fn the_presented_ordering_is_the_statements_own() {
 }
 
 /// A recursive member's ordered stage is legal on every target, and keeps no
-/// ordering there: no target spells one on a recursive member. PostgreSQL is
-/// absent because the CLI cannot compile in its spelling over a SQLite file.
+/// ordering there: no target spells one on a recursive member. A rendering
+/// is the connection's, so SQLite is read over a SQLite file and DuckDB over
+/// the suite's DuckDB fixture when its adapter is beside `dql` or pinned by
+/// `DQL_FATBOY_DIR` (else that half is reported skipped); no connection
+/// speaks MySQL or SQL Server here, so their spellings are not rendered.
 #[test]
 fn an_ordering_inside_a_recursive_member_compiles_on_every_target() {
+    let duckdb = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../new_test_suite/databases/probe.duckdb");
+    let adapter = std::env::var_os("DQL_FATBOY_DIR").map(|d| Path::new(&d).join("dql-fatboy-duckdb")).filter(|p| p.exists())
+        .or_else(|| Some(Path::new(env!("CARGO_BIN_EXE_dql")).with_file_name("dql-fatboy-duckdb")).filter(|p| p.exists()));
+    if adapter.is_none() {
+        eprintln!("SKIP the DuckDB half: no dql-fatboy-duckdb beside dql or under DQL_FATBOY_DIR");
+    }
     for stages in [
         "|> #(n desc)",
         "|> #(n desc) |> #(n)",
@@ -107,11 +113,34 @@ fn an_ordering_inside_a_recursive_member_compiles_on_every_target() {
         "|> #(n desc) |> #(n) |> #(n desc)",
     ] {
         let source = format!("c(*) : _(n @ 1)\nc(*) : c(*) {stages} |> (n + 1 as n), n < 4\nc(*)");
-        for dialect in ["sqlite", "duckdb", "mysql", "sqlserver"] {
+        let dir = tempfile::tempdir().unwrap();
+        let sql = sql_for(dir.path(), &source);
+        assert!(!sql.contains("ORDER BY"), "sqlite {stages}:\n{sql}");
+        assert!(!sql.contains("OFFSET"), "sqlite {stages}:\n{sql}");
+        if adapter.is_some() {
             let dir = tempfile::tempdir().unwrap();
-            let sql = sql_for(dir.path(), Some(dialect), &source);
-            assert!(!sql.contains("ORDER BY"), "{dialect} {stages}:\n{sql}");
-            assert!(!sql.contains("OFFSET"), "{dialect} {stages}:\n{sql}");
+            let db = dir.path().join("probe.duckdb");
+            std::fs::copy(&duckdb, &db).unwrap();
+            let compile = format!(
+                "sys::execution.compile(\"sql\", \"{}\") |> (representation)",
+                source.replace('"', "\"\"")
+            );
+            let output = Command::new(env!("CARGO_BIN_EXE_dql"))
+                .args(["query", "--db"])
+                .arg(&db)
+                .args(["-f", "json", &compile])
+                .current_dir(dir.path())
+                .env("DQL_STATE_DIR", dir.path().join("state"))
+                .env_remove("DQL_DIALECT")
+                .stdin(Stdio::null())
+                .output()
+                .expect("spawn dql");
+            assert!(output.status.success(), "duckdb {source}: {}", String::from_utf8_lossy(&output.stderr));
+            let rows: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json rows");
+            let sql = rows[0]["representation"].as_str().expect("the rendering").to_string();
+            assert!(sql.contains("SELECT"), "duckdb {stages}:\n{sql}");
+            assert!(!sql.contains("ORDER BY"), "duckdb {stages}:\n{sql}");
+            assert!(!sql.contains("OFFSET"), "duckdb {stages}:\n{sql}");
         }
     }
 }

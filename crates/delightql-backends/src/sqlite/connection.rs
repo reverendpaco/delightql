@@ -39,8 +39,8 @@ impl SqliteConnectionManager {
 
         // Attach system schemas (SQLite-specific operation)
         // These are session-specific temporary schemas for the user database
-        // NOTE: _bootstrap is NO LONGER attached here - it's a separate internal
-        // SQLite connection managed by delightql-core as an engine implementation detail
+        // NOTE: _bootstrap is a separate connection owned by delightql-core,
+        // not attached here.
         connection
             .execute_batch("ATTACH DATABASE ':memory:' AS 'sys';")
             .map_err(|e| rusqlite_to_dql_error(e, "Attach system schemas"))?;
@@ -93,7 +93,7 @@ impl SqliteConnectionManager {
         if !Path::new(path).exists() {
             return Err(Runtime::Io {
                 message: format!(
-                    "Database file '{}' does not exist. Use --make-new-db-if-missing to create it.",
+                    "Database file '{}' does not exist. Use --create-db to create it.",
                     path
                 ),
             }

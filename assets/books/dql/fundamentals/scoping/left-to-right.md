@@ -77,8 +77,8 @@ a logic variable cannot be used unless it has been brought into scope
 to the left.  This is in contrast to other "more declarative"
 languages where the usage and the introduction may be swapped.
 
-```{.delightql .bad}
-milliseconds<20000, track(*)
+```{.delightql .bad error=semantic/resolution/column}
+album(*), milliseconds < 20000, track(*)
 ```
 
 The above is incorrect as the logic variable `milliseconds` has

@@ -293,7 +293,7 @@ fn a_later_failed_assertion_leaves_the_committed_run() {
     assert_eq!(
         run(
             &mut *session,
-            "sys.assertions(*), name = \"no 99\" |> (outcome)"
+            "sys::execution.assertion(*), name = \"no 99\" |> (outcome)"
         )
         .expect("the verdict ledger is readable"),
         cells(&["fail"])

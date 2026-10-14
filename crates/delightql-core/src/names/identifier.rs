@@ -9,16 +9,16 @@
 //! admission law:
 //!
 //! - exact `_` is reserved deixis, bare or stropped — stropping is
-//!   spelling and does not release the reservation (strops-law);
+//!   spelling and does not release the reservation;
 //! - WORDS ARE NOT RESERVED: a keyword of DelightQL's own vocabulary or of
 //!   any SQL target is an ordinary name wherever the grammar reached an
-//!   identifier (top-grammar). Target keyword knowledge belongs to SQL
+//!   identifier. Target keyword knowledge belongs to SQL
 //!   emission, which quotes what a target would misread; it is never a
 //!   source-admission veto, so no inventory of words lives here;
 //! - a lawful strop is an ordinary exact name; its payload domain
-//!   (emptiness, control characters, a backtick escape) is DOCKETED and
-//!   deliberately not judged here — [`strop_payload`] is the one seam the
-//!   future ruling lands in.
+//!   (emptiness, control characters, a backtick escape) is deliberately not
+//!   judged here — [`strop_payload`] is the one seam a constraint would be
+//!   added in.
 //!
 //! Admission also RESERVES the authored spelling with the compilation
 //! registry, which is what lets baptism refuse to draw an invented name
@@ -97,11 +97,9 @@ fn admit(
     Ok(AuthoredName { spelling })
 }
 
-/// The strop payload seam. WHAT TEXT A STROP MAY CONTAIN is docketed
-/// (`DOCKET.md`): emptiness, control characters, and a backtick escape are
-/// deliberately unruled, so this admits the grammar's current domain —
-/// one or more non-backtick characters — and refuses nothing of its own.
-/// The future ruling changes THIS function and nothing else.
+/// The strop payload seam. The payload domain is unconstrained beyond the
+/// grammar's (one or more non-backtick characters); this fn is the single
+/// place a constraint would be added.
 fn strop_payload(_text: &str) -> Result<()> {
     Ok(())
 }

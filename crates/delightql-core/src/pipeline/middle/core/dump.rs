@@ -57,7 +57,12 @@ pub(crate) fn lines(graph: &Graph) -> Vec<String> {
     }
     out.push(match graph.statement() {
         Statement::Query(r) => format!("statement query {r:?} effect={:?}", graph.statement().effect()),
-        Statement::Program(p) => format!("statement program {:?} effect={:?}", p.result(), graph.statement().effect()),
+        Statement::Program(p) => format!(
+            "statement program {:?} effect={:?} acts=[{}]",
+            p.result(),
+            graph.statement().effect(),
+            p.acts().iter().map(|a| format!("{:?}@run{}", a.receipt(), a.run())).collect::<Vec<_>>().join(", ")
+        ),
         Statement::Declaration(d) => format!("statement declaration {} row={:?}", d.name(), d.row()),
     });
     out
@@ -190,10 +195,11 @@ fn rel_text(graph: &Graph, kind: &RelKind) -> String {
             left,
             right,
             op,
+            arms,
             alignment,
             correlation,
         } => format!(
-            "SetOp {op:?} {left:?} {right:?} alignment={alignment:?}{}",
+            "SetOp {op:?} {arms:?} {left:?} {right:?} alignment={alignment:?}{}",
             correlation
                 .as_ref()
                 .map(|c| format!(
@@ -260,6 +266,7 @@ fn expr_text(graph: &Graph, kind: &ExprKind) -> String {
             order.iter().map(|k| k.expr).collect::<Vec<_>>()
         ),
         ExprKind::Infix(op, l, r) => format!("Infix {op:?} {l:?} {r:?}"),
+        ExprKind::Negate(e) => format!("Negate {e:?}"),
         ExprKind::Case { anchor, arms, default } => format!(
             "Case anchor={anchor:?} arms={} default={default:?}",
             arms.iter()

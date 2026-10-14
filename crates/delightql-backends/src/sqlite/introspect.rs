@@ -17,7 +17,7 @@ use rusqlite::Result;
 ///
 /// This is used for introspecting user-facing SQLite databases that serve as
 /// transpilation targets. It queries `sqlite_master` to discover all tables
-/// and views, then uses `PRAGMA table_info` to discover columns for each entity.
+/// and views, then uses `PRAGMA table_xinfo` to discover columns for each entity.
 ///
 /// NOTE: For runtime/bootstrap introspection, use
 /// `delightql_core::bootstrap::introspect::introspect_sqlite_database` instead.
@@ -73,7 +73,7 @@ pub fn introspect_sqlite_database(
         // Determine entity type: 10=DBPermanentTable, 11=DBPermanentView
         let entity_type_id = if table_type == "table" { 10 } else { 11 };
 
-        // Introspect columns using PRAGMA table_info
+        // Introspect columns using PRAGMA table_xinfo
         let attributes = introspect_table_columns(conn, schema, &table_name)?;
 
         entities.push(DiscoveredEntity {
@@ -109,7 +109,7 @@ pub(super) fn introspect_table_columns(
     let mut attributes = Vec::new();
 
     // rusqlite's pragma helper quotes both the schema identifier and table
-    // argument. This function is also used for an authored passthrough name,
+    // argument. This function is also used for an authored table-function name,
     // so constructing PRAGMA text from either string is not safe.
     conn.pragma(schema, "table_xinfo", table_name, |row| {
         if row.get::<_, i32>(6)? == 1 {

@@ -8,7 +8,7 @@
 //! ## Architecture
 //!
 //! ```text
-//! delightql-types (shared types, NO dependencies)
+//! delightql-types (shared types; no dependency on core or any backend)
 //!     ↓               ↓
 //! delightql-core  delightql-backends
 //! ```
@@ -26,6 +26,7 @@ pub mod identifier;
 pub mod introspect;
 pub mod namespace;
 pub mod schema;
+pub mod source;
 pub mod taxon;
 
 // Test utilities (mock implementations for testing without real databases)
@@ -33,13 +34,14 @@ pub mod test_utils;
 
 // Re-export commonly used types
 pub use db_traits::{
-    DatabaseConnection, DatabaseConnectionExt, DbValue, FromDbValue, Row, ToDbValue,
+    ConnectionAnswer, DatabaseConnection, DatabaseConnectionExt, DbValue, FromDbValue, Row,
+    StatedColumn, StoredValue, ToDbValue,
 };
 pub use error::{DelightQLError, Result};
 pub use factory::{ConnectionComponents, ConnectionFactory};
 pub use identifier::SqlIdentifier;
 pub use introspect::{
-    DatabaseIntrospector, DiscoveredAttribute, DiscoveredEntity, DiscoveredRelation,
+    DatabaseIntrospector, DiscoveredAttribute, DiscoveredEntity,
 };
 pub use namespace::{NamespaceItem, NamespacePath};
 pub use schema::{ColumnInfo, DatabaseSchema};

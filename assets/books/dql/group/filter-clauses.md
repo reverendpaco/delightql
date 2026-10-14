@@ -33,7 +33,7 @@ select
   count(distinct city),
   count(distinct support_rep_id),
   count(case when length(last_name) > 7
-            then last_name else null) as  long_lastname_count
+            then last_name else null end) as long_lastname_count
 from customer
   group by country;
 ```

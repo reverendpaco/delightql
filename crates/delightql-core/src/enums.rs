@@ -6,9 +6,8 @@
 //! Database tables are seeded programmatically from these definitions
 //! during bootstrap initialization.
 //!
-//! This module replaces the previous approach where enum values were defined
-//! in both seed.sql (as INSERT statements) and Rust code (as magic numbers).
-//! Now Rust enums are the single source of truth, providing:
+//! Rust enums are the single source of truth; the tables are seeded from
+//! them, providing:
 //! - Type safety: Compiler enforces correct usage
 //! - No sync issues: Database seeded from these definitions
 //! - Self-documenting: Clear enum names instead of magic numbers
@@ -51,12 +50,10 @@ impl SourceType {
     /// All source type variants (for iteration during seeding)
     pub const ALL: &'static [Self] = &[Self::File, Self::FileBin, Self::Db, Self::Bin];
 
-    /// Convert to integer for database storage
     pub fn as_i32(self) -> i32 {
         self as i32
     }
 
-    /// Get variant name for database
     pub fn variant_name(self) -> &'static str {
         match self {
             Self::File => "file",
@@ -66,7 +63,6 @@ impl SourceType {
         }
     }
 
-    /// Get human-readable explanation for database
     pub fn explanation(self) -> &'static str {
         match self {
             Self::File => "Text files containing DQL/SQL source code",
@@ -114,12 +110,10 @@ impl Language {
         Self::SqlDuckdb,
     ];
 
-    /// Convert to integer for database storage
     pub fn as_i32(self) -> i32 {
         self as i32
     }
 
-    /// Get base language name
     pub fn language(self) -> &'static str {
         match self {
             Self::DqlStandard => "DQL",
@@ -129,7 +123,6 @@ impl Language {
         }
     }
 
-    /// Get dialect name
     pub fn dialect(self) -> &'static str {
         match self {
             Self::DqlStandard => "standard",
@@ -139,7 +132,6 @@ impl Language {
         }
     }
 
-    /// Get version string
     pub fn version(self) -> &'static str {
         match self {
             Self::DqlStandard => "1.0",
@@ -228,7 +220,7 @@ pub enum EntityType {
     /// Examples: sys::execution.compile
     BinRelation = 19,
 
-    /// DelightQL effect rule — a user directive definition (EFFECT-ALGEBRA §1):
+    /// DelightQL effect rule — a user directive definition:
     /// `name!(*) :- body`. Registered at consult time and demanded by the
     /// plan that runs it. The stored entity name carries the `!` suffix,
     /// matching the BinPseudoPredicate naming convention.
@@ -275,12 +267,10 @@ impl EntityType {
         Self::DqlDefaultFactFunctionExpression,
     ];
 
-    /// Convert to integer for database storage
     pub fn as_i32(self) -> i32 {
         self as i32
     }
 
-    /// Get variant name for database
     pub fn variant_name(self) -> &'static str {
         match self {
             Self::DqlFunctionExpression => "DQLFunctionExpression",
@@ -391,7 +381,6 @@ impl EntityType {
         )
     }
 
-    /// Parse from integer (for reading from database)
     pub fn from_i32(value: i32) -> Result<Self> {
         match value {
             1 => Ok(Self::DqlFunctionExpression),
@@ -462,12 +451,10 @@ impl ConnectionType {
         Self::Pipe,
     ];
 
-    /// Convert to integer for database storage
     pub fn as_i32(self) -> i32 {
         self as i32
     }
 
-    /// Get variant name for database
     pub fn variant_name(self) -> &'static str {
         match self {
             Self::SqliteFile => "sqlite-file",
@@ -479,7 +466,12 @@ impl ConnectionType {
         }
     }
 
-    /// Get human-readable explanation for database
+    /// The variant a stored `connection_type` names; `None` for a value the
+    /// catalog does not declare.
+    pub fn from_i32(value: i32) -> Option<Self> {
+        Self::ALL.iter().copied().find(|variant| variant.as_i32() == value)
+    }
+
     pub fn explanation(self) -> &'static str {
         match self {
             Self::SqliteFile => "Direct connection to SQLite file",

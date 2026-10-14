@@ -15,7 +15,7 @@ use crate::pipeline::middle::core::node::rel::{AccessSpec, HeaderSpec, SlotSpec}
 use crate::pipeline::middle::core::node::run::{Born, MemberSpec, MergeRequest, OpenRun};
 use crate::pipeline::middle::core::node::expr::truth_population_sensitive;
 use crate::pipeline::middle::core::node::rel::ExpansionForm;
-use crate::pipeline::middle::core::node::{Bound, Consumer, Item, Naming, PipeOp, Qual, RelKind, Route, SetOpKind};
+use crate::pipeline::middle::core::node::{Arms, Bound, Consumer, Item, Naming, PipeOp, Qual, RelKind, Route, SetOpKind};
 use crate::pipeline::middle::core::refuse::{self, Refusal};
 use crate::pipeline::middle::select::{Referent, Referred};
 use crate::pipeline::middle::facade::{
@@ -26,9 +26,15 @@ use crate::pipeline::middle::facade::{
 use super::integer::Site;
 
 impl Elaborator<'_, '_> {
-    /// Elaborate a chain in relation position.
+    /// Elaborate a chain in relation position. Where a declaration reads
+    /// past it, a relation only a use can read stands in
+    /// (`Self::stand_in_relation`).
     #[stacksafe::stacksafe]
     pub(super) fn chain(&mut self, chain: &Chain) -> Result<RelId, Refusal> {
+        self.declared_part(super::unread::Part::Chain(chain), |e| e.chain_read(chain), |e, _| e.stand_in_relation())
+    }
+
+    fn chain_read(&mut self, chain: &Chain) -> Result<RelId, Refusal> {
         // A relation nested in a pivot column's value reduces its own rows.
         let column = self.column.take();
         let rel = self.term(chain).and_then(|head| self.chain_from(chain, head));
@@ -38,6 +44,7 @@ impl Elaborator<'_, '_> {
 
     /// Elaborate a chain's steps after its head's term.
     fn chain_from(&mut self, chain: &Chain, head: Term) -> Result<RelId, Refusal> {
+        let depth = self.scopes.len();
         self.scopes.push(Scope {
             run: OpenRun::new(),
             arms: Vec::new(),
@@ -48,8 +55,9 @@ impl Elaborator<'_, '_> {
         let result = self.steps(chain);
         match result {
             Ok(()) => self.finish_scope(),
+            // A refused stage may already have closed the chain's scope.
             Err(e) => {
-                self.scopes.pop();
+                self.scopes.truncate(depth);
                 Err(e)
             }
         }
@@ -374,9 +382,9 @@ impl Elaborator<'_, '_> {
                         let written = if opens { region_now.gated() } else { None };
                         let gate = self.gate();
                         match operator {
-                            SetOperator::UnionAllPositional => self.b.set_op(left, right, SetOpKind::Positional, written, gate)?,
-                            SetOperator::UnionCorresponding => self.b.set_op(left, right, SetOpKind::Corresponding, written, gate)?,
-                            SetOperator::SmartUnionAll => self.b.set_op(left, right, SetOpKind::Smart, written, gate)?,
+                            SetOperator::UnionAllPositional => self.b.set_op(left, right, SetOpKind::Positional, Arms::Written, written, gate)?,
+                            SetOperator::UnionCorresponding => self.b.set_op(left, right, SetOpKind::Corresponding, Arms::Written, written, gate)?,
+                            SetOperator::SmartUnionAll => self.b.set_op(left, right, SetOpKind::Smart, Arms::Written, written, gate)?,
                             SetOperator::MinusCorresponding => self.b.minus(left, right)?,
                         }
                     };
@@ -560,6 +568,7 @@ impl Elaborator<'_, '_> {
     /// of its closed run under the head's naming.
     pub(super) fn chain_term(&mut self, chain: &Chain, head: Term) -> Result<Term, Refusal> {
         let (scope, names_scope, requalifies) = (head.scope.clone(), head.names_scope, head.requalifies);
+        let depth = self.scopes.len();
         self.scopes.push(Scope {
             run: OpenRun::new(),
             arms: Vec::new(),
@@ -567,8 +576,9 @@ impl Elaborator<'_, '_> {
             qualified_only: false,
             pending: Some(head),
         });
+        // A refused stage may already have closed the chain's scope.
         if let Err(e) = self.steps(chain) {
-            self.scopes.pop();
+            self.scopes.truncate(depth);
             return Err(e);
         }
         let top = self.scopes.last_mut().expect("an open scope");
@@ -705,9 +715,36 @@ impl Elaborator<'_, '_> {
         });
     }
 
+    /// What a relation only a use can read stands in as where a declaration
+    /// reads past it: one row of one unnamed column.
+    fn stand_in_relation(&mut self) -> Result<RelId, Refusal> {
+        let null = self.b.constant(crate::pipeline::middle::facade::LiteralValue::Null);
+        self.b.lit(vec![HeaderSpec::Anon], vec![vec![null]], false, &self.switches)
+    }
+
     /// A relational term: the head of a chain and the access its own parens
-    /// ask for.
+    /// ask for. Where a declaration reads past it, a relation only a use can
+    /// read stands in (`Self::stand_in_relation`).
     pub(super) fn term(&mut self, chain: &Chain) -> Result<Term, Refusal> {
+        self.declared_part(
+            super::unread::Part::Head(chain),
+            |e| e.term_read(chain),
+            |e, _| {
+                let rel = e.stand_in_relation()?;
+                Ok(Term {
+                    rel,
+                    scope: None,
+                    route: Route::Plain,
+                    merge: MergeRequest::None,
+                    names_scope: false,
+                    requalifies: true,
+                    born: Born::Written,
+                })
+            },
+        )
+    }
+
+    fn term_read(&mut self, chain: &Chain) -> Result<Term, Refusal> {
         match chain.head().form() {
             GroundForm::Literal(anon) => {
                 let table = anon
@@ -756,7 +793,6 @@ impl Elaborator<'_, '_> {
                     identifier,
                     alias,
                     mutation_target,
-                    passthrough,
                 } = mention
                 else {
                     return Err(refuse::outside("a compiler-built mention"));
@@ -773,7 +809,7 @@ impl Elaborator<'_, '_> {
                 let rel = if *mutation_target {
                     self.marked_read(identifier, access)?
                 } else {
-                    self.named_read(identifier, access, *passthrough)?
+                    self.named_read(identifier, access)?
                 };
                 Ok(Term {
                     rel,
@@ -853,26 +889,27 @@ impl Elaborator<'_, '_> {
     }
 
     /// A served entity's columns as the core reads them: each with the
-    /// class the target's type vocabulary gives its declaration, and whether
-    /// the storage serving it at `physical` computes it.
+    /// class its own connection's type vocabulary gives its declaration
+    /// (a stored column's class is its storage's, whatever the statement
+    /// target), and whether the storage serving it at `physical` computes
+    /// it.
     pub(super) fn catalog_columns(
         &self,
         served: &crate::pipeline::middle::select::Served,
         physical: &crate::pipeline::middle::core::node::Physical,
     ) -> Result<Vec<crate::pipeline::middle::core::node::CatalogColumn>, Refusal> {
         let computed = self.input.computed_columns(served, physical.connection, physical.schema.as_deref())?;
-        Ok(self
-            .input
-            .served_columns(served)?
-            .into_iter()
-            .map(|(name, declared, stored)| crate::pipeline::middle::core::node::CatalogColumn {
-                class: self.input.declared_class(declared.as_deref()),
+        let mut columns = Vec::new();
+        for (name, declared, stored) in self.input.served_columns(served)? {
+            columns.push(crate::pipeline::middle::core::node::CatalogColumn {
+                class: self.input.declared_class(physical.connection, declared.as_deref())?,
                 computed: computed.as_ref().map(|c| c.contains(&name)),
                 name,
                 declared,
                 stored,
-            })
-            .collect())
+            });
+        }
+        Ok(columns)
     }
 
     /// An interior's relation, and the merge its head requests. That merge
@@ -984,7 +1021,7 @@ impl Elaborator<'_, '_> {
             namespace_path: crate::pipeline::middle::facade::NamespacePath::empty(),
             name: name.clone(),
         };
-        let rel = self.named_read(&identifier, None, false)?;
+        let rel = self.named_read(&identifier, None)?;
         // THE SLOT LAW: slot count must equal the entity's column count.
         let width = self.displayed_width(rel);
         if arguments.len() != width {
@@ -995,14 +1032,11 @@ impl Elaborator<'_, '_> {
     }
 
     /// A named relation: a query-local binding or frontier, else the
-    /// catalog. A passthrough (`ns/table`) reads the target's own relation:
-    /// the catalog's stored table when it holds one, and otherwise the
-    /// engine's own relation (`engine_read`).
+    /// catalog, else a relation of the `sys::target` provider.
     fn named_read(
         &mut self,
         identifier: &crate::pipeline::middle::facade::QualifiedName,
         access: Option<&Access>,
-        passthrough: bool,
     ) -> Result<RelId, Refusal> {
         let name = &identifier.name;
         let qualified = !identifier.namespace_path.is_empty();
@@ -1032,22 +1066,21 @@ impl Elaborator<'_, '_> {
             Referred::Unanswered { free } => free.clone(),
             _ => None,
         };
+        if matches!(referred, Referred::Provider) {
+            return self.target_relation(identifier, access);
+        }
         match referred.referent()? {
-            Some(Referent::Declared(_)) if passthrough => Err(refuse::outside(
-                "a passthrough read of a relation the catalog holds no stored table for (the target's own schema)",
-            )),
             Some(Referent::Declared(declared)) => {
-                let columns: Vec<crate::pipeline::middle::core::node::CatalogColumn> = declared
-                    .columns()
-                    .iter()
-                    .map(|(column, declared_type)| crate::pipeline::middle::core::node::CatalogColumn {
-                        class: self.input.declared_class(declared_type.as_deref()),
+                let mut columns: Vec<crate::pipeline::middle::core::node::CatalogColumn> = Vec::new();
+                for (column, declared_type) in declared.columns() {
+                    columns.push(crate::pipeline::middle::core::node::CatalogColumn {
+                        class: self.input.declared_class(declared.connection(), declared_type.as_deref())?,
                         name: Name::new(column.clone()),
                         declared: declared_type.clone(),
                         computed: Some(false),
                         stored: false,
-                    })
-                    .collect();
+                    });
+                }
                 let physical = crate::pipeline::middle::core::node::Physical {
                     connection: declared.connection(),
                     schema: declared.schema().map(str::to_string),
@@ -1084,7 +1117,7 @@ impl Elaborator<'_, '_> {
                     })?);
                 }
                 let columns = self.catalog_columns(&served, &physical)?;
-                let typed = self.typed(&served, &physical);
+                let typed = self.typed(&served, &physical)?;
                 let access = self.access_spec(access, columns.len())?;
                 self.b.catalog_read(
                     served.name().clone(),
@@ -1098,7 +1131,6 @@ impl Elaborator<'_, '_> {
                 )
             }
             Some(Referent::Served(_)) => Err(refuse::outside("an engine-served relation")),
-            Some(Referent::Family(_)) | None if passthrough => self.engine_read(identifier, access),
             Some(Referent::Family(family)) => self.view_read(&family, access),
             None if self.before_acts > 0 => Err(refuse::outside(
                 "a query-local definition, resolved where its block opens, reading a name the catalog does not hold \

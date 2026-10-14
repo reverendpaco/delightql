@@ -73,7 +73,7 @@ the ordinary rule-value boundary.
 
 ## Observability {.dqlh}
 
-Passing and failing verdicts reach host assertion hooks and `sys.assertions`.
+Passing and failing verdicts reach host assertion hooks and `sys::execution.assertion`.
 The failure row is recorded outside the target transaction so it remains
 queryable after rollback and the session can continue.
 

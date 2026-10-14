@@ -12,10 +12,10 @@ use super::removal::{outside_borrow, refuse_while_children_remain, refuse_while_
 use super::{
     ensure_namespace_available, validate_producer_target, validate_user_namespace_target, BootstrapTxn,
     CatalogSavepoint,
-    DelightQLSystem, PRIMARY_CONNECTION_ID,
+    DelightQLSystem, LiveSession, PRIMARY_CONNECTION_ID,
 };
 use crate::ddl::lifecycle::{admit_kind, Verb};
-use crate::diagnostic::{Constraint, Runtime};
+use crate::diagnostic::{Constraint, Internal, Runtime};
 use crate::error::{DelightQLError, Result};
 use crate::external_effects::CreatedFilePriorState;
 use delightql_types::{ConnectionComponents, ConnectionFactory, DatabaseConnection};
@@ -117,6 +117,14 @@ impl MountBinding {
             class: "external".to_string(),
         }
     }
+}
+
+/// What a mounted namespace's own mount row binds it to.
+pub(super) struct BoundNamespace {
+    pub(super) source_uri: String,
+    pub(super) identity: Option<String>,
+    pub(super) connection_id: i64,
+    pub(super) entities: usize,
 }
 
 /// Parameters for one attach-class mount, consumed by the shared spine
@@ -429,8 +437,155 @@ impl DelightQLSystem {
         Ok(())
     }
 
+    /// The binding a mounted namespace holds, read through its own mount
+    /// row: the source it was mounted from, the identity that source
+    /// asserted, the connection its cartridge reaches and how many entities
+    /// it activated. `None` for a namespace no mount binds (absent, or a
+    /// consulted library's). A catalog that cannot answer is an error.
+    pub(super) fn bound_namespace(
+        bootstrap_conn: &Connection,
+        namespace: &str,
+    ) -> Result<Option<BoundNamespace>> {
+        bootstrap_conn
+            .query_row(
+                "SELECT c.source_uri, co.identity, c.connection_id,
+                        (SELECT COUNT(*) FROM activated_entity ae WHERE ae.namespace_id = n.id)
+                 FROM namespace n
+                 JOIN mount m ON m.namespace_id = n.id
+                 JOIN cartridge c ON c.id = m.cartridge_id
+                 JOIN connection co ON co.id = c.connection_id
+                 WHERE n.fq_name = ?1",
+                [namespace],
+                |row| {
+                    Ok(BoundNamespace {
+                        source_uri: row.get(0)?,
+                        identity: row.get(1)?,
+                        connection_id: row.get(2)?,
+                        entities: row.get::<_, i64>(3)? as usize,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| Runtime::catalog("Failed to read the namespace's mount binding", e.to_string()))
+    }
+
+    /// Bind one database's schemas, each with its own components but all
+    /// carrying the one child the factory opened, as `namespace::<schema>`
+    /// on ONE connection. Judged before anything is published:
+    ///
+    /// - no member exists: the first registration opens the session's
+    ///   route and every later one binds to it (`LiveSession::SharedWith`);
+    /// - every member exists, mounted from this resource (its spelling or
+    ///   its asserted identity) and all on one connection: the tree is
+    ///   already mounted; the bindings stand and the fresh child is
+    ///   discarded, as a same-namespace re-mount discards its handle;
+    /// - some members exist and some do not: refused. The existing members
+    ///   stand on a session the fresh child is not, so the missing ones can
+    ///   neither join that session nor open a second one under the same
+    ///   tree without splitting it; delist the tree first.
+    ///
+    /// Answers the member namespaces in the factory's order.
+    pub(crate) fn bind_tree(
+        &mut self,
+        per_schema: Vec<(String, ConnectionComponents)>,
+        namespace: &str,
+        uri: &str,
+    ) -> Result<Vec<String>> {
+        let members: Vec<String> = per_schema
+            .iter()
+            .map(|(schema, _)| format!("{}::{}", namespace, schema))
+            .collect();
+        let existing: Vec<(String, BoundNamespace)> = {
+            let bootstrap_conn = &self.bootstrap_connection;
+            let mut existing = Vec::new();
+            for member in &members {
+                if let Some(bound) = Self::bound_namespace(&bootstrap_conn, member)? {
+                    existing.push((member.clone(), bound));
+                }
+            }
+            existing
+        };
+        if !existing.is_empty() {
+            let spell = |bound: &BoundNamespace| -> String {
+                format!("'{}' on connection {}", bound.source_uri, bound.connection_id)
+            };
+            if existing.len() != members.len() {
+                let standing: Vec<String> = existing
+                    .iter()
+                    .map(|(member, bound)| format!("{member} (from {})", spell(bound)))
+                    .collect();
+                return Err(DelightQLError::from(Runtime::General {
+                    message: format!(
+                        "mount_tree!() cannot bind '{}' from '{}': {} of its {} schemas are already \
+                         mounted — {} — and the rest would open a second session for the same tree. \
+                         Delist the mounted members first, or mount the remaining schemas with mount!()",
+                        namespace,
+                        uri,
+                        existing.len(),
+                        members.len(),
+                        standing.join(", ")
+                    ),
+                    details: "Tree partly mounted".to_string(),
+                }));
+            }
+            let identity = per_schema.first().and_then(|(_, components)| components.identity.as_deref());
+            let one_connection = existing[0].1.connection_id;
+            for (member, bound) in &existing {
+                let same_resource = bound.source_uri == uri
+                    || matches!((identity, bound.identity.as_deref()), (Some(a), Some(b)) if a == b);
+                if !same_resource {
+                    return Err(DelightQLError::from(Runtime::General {
+                        message: format!(
+                            "Namespace '{member}' already exists (mounted from '{}'), cannot re-mount from '{uri}'",
+                            bound.source_uri
+                        ),
+                        details: "Duplicate namespace with different source".to_string(),
+                    }));
+                }
+                if bound.connection_id != one_connection {
+                    return Err(DelightQLError::from(Runtime::General {
+                        message: format!(
+                            "mount_tree!() found '{}' mounted across two sessions ({member} is on \
+                             connection {}, '{}' on connection {one_connection}); a tree is one session",
+                            namespace, bound.connection_id, existing[0].0
+                        ),
+                        details: "Tree split across sessions".to_string(),
+                    }));
+                }
+            }
+            return Ok(members);
+        }
+        // The first schema's registration opens the session's route; every
+        // later schema binds to that same id, since the factory handed every
+        // schema one child. A registration answering another connection
+        // than the one it was told to share is a defect, never a binding.
+        let mut created = Vec::with_capacity(per_schema.len());
+        let mut session = LiveSession::Opened;
+        for (member, (_, components)) in members.iter().zip(per_schema) {
+            let (connection_id, _) = self.register_external_connection(components, member, uri, session)?;
+            if let LiveSession::SharedWith(expected) = session {
+                if connection_id != expected {
+                    return Err(Internal::invariant(
+                        "system::bind_tree",
+                        format!("'{member}' bound to connection {connection_id} while its tree shares connection {expected}"),
+                    ));
+                }
+            }
+            session = LiveSession::SharedWith(connection_id);
+            created.push(member.clone());
+        }
+        Ok(created)
+    }
+
     /// Register an external connection: introspect, register in bootstrap, activate in namespace.
     /// Used by import! when a ConnectionFactory is available (for delightql-siso://, file://, etc.).
+    ///
+    /// `session` says which live session the namespace binds to: one the
+    /// components opened (its own connection row and routing entry), or
+    /// another schema of a session already routed. A connection id, once
+    /// routed, is never repointed at another session: the namespaces
+    /// published under it stand on that session's temporary objects,
+    /// options and transaction.
     ///
     /// Returns (connection_id, entity_count) on success.
     pub fn register_external_connection(
@@ -438,144 +593,72 @@ impl DelightQLSystem {
         components: ConnectionComponents,
         namespace: &str,
         connection_uri: &str,
+        session: LiveSession,
     ) -> Result<(i64, usize)> {
         // SANCTIONED CATALOG WRITER: the store fence admits definition-table
         // writes only while this window is open.
         let _catalog_window = self.bootstrap_guard.catalog_window();
-        let bootstrap_conn = self.bootstrap_connection.lock().map_err(|e| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap database lock for external connection",
-                format!("Connection was poisoned: {}", e),
-            )
-        })?;
+        let bootstrap_conn = &self.bootstrap_connection;
 
-        // Idempotent mount: if namespace already exists with the SAME URI, return
-        // existing connection info. If a different URI, that's an error.
+        // Idempotent mount: a namespace already bound to this resource (the
+        // same spelling, or another spelling of the same asserted identity)
+        // answers with ITS OWN binding — the connection its mount row
+        // reaches, never another session that happens to reach the same
+        // resource. A namespace bound to another resource is an error.
         // A namespace that exists but has NO activated entities (e.g. the
         // empty "main" pre-created by open()) is NOT "already mounted" — it
         // is reused and populated below.
         let mut empty_namespace_id: Option<i32> = None;
-        {
-            // Mount identity via the STORED link — never entity joins.
-            let existing: Option<String> = match bootstrap_conn.query_row(
-                "SELECT c.source_uri FROM namespace n
-                 JOIN mount m ON m.namespace_id = n.id
-                 JOIN cartridge c ON c.id = m.cartridge_id
-                 WHERE n.fq_name = ?1",
-                [namespace],
-                |row| row.get(0),
-            ) {
-                Ok(uri) => Some(uri),
-                Err(rusqlite::Error::QueryReturnedNoRows) => {
-                    // No mount link. The namespace may still EXIST — and if
-                    // it holds activated entities it is someone else's
-                    // (a lib/consult namespace deliberately has a NULL
-                    // link): reusing it would flip it to 'data' and mix the
-                    // new cartridge into its definitions. Mirror the attach
-                    // spine's occupancy check: only
-                    // a genuinely EMPTY namespace is reusable.
-                    if let Ok(ns_id) = bootstrap_conn.query_row(
-                        "SELECT id FROM namespace WHERE fq_name = ?1",
-                        [namespace],
-                        |row| row.get::<_, i32>(0),
-                    ) {
-                        let occupied: bool = bootstrap_conn
-                            .query_row(
-                                "SELECT EXISTS(SELECT 1 FROM activated_entity WHERE namespace_id = ?1)",
-                                [ns_id],
-                                |row| row.get(0),
-                            )
-                            .map_err(|e| {
-                                Runtime::catalog("Failed to check namespace occupancy", e.to_string())
-                            })?;
-                        if occupied {
-                            return Err(DelightQLError::from(Runtime::General {
-    message: format!(
-                                    "Namespace '{}' already exists and is in use, cannot mount '{}' over it",
-                                    namespace, connection_uri
-                                ),
-    details: "Namespace occupied".to_string(),
-}));
-                        }
-                        empty_namespace_id = Some(ns_id);
-                    }
-                    None
+        match Self::bound_namespace(&bootstrap_conn, namespace)? {
+            Some(bound) => {
+                let same_spelling = bound.source_uri == connection_uri;
+                let same_identity = matches!(
+                    (components.identity.as_deref(), bound.identity.as_deref()),
+                    (Some(new_id), Some(old_id)) if new_id == old_id
+                );
+                if same_spelling || same_identity {
+                    return Ok((bound.connection_id, bound.entities));
                 }
-                Err(e) => {
-                    return Err(Runtime::catalog(
-                        "Failed to check namespace existence",
-                        e.to_string(),
-                    ));
-                }
-            };
-            if let Some(existing_uri) = existing {
-                if existing_uri == connection_uri {
-                    // Same database — return existing connection info
-                    let conn_id: i64 = bootstrap_conn
+                return Err(DelightQLError::from(Runtime::General {
+                    message: format!(
+                        "Namespace '{}' already exists (mounted from '{}'), cannot re-mount from '{}'",
+                        namespace, bound.source_uri, connection_uri
+                    ),
+                    details: "Duplicate namespace with different source".to_string(),
+                }));
+            }
+            None => {
+                // No mount link. The namespace may still EXIST — and if
+                // it holds activated entities it is someone else's
+                // (a lib/consult namespace deliberately has a NULL
+                // link): reusing it would flip it to 'data' and mix the
+                // new cartridge into its definitions. Mirror the attach
+                // spine's occupancy check: only
+                // a genuinely EMPTY namespace is reusable.
+                if let Ok(ns_id) = bootstrap_conn.query_row(
+                    "SELECT id FROM namespace WHERE fq_name = ?1",
+                    [namespace],
+                    |row| row.get::<_, i32>(0),
+                ) {
+                    let occupied: bool = bootstrap_conn
                         .query_row(
-                            "SELECT id FROM connection WHERE resource_uri = ?1",
-                            [connection_uri],
+                            "SELECT EXISTS(SELECT 1 FROM activated_entity WHERE namespace_id = ?1)",
+                            [ns_id],
                             |row| row.get(0),
                         )
-                        .unwrap_or(0);
-                    let entity_count: usize = bootstrap_conn
-                        .query_row(
-                            "SELECT COUNT(*) FROM namespace n JOIN activated_entity ae ON ae.namespace_id = n.id WHERE n.fq_name = ?1",
-                            [namespace],
-                            |row| row.get(0),
-                        )
-                        .unwrap_or(0);
-                    drop(bootstrap_conn);
-                    return Ok((conn_id, entity_count));
-                } else {
-                    // Different SPELLING may still be the same RESOURCE
-                    // (postgres:///db vs postgres://localhost:5433/db):
-                    // compare resource-asserted identity before declaring
-                    // a conflict (connect-before-dedupe —
-                    // the new connection is already live, so its identity
-                    // is in hand).
-                    let existing_identity: Option<String> = bootstrap_conn
-                        .query_row(
-                            "SELECT co.identity FROM namespace n
-                             JOIN mount m ON m.namespace_id = n.id
-                             JOIN cartridge c ON c.id = m.cartridge_id
-                             JOIN connection co ON co.id = c.connection_id
-                             WHERE n.fq_name = ?1",
-                            [namespace],
-                            |row| row.get(0),
-                        )
-                        .ok()
-                        .flatten();
-                    if let (Some(new_id), Some(old_id)) =
-                        (components.identity.as_deref(), existing_identity.as_deref())
-                    {
-                        if new_id == old_id {
-                            // Same resource, different spelling — idempotent.
-                            let conn_id: i64 = bootstrap_conn
-                                .query_row(
-                                    "SELECT co.id FROM connection co WHERE co.identity = ?1",
-                                    [new_id],
-                                    |row| row.get(0),
-                                )
-                                .unwrap_or(0);
-                            let entity_count: usize = bootstrap_conn
-                                .query_row(
-                                    "SELECT COUNT(*) FROM namespace n JOIN activated_entity ae ON ae.namespace_id = n.id WHERE n.fq_name = ?1",
-                                    [namespace],
-                                    |row| row.get(0),
-                                )
-                                .unwrap_or(0);
-                            drop(bootstrap_conn);
-                            return Ok((conn_id, entity_count));
-                        }
+                        .map_err(|e| {
+                            Runtime::catalog("Failed to check namespace occupancy", e.to_string())
+                        })?;
+                    if occupied {
+                        return Err(DelightQLError::from(Runtime::General {
+                            message: format!(
+                                "Namespace '{}' already exists and is in use, cannot mount '{}' over it",
+                                namespace, connection_uri
+                            ),
+                            details: "Namespace occupied".to_string(),
+                        }));
                     }
-                    return Err(DelightQLError::from(Runtime::General {
-    message: format!(
-                            "Namespace '{}' already exists (mounted from '{}'), cannot re-mount from '{}'",
-                            namespace, existing_uri, connection_uri
-                        ),
-    details: "Duplicate namespace with different source".to_string(),
-}));
+                    empty_namespace_id = Some(ns_id);
                 }
             }
         }
@@ -599,21 +682,34 @@ impl DelightQLSystem {
         // connection never reached connection_map) cannot exist.
         let txn = BootstrapTxn::begin(&bootstrap_conn, "external_mount")?;
 
-        // Register the connection in bootstrap
-        let connection_id = crate::import::register_connection(
-            &bootstrap_conn,
-            connection_uri,
-            &components.mechanism,
-            components.identity.as_deref(),
-            connection_type,
-            &format!("Mounted database: {}", namespace),
-        )
-        .map_err(|e| {
-            Runtime::catalog(
-                format!("Failed to register connection: {}", e),
-                e.to_string(),
+        // The connection row: a live session's own, or the one the shared
+        // session is routed under. A shared id this host does not route to
+        // is a caller's defect, refused before anything is written.
+        let connection_id = match session {
+            LiveSession::Opened => crate::import::register_live_connection(
+                &bootstrap_conn,
+                connection_uri,
+                &components.mechanism,
+                components.identity.as_deref(),
+                connection_type,
+                &format!("Mounted database: {}", namespace),
             )
-        })? as i64;
+            .map_err(|e| {
+                Runtime::catalog(
+                    format!("Failed to register connection: {}", e),
+                    e.to_string(),
+                )
+            })? as i64,
+            LiveSession::SharedWith(id) => {
+                if !self.connection_map.contains_key(&id) {
+                    return Err(Internal::invariant(
+                        "system::register_external_connection",
+                        format!("namespace '{namespace}' binds to connection {id}, which this host does not route to"),
+                    ));
+                }
+                id
+            }
+        };
 
         // Introspect the connection to discover entities
         let entities = components.introspector.introspect_entities().map_err(|e| {
@@ -731,16 +827,17 @@ impl DelightQLSystem {
         // in-memory maps, so catalog and maps can never disagree.
         txn.commit()?;
 
-        // Drop bootstrap lock before mutating self's maps
-        drop(bootstrap_conn);
-
-        // Store connection and schema in routing maps
-        self.connection_map
-            .insert(connection_id, components.connection);
-        self.schema_map.insert(connection_id, components.schema);
-        self.introspector_map
-            .insert(connection_id, components.introspector);
-        self.journal_external_connection(connection_id);
+        // Route the session the registration opened. A shared session is
+        // already routed, and stays as its opener registered it: inserting
+        // here would repoint the id at another handle of the same child
+        // and replace the opener's schema and introspector.
+        if session == LiveSession::Opened {
+            self.connection_map
+                .insert(connection_id, components.connection);
+            self.introspector_map
+                .insert(connection_id, components.introspector);
+            self.journal_external_connection(connection_id);
+        }
 
         Ok((connection_id, entity_count))
     }
@@ -758,11 +855,11 @@ impl DelightQLSystem {
     /// per schema (`namespace::<schema>`), ALL on ONE connection.
     ///
     /// The factory's `create_tree` opens a single connection (one fatboy
-    /// child) and hands back one `ConnectionComponents` per schema, every
-    /// one carrying the SAME resource identity. `register_external_connection`
-    /// deduplicates the bootstrap `connection` row by identity, so every
-    /// sub-namespace lands on ONE `connection_id` (a cross-schema
-    /// `run!` is a single-connection, one-bracket plan). Returns the created
+    /// child) and hands back one `ConnectionComponents` per schema. The
+    /// first registration opens the route; every later one binds its
+    /// schema to that session (`LiveSession::SharedWith`), so every
+    /// sub-namespace lands on ONE `connection_id` (a cross-schema `run!`
+    /// is a single-connection, one-bracket plan). Returns the created
     /// sub-namespaces in enumeration order (for the receipt's JSON array).
     /// SQLite/siso targets refuse inside `create_tree`.
     pub fn mount_database_tree(&mut self, uri: &str, namespace: &str) -> Result<Vec<String>> {
@@ -798,13 +895,7 @@ impl DelightQLSystem {
             }));
         }
 
-        let mut created = Vec::with_capacity(per_schema.len());
-        for (schema, components) in per_schema {
-            let sub_ns = format!("{}::{}", namespace, schema);
-            self.register_external_connection(components, &sub_ns, uri)?;
-            created.push(sub_ns);
-        }
-        Ok(created)
+        self.bind_tree(per_schema, namespace, uri)
     }
 
     /// Bind a static database image under a host-chosen name, resolvable by
@@ -908,13 +999,11 @@ impl DelightQLSystem {
             return self.mount_database_from_static_bytes(binding_name, namespace);
         }
 
-        // If a ConnectionFactory is available and the path looks like a URI scheme,
-        // use the factory path (supports delightql-siso://, postgres://, etc.)
         let has_uri_scheme = db_path.contains("://");
         if has_uri_scheme {
             if let Some(factory) = self.connection_factory.as_ref() {
                 let components = factory.create(db_path)?;
-                self.register_external_connection(components, namespace, db_path)?;
+                self.register_external_connection(components, namespace, db_path, LiveSession::Opened)?;
                 return Ok(());
             } else {
                 return Err(DelightQLError::from(Runtime::General {
@@ -926,8 +1015,6 @@ impl DelightQLSystem {
 }));
             }
         }
-
-        // Plain file path: use the existing ATTACH DATABASE path (SQLite-to-SQLite optimization)
 
         // A relative path resolves against the base directory in force; there is
         // no fallback to the process directory.
@@ -941,7 +1028,8 @@ impl DelightQLSystem {
             return Err(DelightQLError::from(Runtime::General {
                 message: format!(
                     "mount!() failed: file '{}' does not exist. \
-                     Use create!() to make a new database.",
+                     mount!() attaches an existing database; to create a new \
+                     SQLite database there, use mount_new!() with the same arguments.",
                     db_path
                 ),
                 details: "File not found".to_string(),
@@ -969,7 +1057,7 @@ impl DelightQLSystem {
             if bytes_read >= 12 && &header[8..12] == b"DUCK" {
                 if let Some(factory) = self.connection_factory.as_ref() {
                     let components = factory.create(db_path)?;
-                    self.register_external_connection(components, namespace, db_path)?;
+                    self.register_external_connection(components, namespace, db_path, LiveSession::Opened)?;
                     return Ok(());
                 }
                 return Err(DelightQLError::from(Runtime::General {
@@ -985,8 +1073,7 @@ impl DelightQLSystem {
             // short file is not a
             // valid SQLite database and is rejected here — create intent
             // belongs to mount_new!, which materializes a valid header first.
-            // Pinned by new_test_suite/balls/ddl_bugs/bug_nullmount--02 and
-            // crates/delightql-cli/tests/mount_validation.rs.
+            // Pinned by crates/delightql-cli/tests/mount_validation.rs.
             if bytes_read < 16 || &header != b"SQLite format 3\0" {
                 return Err(DelightQLError::from(Runtime::General {
                     message: format!(
@@ -1063,7 +1150,7 @@ impl DelightQLSystem {
     ///
     /// `None` for anything unresolvable: a connection that cannot answer, a
     /// path that cannot be canonicalized, an in-memory or temp schema (empty
-    /// file). Not knowing means attaching, which is what happened before.
+    /// file). Not knowing means attaching.
     fn open_schema_for_file(&self, db_path: &str) -> Option<String> {
         let want = std::fs::canonicalize(db_path).ok()?;
         let guard = self.connection.lock().ok()?;
@@ -1090,20 +1177,14 @@ impl DelightQLSystem {
     ///   detaches the alias — a failed mount leaves nothing behind.
     /// - THE TAIL IS UNFORGETTABLE: connection → cartridge → entities →
     ///   namespace → activation → catalog wrappers → schema refresh happen
-    ///   here, so a new mount path cannot partially transcribe the recipe
-    ///   (the `m::(*)` bug class).
+    ///   here, so a new mount path cannot partially transcribe the recipe.
     fn mount_attach_class(
         &mut self,
         m: AttachClassMount<'_>,
         same_source: &dyn Fn(&str) -> bool,
         attach: &dyn Fn(&dyn DatabaseConnection, &str) -> Result<()>,
     ) -> Result<()> {
-        let bootstrap_conn = self.bootstrap_connection.lock().map_err(|e| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap database lock for mount",
-                format!("Connection was poisoned: {}", e),
-            )
-        })?;
+        let bootstrap_conn = &self.bootstrap_connection;
 
         // ── Authoritative idempotency (namespace.source_path) ──
         let existing: Option<(i32, Option<String>)> = match bootstrap_conn.query_row(
@@ -1125,7 +1206,6 @@ impl DelightQLSystem {
             Some((_, Some(ref existing_source))) if !existing_source.is_empty() => {
                 if same_source(existing_source) {
                     // Same resource (any spelling) — idempotent, skip.
-                    drop(bootstrap_conn);
                     return Ok(());
                 }
                 return Err(DelightQLError::from(Runtime::General {
@@ -1179,10 +1259,8 @@ impl DelightQLSystem {
             schema_alias, m.source_uri, m.namespace
         );
 
-        // The identity check and alias allocation are complete. Release the
-        // catalog lock before touching the target and before any explicit
-        // inverse may need to update session health.
-        drop(bootstrap_conn);
+        // The identity check and alias allocation are complete before the
+        // target is touched.
 
         // ── Attach, unless the connection already holds this resource. No
         // bootstrap writes have happened yet, so an attach failure needs no
@@ -1217,17 +1295,11 @@ impl DelightQLSystem {
             armed: m.existing_schema.is_none(),
         };
         let registration = (|| -> Result<()> {
-            let bootstrap_conn = self.bootstrap_connection.lock().map_err(|error| {
-                Runtime::poisoned(
-                    "Failed to acquire bootstrap database lock for mount registration",
-                    format!("Connection was poisoned: {error}"),
-                )
-            })?;
+            let bootstrap_conn = &self.bootstrap_connection;
             // A nestable savepoint, not BEGIN: mount! is liminal-eligible, so
             // this registration may run INSIDE the liminal-program savepoint
-            // (where a raw BEGIN is "cannot start a transaction within a
-            // transaction" — the semantic merge conflict between the mount
-            // reification and the program spine).
+            // (where a raw BEGIN cannot start a transaction within a
+            // transaction).
             if let Err(error) = bootstrap_conn.execute_batch("SAVEPOINT dql_mount_attach") {
                 return Err(Runtime::catalog(
                     "Failed to begin mount transaction",
@@ -1398,10 +1470,9 @@ impl DelightQLSystem {
                 return Err(e);
             }
             // A failed RELEASE rolls back via the savepoint's Drop. The
-            // explicit alias inverse runs after this closure releases the
-            // bootstrap lock, so cleanup failures can update session health.
+            // explicit alias inverse runs after this closure, so cleanup
+            // failures can update session health.
             transaction.commit("Failed to commit mount transaction")?;
-            drop(bootstrap_conn);
             Ok(())
         })();
         if let Err(error) = registration {
@@ -1413,12 +1484,6 @@ impl DelightQLSystem {
             return Err(self.mount_error_after_alias_rollback(&schema_alias, cleanup, error));
         }
         alias_guard.commit();
-
-        // Drop the bootstrap lock so sequential execution sees the mount,
-        // then point the schema provider at the refreshed metadata.
-        self.schema = Some(Box::new(
-            crate::bootstrap_schema::BootstrapBackedSchema::new(self.bootstrap_connection.clone()),
-        ));
 
         Ok(())
     }
@@ -1666,12 +1731,7 @@ impl DelightQLSystem {
             "unmounting",
             |message| crate::diagnostic::Directive::UnmountUncompensable { message }.into(),
         )?;
-        let bootstrap_conn = self.bootstrap_connection.lock().map_err(|e| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap database lock for unmount",
-                format!("Connection was poisoned: {}", e),
-            )
-        })?;
+        let bootstrap_conn = &self.bootstrap_connection;
 
         // 1. The namespace and every namespace under it: the scope the borrow
         //    and child judgments read.
@@ -1825,12 +1885,10 @@ impl DelightQLSystem {
         }
 
         unmount_txn.commit()?;
-        drop(bootstrap_conn);
 
         // Memory follows the committed catalog.
         for conn_id in connections_to_remove {
             self.connection_map.remove(&conn_id);
-            self.schema_map.remove(&conn_id);
             self.introspector_map.remove(&conn_id);
         }
 
@@ -1847,12 +1905,7 @@ impl DelightQLSystem {
         // SANCTIONED CATALOG WRITER: the store fence admits definition-table
         // writes only while this window is open.
         let _catalog_window = self.bootstrap_guard.catalog_window();
-        let bootstrap_conn = self.bootstrap_connection.lock().map_err(|e| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap database lock for refresh",
-                format!("Connection was poisoned: {}", e),
-            )
-        })?;
+        let bootstrap_conn = &self.bootstrap_connection;
 
         // 1. Validate namespace exists and is 'data' kind
         let (ns_id, kind): (i64, Option<String>) = bootstrap_conn
@@ -1876,8 +1929,9 @@ impl DelightQLSystem {
         // 2. Retrieve cartridge metadata for re-introspection
         // The mount's cartridge is the STORED link — authoritative even for a
         // valid-but-EMPTY image (a file image re-introspects to zero
-        // entities; a bytes image reaches the immutable refusal below). The
-        // old entity-join lookup and its source-match fallback are REPEALED.
+        // entities; a bytes image reaches the immutable refusal below).
+        // Identity is read from the stored link, never inferred from entity
+        // joins or source matching.
         let cartridge_meta: Option<(
             i64,
             Option<i64>,
@@ -1992,9 +2046,8 @@ impl DelightQLSystem {
                 // The read is LOUD: for an attach-class
                 // mount the alias is REQUIRED identity — a catalog error or a
                 // NULL is an internal consistency failure, never a silent
-                // fallback that would recreate the hub-introspection bug.
+                // fallback.
                 let Some(alias) = attach_alias.as_deref() else {
-                    let _ = bootstrap_conn.execute_batch("ROLLBACK");
                     return Err(DelightQLError::from(Runtime::General {
                         message: format!(
                             "Cannot refresh '{}': it has a mount cartridge but no recorded \
@@ -2091,10 +2144,9 @@ impl DelightQLSystem {
         } else {
             MountBinding::external(ns_id, cartridge_id as i64, connection_id, engine_schema)
         };
-        if let Err(e) = Self::record_mount_binding(&bootstrap_conn, &replacement) {
-            let _ = bootstrap_conn.execute_batch("ROLLBACK");
-            return Err(e);
-        }
+        // The refresh savepoint rolls back on drop. A plain ROLLBACK here
+        // would end the enclosing program's savepoint as well.
+        Self::record_mount_binding(&bootstrap_conn, &replacement)?;
 
         let entity_count = entities.len();
         if let Err(e) = crate::bootstrap::introspect::insert_discovered_entities(
@@ -2136,8 +2188,6 @@ impl DelightQLSystem {
         // 8. Commit
         transaction.commit("Failed to commit refresh transaction")?;
 
-        drop(bootstrap_conn);
-
         debug!(
             "refresh_namespace: Refreshed namespace '{}' with {} entities",
             namespace, entity_count
@@ -2156,7 +2206,7 @@ mod schema_mount_recording_tests {
     //! schema (and introspects it); a bare mount records unqualified policy and
     //! the creation target resolves the engine default downstream.
     use crate::creation_target::DurablePlacement;
-    use crate::system::ReadySystem;
+    use crate::system::{LiveSession, ReadySystem};
     use delightql_types::factory::ConnectionComponents;
     use delightql_types::introspect::{
         DatabaseIntrospector, DiscoveredAttribute, DiscoveredEntity,
@@ -2168,8 +2218,7 @@ mod schema_mount_recording_tests {
     /// Whether an entity named `name` is activated in the namespace `fq` —
     /// the catalog fact, read by identity.
     fn activated_in(system: &ReadySystem, fq: &str, name: &str) -> bool {
-        let conn = system.get_bootstrap_connection();
-        let guard = conn.lock().expect("bootstrap lock");
+        let guard = system.bootstrap_connection();
         guard
             .query_row(
                 "SELECT EXISTS (
@@ -2256,7 +2305,7 @@ mod schema_mount_recording_tests {
 
     /// The durable placement a creation target reads for a namespace.
     fn durable_placement(system: &ReadySystem, fq: &str) -> DurablePlacement {
-        let conn = system.bootstrap_connection.lock().unwrap();
+        let conn = &system.bootstrap_connection;
         crate::creation_target::DataTarget::read(
             &*conn,
             crate::definition_catalog::NamespaceKey::Fq(fq),
@@ -2276,7 +2325,7 @@ mod schema_mount_recording_tests {
     fn mount_records_the_engine_schema_and_the_target_reads_it() {
         let mut system = fresh_system();
         let (_conn_id, count) = system
-            .register_external_connection(pg_components(Some("reporting")), "rep", "mock://rep")
+            .register_external_connection(pg_components(Some("reporting")), "rep", "mock://rep", LiveSession::Opened)
             .expect("register the reporting-schema mount");
         assert_eq!(count, 1, "the schema's one entity is introspected");
         assert_eq!(
@@ -2299,7 +2348,7 @@ mod schema_mount_recording_tests {
     fn bare_postgres_mount_places_durable_objects_in_public() {
         let mut system = fresh_system();
         system
-            .register_external_connection(pg_components(None), "plain", "mock://plain")
+            .register_external_connection(pg_components(None), "plain", "mock://plain", LiveSession::Opened)
             .expect("register the bare mount");
         assert_eq!(
             durable_placement(&system, "plain"),
@@ -2321,11 +2370,11 @@ mod schema_mount_recording_tests {
                 pg_components(Some("reporting")),
                 "client::reporting",
                 "mock://nested-reporting",
+                LiveSession::Opened,
             )
             .expect("register a qualified external mount");
 
-        let bootstrap = system.get_bootstrap_connection();
-        let conn = bootstrap.lock().unwrap();
+        let conn = system.bootstrap_connection();
         let root_id: i32 = conn
             .query_row("SELECT id FROM namespace WHERE fq_name = '_'", [], |row| {
                 row.get(0)
@@ -2365,7 +2414,6 @@ mod schema_mount_recording_tests {
             )
             .unwrap();
         assert_eq!(wrapper_count, 2, "parent and leaf each have one wrapper");
-        drop(conn);
 
         let err = system
             .unconsult_namespace("client")
@@ -2383,6 +2431,7 @@ mod schema_mount_recording_tests {
                 shared_pg_components("a", "pg-system-id:tree", Arc::clone(&shared)),
                 "tree::a",
                 "mock://tree",
+                LiveSession::Opened,
             )
             .expect("mount first schema");
         let (same_connection_id, _) = system
@@ -2390,6 +2439,7 @@ mod schema_mount_recording_tests {
                 shared_pg_components("b", "pg-system-id:tree", Arc::clone(&shared)),
                 "tree::b",
                 "mock://tree",
+                LiveSession::SharedWith(connection_id),
             )
             .expect("mount second schema");
         assert_eq!(connection_id, same_connection_id);
@@ -2441,10 +2491,10 @@ mod schema_mount_recording_tests {
         };
 
         system
-            .register_external_connection(components, "failed", "mock://failed")
+            .register_external_connection(components, "failed", "mock://failed", LiveSession::Opened)
             .expect_err("the injected introspection failure must abort the mount");
 
-        let conn = system.bootstrap_connection.lock().unwrap();
+        let conn = &system.bootstrap_connection;
         let leftovers: i64 = conn
             .query_row(
                 "SELECT
@@ -2461,6 +2511,355 @@ mod schema_mount_recording_tests {
             leftovers, 0,
             "external mount failure must leave no catalog fragment"
         );
+        assert_eq!(
+            system.connection_map.len(),
+            1,
+            "a failed registration routes nothing: the primary alone"
+        );
+    }
+
+    /// Whether two handles are one live session (one allocation).
+    fn same_session(
+        a: &Arc<Mutex<dyn delightql_types::DatabaseConnection>>,
+        b: &Arc<Mutex<dyn delightql_types::DatabaseConnection>>,
+    ) -> bool {
+        std::ptr::addr_eq(Arc::as_ptr(a), Arc::as_ptr(b))
+    }
+
+    /// Two sessions reaching one resource are two connections: the second
+    /// gets its own id, and the first keeps the session it opened — the
+    /// temporary objects and transaction published under its namespaces
+    /// are not swapped away by a later mount.
+    #[test]
+    fn a_second_session_to_the_same_resource_is_its_own_connection() {
+        let mut system = fresh_system();
+        let first_session: Arc<Mutex<dyn delightql_types::DatabaseConnection>> =
+            Arc::new(Mutex::new(MockDatabaseConnection::new()));
+        let second_session: Arc<Mutex<dyn delightql_types::DatabaseConnection>> =
+            Arc::new(Mutex::new(MockDatabaseConnection::new()));
+        let (first, _) = system
+            .register_external_connection(
+                shared_pg_components("public", "pg-system-id:9/db:one", Arc::clone(&first_session)),
+                "one",
+                "mock://one",
+                LiveSession::Opened,
+            )
+            .expect("mount the first session");
+        let (second, _) = system
+            .register_external_connection(
+                shared_pg_components("s2", "pg-system-id:9/db:one", Arc::clone(&second_session)),
+                "one_again",
+                "mock://one#s2",
+                LiveSession::Opened,
+            )
+            .expect("mount a second session to the same database");
+        assert_ne!(first, second, "a second live session folded into the first's connection id");
+        assert!(
+            same_session(&system.get_connection(first).unwrap(), &first_session),
+            "the first connection id was repointed at the second session"
+        );
+        assert!(
+            same_session(&system.get_connection(second).unwrap(), &second_session),
+            "the second connection id routes to the session it opened"
+        );
+        let rows: i64 = {
+            let conn = &system.bootstrap_connection;
+            conn.query_row(
+                "SELECT count(*) FROM connection WHERE identity = 'pg-system-id:9/db:one'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(rows, 2, "each live session has a connection row recording the resource");
+    }
+
+    /// Another schema of a session already routed binds to that session's
+    /// id and leaves the route as its opener set it, even though the
+    /// factory hands each schema its own handle of the one child.
+    #[test]
+    fn a_shared_schema_binding_keeps_the_openers_route() {
+        let mut system = fresh_system();
+        let opener: Arc<Mutex<dyn delightql_types::DatabaseConnection>> =
+            Arc::new(Mutex::new(MockDatabaseConnection::new()));
+        let another_handle: Arc<Mutex<dyn delightql_types::DatabaseConnection>> =
+            Arc::new(Mutex::new(MockDatabaseConnection::new()));
+        let (id, _) = system
+            .register_external_connection(
+                shared_pg_components("a", "pg-system-id:tree", Arc::clone(&opener)),
+                "tree::a",
+                "mock://tree",
+                LiveSession::Opened,
+            )
+            .expect("open the session");
+        let (same, _) = system
+            .register_external_connection(
+                shared_pg_components("b", "pg-system-id:tree", another_handle),
+                "tree::b",
+                "mock://tree",
+                LiveSession::SharedWith(id),
+            )
+            .expect("bind another schema");
+        assert_eq!(id, same);
+        assert!(
+            same_session(&system.get_connection(id).unwrap(), &opener),
+            "a shared binding replaced the opener's session handle"
+        );
+        assert!(activated_in(&system, "tree::b", "in_b"));
+    }
+
+    /// A shared binding names a connection this host does not route to:
+    /// refused before any catalog write.
+    #[test]
+    fn a_shared_binding_to_an_unrouted_connection_refuses() {
+        let mut system = fresh_system();
+        let error = system
+            .register_external_connection(
+                pg_components(Some("b")),
+                "tree::b",
+                "mock://tree",
+                LiveSession::SharedWith(999),
+            )
+            .expect_err("no session is routed under 999");
+        assert!(error.to_string().contains("does not route to"), "{error}");
+        let conn = &system.bootstrap_connection;
+        let leftovers: i64 = conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM namespace WHERE fq_name LIKE 'tree%')
+                      + (SELECT count(*) FROM cartridge WHERE source_uri = 'mock://tree')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(leftovers, 0);
+    }
+
+    /// Mounting a namespace again from the same resource is idempotent and
+    /// keeps the session the namespace already stands on; the handle the
+    /// re-mount opened is discarded, never routed in its place.
+    #[test]
+    fn a_same_namespace_remount_keeps_the_live_session() {
+        let mut system = fresh_system();
+        let original: Arc<Mutex<dyn delightql_types::DatabaseConnection>> =
+            Arc::new(Mutex::new(MockDatabaseConnection::new()));
+        let (id, _) = system
+            .register_external_connection(
+                shared_pg_components("public", "pg-system-id:9/db:one", Arc::clone(&original)),
+                "one",
+                "mock://one",
+                LiveSession::Opened,
+            )
+            .expect("mount");
+        let (again, _) = system
+            .register_external_connection(
+                shared_pg_components("public", "pg-system-id:9/db:one", Arc::new(Mutex::new(MockDatabaseConnection::new()))),
+                "one",
+                "mock://one",
+                LiveSession::Opened,
+            )
+            .expect("re-mount the same namespace from the same resource");
+        assert_eq!(id, again);
+        assert!(same_session(&system.get_connection(id).unwrap(), &original));
+    }
+
+    /// Two live sessions reach one resource; a namespace mounted again
+    /// answers with the session ITS mount reaches, by the same spelling and
+    /// by another spelling of the same identity — never the other session.
+    #[test]
+    fn a_remount_recovers_the_namespaces_own_session_not_anothers() {
+        let mut system = fresh_system();
+        let first_session: Arc<Mutex<dyn delightql_types::DatabaseConnection>> =
+            Arc::new(Mutex::new(MockDatabaseConnection::new()));
+        let second_session: Arc<Mutex<dyn delightql_types::DatabaseConnection>> =
+            Arc::new(Mutex::new(MockDatabaseConnection::new()));
+        let (first, _) = system
+            .register_external_connection(
+                shared_pg_components("public", "pg-system-id:9/db:one", Arc::clone(&first_session)),
+                "a",
+                "mock://db",
+                LiveSession::Opened,
+            )
+            .expect("mount a");
+        let (second, _) = system
+            .register_external_connection(
+                shared_pg_components("public", "pg-system-id:9/db:one", Arc::clone(&second_session)),
+                "b",
+                "mock://db",
+                LiveSession::Opened,
+            )
+            .expect("mount b, a second session to the same resource");
+        assert_ne!(first, second);
+        // The resource's rows: the second session's row is the later one,
+        // which a resource-keyed recovery would or would not find first;
+        // the namespace's own binding is the only right answer.
+        for (namespace, expected, uri) in [
+            ("a", first, "mock://db"),
+            ("b", second, "mock://db"),
+            ("a", first, "mock://db-alt-spelling"),
+            ("b", second, "mock://db-alt-spelling"),
+        ] {
+            let (again, _) = system
+                .register_external_connection(
+                    shared_pg_components("public", "pg-system-id:9/db:one", Arc::new(Mutex::new(MockDatabaseConnection::new()))),
+                    namespace,
+                    uri,
+                    LiveSession::Opened,
+                )
+                .expect("re-mount");
+            assert_eq!(again, expected, "'{namespace}' re-mounted from '{uri}' answered another session's connection");
+        }
+        assert!(same_session(&system.get_connection(first).unwrap(), &first_session));
+        assert!(same_session(&system.get_connection(second).unwrap(), &second_session));
+    }
+
+    /// The per-schema components a tree factory hands over: one identity,
+    /// each schema its own handle of the one child.
+    fn tree_components(schemas: &[&str], identity: &str) -> Vec<(String, ConnectionComponents)> {
+        let child: Arc<Mutex<dyn delightql_types::DatabaseConnection>> =
+            Arc::new(Mutex::new(MockDatabaseConnection::new()));
+        schemas
+            .iter()
+            .map(|schema| (schema.to_string(), shared_pg_components(schema, identity, Arc::clone(&child))))
+            .collect()
+    }
+
+    /// Every member of a tree lands on one fresh session.
+    #[test]
+    fn a_tree_binds_every_schema_to_one_fresh_session() {
+        let mut system = fresh_system();
+        let created = system
+            .bind_tree(tree_components(&["aaa", "zzz"], "pg-system-id:tree"), "tree", "mock://tree")
+            .expect("bind the tree");
+        assert_eq!(created, vec!["tree::aaa".to_string(), "tree::zzz".to_string()]);
+        let conn = &system.bootstrap_connection;
+        let a = crate::system::DelightQLSystem::bound_namespace(&conn, "tree::aaa").unwrap().unwrap();
+        let z = crate::system::DelightQLSystem::bound_namespace(&conn, "tree::zzz").unwrap().unwrap();
+        assert_eq!(a.connection_id, z.connection_id, "a tree is one session");
+        assert!(activated_in(&system, "tree::zzz", "in_zzz"));
+    }
+
+    /// A tree mounted again from its resource is already mounted: the
+    /// bindings stand on the session that opened them and the fresh child
+    /// is discarded.
+    #[test]
+    fn a_fully_mounted_tree_remounts_idempotently() {
+        let mut system = fresh_system();
+        system
+            .bind_tree(tree_components(&["aaa", "zzz"], "pg-system-id:tree"), "tree", "mock://tree")
+            .expect("bind the tree");
+        let opener = {
+            let conn = &system.bootstrap_connection;
+            crate::system::DelightQLSystem::bound_namespace(&conn, "tree::aaa").unwrap().unwrap().connection_id
+        };
+        let live_before = system.get_connection(opener).unwrap();
+        let again = system
+            .bind_tree(tree_components(&["aaa", "zzz"], "pg-system-id:tree"), "tree", "mock://tree-alt-spelling")
+            .expect("the same tree again, by another spelling of its identity");
+        assert_eq!(again, vec!["tree::aaa".to_string(), "tree::zzz".to_string()]);
+        let conn = &system.bootstrap_connection;
+        for member in ["tree::aaa", "tree::zzz"] {
+            let bound = crate::system::DelightQLSystem::bound_namespace(&conn, member).unwrap().unwrap();
+            assert_eq!(bound.connection_id, opener, "{member} moved to another session");
+        }
+        assert!(same_session(&system.get_connection(opener).unwrap(), &live_before));
+        assert_eq!(system.connection_map.len(), 2, "the primary and the one tree session; no second child routed");
+    }
+
+    /// A tree one of whose members is already mounted — on a session the
+    /// factory's fresh child is not — refuses before binding anything, even
+    /// when another session already reaches the same resource.
+    #[test]
+    fn a_partly_mounted_tree_refuses_before_binding() {
+        let mut system = fresh_system();
+        let other: Arc<Mutex<dyn delightql_types::DatabaseConnection>> =
+            Arc::new(Mutex::new(MockDatabaseConnection::new()));
+        let (other_id, _) = system
+            .register_external_connection(
+                shared_pg_components("public", "pg-system-id:tree", Arc::clone(&other)),
+                "other",
+                "mock://tree",
+                LiveSession::Opened,
+            )
+            .expect("the whole database mounted as `other`");
+        let member: Arc<Mutex<dyn delightql_types::DatabaseConnection>> =
+            Arc::new(Mutex::new(MockDatabaseConnection::new()));
+        let (member_id, _) = system
+            .register_external_connection(
+                shared_pg_components("aaa", "pg-system-id:tree", Arc::clone(&member)),
+                "tree::aaa",
+                "mock://tree#aaa",
+                LiveSession::Opened,
+            )
+            .expect("one schema mounted as a tree member");
+        assert_ne!(other_id, member_id);
+        let error = system
+            .bind_tree(tree_components(&["aaa", "zzz"], "pg-system-id:tree"), "tree", "mock://tree")
+            .expect_err("a partly mounted tree");
+        let message = error.to_string();
+        assert!(message.contains("tree::aaa") && message.contains("already"), "{message}");
+        let conn = &system.bootstrap_connection;
+        assert!(
+            crate::system::DelightQLSystem::bound_namespace(&conn, "tree::zzz").unwrap().is_none(),
+            "the refusal published a binding"
+        );
+        let aaa = crate::system::DelightQLSystem::bound_namespace(&conn, "tree::aaa").unwrap().unwrap();
+        assert_eq!(aaa.connection_id, member_id, "the existing member left its session");
+        assert_eq!(system.connection_map.len(), 3, "the primary, `other`, and the member: no third child routed");
+        assert!(same_session(&system.get_connection(other_id).unwrap(), &other));
+        assert!(same_session(&system.get_connection(member_id).unwrap(), &member));
+    }
+
+    /// The dialect of a selected connection fails closed: a session this
+    /// host routes to answers from its catalog row; a missing id, a row
+    /// without a route, and a transport the catalog does not declare are
+    /// errors, never SQLite and never the primary's dialect.
+    #[test]
+    fn a_selected_connections_dialect_fails_closed() {
+        use crate::pipeline::generator::SqlDialect;
+        let mut system = fresh_system();
+        assert_eq!(system.dialect_of_connection(1).unwrap(), SqlDialect::SQLite, "the runtime database");
+        assert_eq!(system.primary_dialect().unwrap(), SqlDialect::SQLite, "the primary, selected as the default");
+        let (pg, _) = system
+            .register_external_connection(pg_components(None), "pg", "mock://pg", LiveSession::Opened)
+            .expect("mount a postgres session");
+        assert_eq!(system.dialect_of_connection(pg).unwrap(), SqlDialect::PostgreSQL);
+
+        let missing = system.dialect_of_connection(999).expect_err("no such connection");
+        assert!(missing.to_string().contains("not a session this host routes to"), "{missing}");
+
+        // A catalog row this host does not route to (an attached schema's
+        // row is one such): a row is not a route.
+        let unrouted: i64 = {
+            let conn = &system.bootstrap_connection;
+            conn.execute(
+                "INSERT INTO connection (resource_uri, mechanism, identity, connection_type, description)
+                 VALUES ('side.sqlite', 'attach', NULL, 1, 'attached')",
+                [],
+            )
+            .unwrap();
+            conn.last_insert_rowid()
+        };
+        let error = system.dialect_of_connection(unrouted).expect_err("a row without a route");
+        assert!(error.to_string().contains("not a session this host routes to"), "{error}");
+
+        // A routed session whose row names a transport the catalog does not
+        // declare (written past the catalog's own key check, as a corrupt
+        // or future catalog would hold it).
+        {
+            let conn = &system.bootstrap_connection;
+            conn.execute("PRAGMA foreign_keys = OFF", []).unwrap();
+            conn.execute("UPDATE connection SET connection_type = 42 WHERE id = ?1", [pg]).unwrap();
+        }
+        let error = system.dialect_of_connection(pg).expect_err("an undeclared transport");
+        assert!(error.to_string().contains("not one the catalog declares"), "{error}");
+
+        // A routed session whose row the catalog lost.
+        {
+            let conn = &system.bootstrap_connection;
+            conn.execute("DELETE FROM connection WHERE id = ?1", [pg]).unwrap();
+        }
+        let error = system.dialect_of_connection(pg).expect_err("a missing row");
+        assert!(error.to_string().contains("no row for connection"), "{error}");
     }
 }
 
@@ -2571,9 +2970,9 @@ mod detach_guard_tests {
 
 #[cfg(test)]
 mod mount_new_database_tests {
-    //! `mount_new!` (EFFECT-ALGEBRA §6): PROVISION a fresh, valid, empty SQLite
+    //! `mount_new!`: PROVISION a fresh, valid, empty SQLite
     //! database and bind it — the create-intent counterpart of `mount!`. These
-    //! pin the three new behaviors (materialization, clobber refusal, v1
+    //! pin the three behaviors (materialization, clobber refusal, v1
     //! SQLite-only scope) + reserved-name inheritance. The end-to-end
     //! round-trip (mount_new! then mount! the same file, with a real read-back)
     //! is the CLI `mount_new_roundtrip` integration test.
@@ -2636,8 +3035,7 @@ mod mount_new_database_tests {
         );
 
         // The namespace is registered and reachable: enlist_namespace requires
-        // the namespace to exist (the enlisted-guard-classification test's
-        // proof-of-registration pattern). The CLI round-trip test proves an
+        // the namespace to exist. The CLI round-trip test proves an
         // in-session read end-to-end.
         system
             .enlist_namespace("freshns")
@@ -2738,7 +3136,7 @@ mod mount_new_database_tests {
         );
     }
 
-    /// Reserved-name refusal is inherited from mount_database: a `_`-prefixed
+    /// Reserved-name refusal is inherited from mount_database: a `sys`-prefixed
     /// target is refused BEFORE any file is materialized.
     #[test]
     fn mount_new_inherits_the_reserved_name_refusal() {
@@ -2747,7 +3145,7 @@ mod mount_new_database_tests {
 
         let mut system = fresh_system();
         let err = system
-            .mount_new_database(path.to_str().unwrap(), "_secret")
+            .mount_new_database(path.to_str().unwrap(), "sysinfo")
             .expect_err("mount_new! must refuse a reserved namespace");
         assert!(
             format!("{err}").contains("reserved"),

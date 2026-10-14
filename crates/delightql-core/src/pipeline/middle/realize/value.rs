@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! B11: values and truths. Every equality class, grade and sigma identity
+//! Values and truths. Every equality class, grade and sigma identity
 //! is the core's; this file only spells them.
 
 use super::frame::{Enclosing, Env, Key, Private};
@@ -156,6 +156,17 @@ impl Realizer<'_, '_> {
                     right: Box::new(grouped(right)),
                 })
             }
+            // DECISION(spelling): the target's own unary minus. PostgreSQL
+            // and DuckDB keep the operand's type and signed zero under it
+            // where `0 - x` changes them; SQLite folds the sign into a
+            // literal operand and evaluates any other as `0 - x`. The
+            // generator spaces the sign off its operand, and an operand that
+            // is an operation is parenthesized, so no sign meets another as
+            // a comment.
+            ExprKind::Negate(e) => Ok(SqlExpr::Unary {
+                op: UnaryOperator::Minus,
+                expr: Box::new(grouped(self.value(*e, at)?)),
+            }),
             ExprKind::Case {
                 anchor,
                 arms,

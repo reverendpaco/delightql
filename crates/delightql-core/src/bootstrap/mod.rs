@@ -27,13 +27,12 @@ use rusqlite::{params, Connection};
 
 /// Embedded SQL schema DDL
 ///
-/// Contains all CREATE TABLE and CREATE VIEW statements for the bootstrap metadata system.
+/// Contains all CREATE TABLE statements for the bootstrap metadata system.
 /// Includes:
 /// - Reference tables: entity_type_enum, source_type_enum, language
 /// - Cartridge tables: cartridge
-/// - Entity tables: entity, referenced_entity, entity_attribute, entity_resolution
+/// - Entity tables: entity, referenced_entity, entity_attribute
 /// - Namespace tables: namespace, activated_entity, enlisted_entity, enlisted_namespace
-/// - Views: GroundedEntity, ExternalNamespaces
 pub const BOOTSTRAP_SCHEMA: &str = include_str!("../../bootstrap/schema.sql");
 
 /// Seed enum tables from Rust enum definitions
@@ -113,11 +112,8 @@ fn seed_enum_tables(conn: &Connection) -> Result<()> {
 
 /// Initialize the _bootstrap in-memory database
 ///
-/// This function:
-/// 1. Creates all metadata tables and views (BOOTSTRAP_SCHEMA)
-/// 2. Inserts seed data for reference tables (programmatically from Rust enums)
-///
-/// These steps are NON-REUSABLE (run once per session).
+/// Runs once per native system, to build the pristine world; every reset
+/// instantiates that image.
 /// Cartridge installation, namespace creation, and entity activation
 /// use the reusable cartridge/namespace logic and are NOT implemented here.
 ///
@@ -422,19 +418,18 @@ mod tests {
 // ---------------------------------------------------------------------------
 // Session-scoped tables
 //
-// The verdict tables a compilation writes into: assertions, dangers and
-// errors. Their definitions and canonical defaults are part of the pristine
-// world; their rows are session state and exist only in one instance.
+// The ledgers a session writes into: its assertion verdicts and its
+// findings. Their definitions are part of the pristine world; their rows are
+// session state and exist only in one instance.
 // ---------------------------------------------------------------------------
 
-/// Create the assertions table on the bootstrap connection.
-///
-/// This table records assertion verdicts for querying via sys.assertions(*).
-pub fn setup_assertions_table_on_bootstrap(
+/// Create the assertion table on the bootstrap connection: one row per
+/// assertion verdict, published as `sys::execution.assertion`.
+pub fn setup_assertion_table_on_bootstrap(
     conn: &rusqlite::Connection,
 ) -> crate::error::Result<()> {
     conn.execute(
-        "CREATE TABLE IF NOT EXISTS assertions (
+        "CREATE TABLE IF NOT EXISTS assertion (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT,
             source_file TEXT,
@@ -448,60 +443,10 @@ pub fn setup_assertions_table_on_bootstrap(
     )
     .map_err(|e| {
         Runtime::catalog(
-            "Failed to create assertions table on bootstrap",
+            "Failed to create the assertion table on bootstrap",
             e.to_string(),
         )
     })?;
-
-    Ok(())
-}
-
-/// Create the danger gates table on the bootstrap connection.
-///
-/// This table records the current state of each danger gate for querying via sys.danger(*).
-/// Seeded with known defaults (all OFF) at session start.
-pub fn setup_danger_table_on_bootstrap(conn: &rusqlite::Connection) -> crate::error::Result<()> {
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS danger (
-            uri TEXT PRIMARY KEY,
-            state TEXT NOT NULL,
-            cli_overridable INTEGER NOT NULL DEFAULT 1,
-            description TEXT
-        )",
-        [],
-    )
-    .map_err(|e| Runtime::catalog("Failed to create danger table on bootstrap", e.to_string()))?;
-
-    // Seed default rows for all known danger URIs
-    let defaults = [
-        (
-            "delightql-danger://cardinality/cartesian",
-            "OFF",
-            true,
-            "Unrestricted cartesian product",
-        ),
-        (
-            "delightql-danger://termination/unbounded",
-            "OFF",
-            true,
-            "Unbounded recursive query",
-        ),
-        (
-            "delightql-danger://semantics/min_multiplicity",
-            "OFF",
-            false,
-            "True INTERSECT ALL via ROW_NUMBER (min-multiplicity)",
-        ),
-    ];
-    for (uri, state, cli_overridable, description) in &defaults {
-        conn.execute(
-            "INSERT OR IGNORE INTO danger (uri, state, cli_overridable, description) VALUES (?1, ?2, ?3, ?4)",
-            rusqlite::params![uri, state, *cli_overridable as i32, description],
-        )
-        .map_err(|e| {
-            Runtime::catalog(format!("Failed to seed danger row '{}': {}", uri, e), e.to_string())
-        })?;
-    }
 
     Ok(())
 }

@@ -63,6 +63,7 @@ pub use unmount::UnmountPredicate;
 
 use super::{BinCartridge, BinCartridgeMetadata, BinEntity};
 use crate::enums::Language;
+use crate::system::{DirectiveReceipt, ReceiptInterior};
 use crate::pipeline::asts::unresolved::*;
 use std::sync::Arc;
 
@@ -108,17 +109,13 @@ pub(crate) fn descriptor_receipt_schema(bare_name: &str) -> Vec<(String, String)
         .receipt_columns()
 }
 
-/// Build a directive's CORE receipt FROM its descriptor (slice
-/// 2): the echo column NAMES come from the descriptor's declared
+/// Build a directive's CORE receipt FROM its descriptor: the echo
+/// column NAMES come from the descriptor's declared
 /// `receipt_echoes`; the caller supplies only the VALUES, in ledger
 /// order. An arity mismatch is an internal invariant violation — the
 /// entity and its descriptor disagree — and panics rather than shipping
 /// a receipt the declared heading disowns.
-pub(crate) fn descriptor_core_receipt(
-    bare_name: &str,
-    values: &[Option<String>],
-    alias: Option<String>,
-) -> GroundForm {
+pub(crate) fn descriptor_core_receipt(bare_name: &str, values: &[Option<String>]) -> DirectiveReceipt {
     let desc = crate::pipeline::asts::effects::descriptor(bare_name)
         .unwrap_or_else(|| panic!("no directive descriptor for '{bare_name}'"));
     assert_eq!(
@@ -126,20 +123,44 @@ pub(crate) fn descriptor_core_receipt(
         values.len(),
         "'{bare_name}!': echo values disagree with the descriptor's declared echoes"
     );
-    let echoes: Vec<(&str, Option<String>)> = desc
-        .receipt_echoes
-        .iter()
-        .zip(values)
-        .map(|(e, v)| (e.name, v.clone()))
-        .collect();
-    core_receipt_result(&format!("{bare_name}!"), &echoes, alias)
+    DirectiveReceipt {
+        operation: format!("{bare_name}!"),
+        echoes: desc.receipt_echoes.iter().zip(values).map(|(e, v)| (e.name.to_string(), v.clone())).collect(),
+        interiors: Vec::new(),
+    }
 }
 
-/// A CORE receipt with flat scalar echoes (EFFECT-ALGEBRA §3): one row —
+/// A receipt as the prompt reads it: the relation its row is, under the
+/// authored `alias` when the call names one.
+pub(crate) fn receipt_form(receipt: &DirectiveReceipt, alias: Option<String>) -> GroundForm {
+    let echoes: Vec<(&str, Option<String>)> = receipt.echoes.iter().map(|(n, v)| (n.as_str(), v.clone())).collect();
+    if receipt.interiors.is_empty() {
+        return core_receipt_result(&receipt.operation, &echoes, alias);
+    }
+    let headings: Vec<Vec<&str>> =
+        receipt.interiors.iter().map(|i| i.heading.iter().map(String::as_str).collect()).collect();
+    let interiors: Vec<(&str, &[&str], &[Vec<Option<String>>])> = receipt
+        .interiors
+        .iter()
+        .zip(&headings)
+        .map(|(i, heading)| (i.column.as_str(), heading.as_slice(), i.rows.as_slice()))
+        .collect();
+    receipt_with_interiors(&receipt.operation, &echoes, &interiors, alias)
+}
+
+/// One interior addition from its heading and rows.
+fn interior(column: &str, heading: &[&str], rows: &[Vec<Option<String>>]) -> ReceiptInterior {
+    ReceiptInterior {
+        column: column.to_string(),
+        heading: heading.iter().map(|h| h.to_string()).collect(),
+        rows: rows.to_vec(),
+    }
+}
+
+/// A CORE receipt with flat scalar echoes: one row —
 /// `(success, operation, <declared echo columns>)`. The echoes are the
-/// directive's §8 additions; an optional echo is present with NULL.
-/// Reach it through `descriptor_core_receipt` — direct calls re-state
-/// echo names the descriptor already declares.
+/// directive's declared additions; an optional echo is present with NULL.
+/// Reached through `receipt_form`.
 fn core_receipt_result(
     operation: &str,
     echoes: &[(&str, Option<String>)],
@@ -178,35 +199,25 @@ fn core_receipt_result(
     })
 }
 
-/// A receipt with interior DECLARED ADDITIONS (EFFECT-ALGEBRA §3):
-/// one row `(success, operation, input, returned)`
-/// where `input` is the faithful interior echo of the lifted argument
-/// table and `returned` carries the directive's produced result.
-///
-/// The receipt is CONSTRUCTED through the ordinary operators — two
-/// packagings (`~> {*} as input` / `as returned`, each holding every row
-/// supplied) joined, widened with the guaranteed core, reordered — so the
-/// resolver derives the interior schemas and drill/narrow/brace release
-/// work with no receipt-special machinery.
-/// The whole construction is wrapped in an inner relation so it splices
-/// wherever a Relation sits.
+/// A receipt carrying `input` and `returned` interiors: one row
+/// `(success, operation, input, returned)` where `input` is the faithful
+/// interior echo of the lifted argument table and `returned` carries the
+/// directive's produced result.
 pub(crate) fn interior_receipt_result(
     operation: &str,
     input_heading: &[&str],
     input_rows: &[Vec<Option<String>>],
     returned_heading: &[&str],
     returned_rows: &[Vec<Option<String>>],
-    alias: Option<String>,
-) -> GroundForm {
-    receipt_with_interiors(
-        operation,
-        &[],
-        &[
-            ("input", input_heading, input_rows),
-            ("returned", returned_heading, returned_rows),
+) -> DirectiveReceipt {
+    DirectiveReceipt {
+        operation: operation.to_string(),
+        echoes: Vec::new(),
+        interiors: vec![
+            interior("input", input_heading, input_rows),
+            interior("returned", returned_heading, returned_rows),
         ],
-        alias,
-    )
+    }
 }
 
 /// A descriptor-driven receipt with flat echoes AND a `returned`
@@ -220,8 +231,7 @@ pub(crate) fn descriptor_tree_receipt(
     echo_values: &[Option<String>],
     returned_heading: &[&str],
     returned_rows: &[Vec<Option<String>>],
-    alias: Option<String>,
-) -> GroundForm {
+) -> DirectiveReceipt {
     let desc = crate::pipeline::asts::effects::descriptor(bare_name)
         .unwrap_or_else(|| panic!("no directive descriptor for '{bare_name}'"));
     assert!(
@@ -233,37 +243,35 @@ pub(crate) fn descriptor_tree_receipt(
         echo_values.len(),
         "'{bare_name}!': echo values disagree with the descriptor's declared echoes"
     );
-    let echoes: Vec<(&str, Option<String>)> = desc
-        .receipt_echoes
-        .iter()
-        .zip(echo_values)
-        .map(|(e, v)| (e.name, v.clone()))
-        .collect();
-    receipt_with_interiors(
-        &format!("{bare_name}!"),
-        &echoes,
-        &[("returned", returned_heading, returned_rows)],
-        alias,
-    )
+    DirectiveReceipt {
+        operation: format!("{bare_name}!"),
+        echoes: desc.receipt_echoes.iter().zip(echo_values).map(|(e, v)| (e.name.to_string(), v.clone())).collect(),
+        interiors: vec![interior("returned", returned_heading, returned_rows)],
+    }
 }
 
 /// A receipt whose only declared addition is the interior `input` echo
-/// (EFFECT-ALGEBRA §3): `(success, operation, input)` — the shape of a
+/// `(success, operation, input)` — the shape of a
 /// payload-free directive that takes a lifted argument relation (doc!).
 pub(crate) fn input_receipt_result(
     operation: &str,
     input_heading: &[&str],
     input_rows: &[Vec<Option<String>>],
-    alias: Option<String>,
-) -> GroundForm {
-    receipt_with_interiors(
-        operation,
-        &[],
-        &[("input", input_heading, input_rows)],
-        alias,
-    )
+) -> DirectiveReceipt {
+    DirectiveReceipt {
+        operation: operation.to_string(),
+        echoes: Vec::new(),
+        interiors: vec![interior("input", input_heading, input_rows)],
+    }
 }
 
+/// The receipt is CONSTRUCTED through the ordinary operators — one
+/// packaging per declared interior (`~> {*} as input` / `as returned`,
+/// each holding every row supplied) joined, widened with the guaranteed
+/// core, reordered — so the resolver derives the interior schemas and
+/// drill/narrow/brace release work with no receipt-special machinery.
+/// The whole construction is wrapped in an inner relation so it splices
+/// wherever a Relation sits.
 fn receipt_with_interiors(
     operation: &str,
     echoes: &[(&str, Option<String>)],
@@ -574,8 +582,8 @@ mod descriptor_agreement {
     fn construction_runs_the_agreement_fences() {
         // entities() asserts entity/descriptor agreement at construction —
         // name, type, arity, parameter names/optionality, output schema —
-        // so building the cartridge IS the check the old welding tests ran,
-        // in every run rather than in one test.
+        // so building the cartridge IS the check, in every run rather than
+        // in one test.
         let built = PreludeCartridge.entities();
         let directive_entities = built
             .iter()
@@ -611,10 +619,8 @@ mod descriptor_agreement {
 
     #[test]
     fn interior_additions_are_declared_where_shipped() {
-        // The slice's motivating exhibit: consult!'s descriptor used to
-        // say ReceiptPayload::None while the entity shipped `returned` —
-        // a stale annotation beside the authority. Now the descriptor
-        // DECLARES both interior additions where the entities ship them.
+        // consult!'s descriptor declares both interior additions where
+        // the entity ships them.
         use crate::pipeline::asts::effects::{descriptor, ReceiptPayload};
         let consult = descriptor("consult").unwrap();
         assert_eq!(consult.receipt_input_echo, &["path", "namespace"]);
@@ -634,7 +640,7 @@ mod descriptor_agreement {
             .is_some());
         // ...unqualified visibility refuses (sys::execution is not universal)...
         assert!(registry.lookup_entity("compile").is_none());
-        // ...and the historical single-string bypass is dead.
+        // ...and a single-string sys::execution.compile name is not resolvable.
         assert!(registry.lookup_entity("sys::execution.compile").is_none());
         // The prelude namespace does NOT own compile.
         assert!(registry
@@ -654,7 +660,7 @@ mod receipt_name_policy {
 
     #[test]
     fn generated_receipts_are_isolated_and_only_authored_aliases_are_public() {
-        let generated = descriptor_core_receipt("alias", &[None, None], None);
+        let generated = receipt_form(&descriptor_core_receipt("alias", &[None, None]), None);
         let GroundForm::Literal(generated) = generated else {
             panic!("a core receipt must be an anonymous relation literal");
         };
@@ -665,7 +671,7 @@ mod receipt_name_policy {
         assert!(renamed.has_authored_name());
         assert!(renamed.table().is_none());
 
-        let authored = descriptor_core_receipt("alias", &[None, None], Some("alias".to_string()));
+        let authored = receipt_form(&descriptor_core_receipt("alias", &[None, None]), Some("alias".to_string()));
         let GroundForm::Literal(authored) = authored else {
             panic!("an authored receipt must be an anonymous relation literal");
         };

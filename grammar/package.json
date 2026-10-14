@@ -1,0 +1,14 @@
+{
+  "name": "tree-sitter-delightql",
+  "version": "0.1.0",
+  "description": "The consolidated DelightQL Tree-sitter language",
+  "license": "Apache-2.0",
+  "private": true,
+  "main": "grammar.js",
+  "files": [
+    "grammar.js",
+    "tokens.js",
+    "tree-sitter.json",
+    "queries"
+  ]
+}

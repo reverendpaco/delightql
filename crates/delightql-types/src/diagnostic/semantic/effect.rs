@@ -45,11 +45,6 @@ pub enum Effect {
     #[error(transparent)]
     Ddl(EffectDdl),
 
-    /// A directive parameter received an argument that carries no value.
-    #[leaf("directive/valueless_argument", class = Syntax, summary = "A directive argument carries no value.")]
-    #[error("Validation error: {message}")]
-    DirectiveValuelessArgument { message: String },
-
     /// A DML effect's target designator does not name a mutable relation
     /// in the effect's world.
     #[leaf("dml/target_designator", class = Syntax, summary = "A DML effect's target designator is not a mutable relation.")]
@@ -95,17 +90,6 @@ pub enum Effect {
     #[leaf("position", class = Syntax, summary = "An effect stood in a relational position.")]
     #[error("Validation error: {message}")]
     Position { message: String },
-
-    /// A predicate form the effect transformer cannot lower.
-    #[leaf("predicate/unsupported", class = Syntax, summary = "A predicate form has no effect lowering.")]
-    #[error("Validation error: {message}")]
-    PredicateUnsupported { message: String },
-
-    /// The directive's realization (syntax terminal, entity, bin) does not
-    /// admit the context it was invoked in.
-    #[leaf("realization/context", class = Syntax, summary = "A directive's realization does not admit this context.")]
-    #[error("Validation error: {message}")]
-    RealizationContext { message: String },
 
     /// Effect rules: their parameters, purity, ending, and recursion.
     #[family("rule", summary = "An effect rule is ill-declared.")]
@@ -165,9 +149,9 @@ pub enum EffectBin {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Taxon)]
 #[taxon(lineage(DelightQLError::Semantic, Semantic::Effect, Effect::Body))]
 pub enum EffectBody {
-    /// run! consults and cannot execute inside a compiled effect body
-    /// (EFFECT-ALGEBRA R9): consult before the run, then demand with
-    /// run_namespace!.
+    /// `run!` consults a file and cannot run inside a compiled effect body.
+    /// Consult the file before the run, then demand it with
+    /// `run_namespace!`.
     #[leaf("run", class = Syntax, summary = "run! stood inside a compiled effect body.")]
     #[error("Validation error: {message}")]
     Run { message: String },
@@ -266,12 +250,6 @@ pub enum EffectPipe {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Taxon)]
 #[taxon(lineage(DelightQLError::Semantic, Semantic::Effect, Effect::Plan))]
 pub enum EffectPlan {
-    /// One plan runs in one transaction on one connection; its steps route
-    /// to more than one.
-    #[leaf("cross_connection", class = Syntax, summary = "An effect plan spans connections.")]
-    #[error("Validation error: {message}")]
-    CrossConnection { message: String },
-
     /// The routed engine cannot run this plan's shape.
     #[leaf("engine_unsupported", class = Syntax, summary = "The engine cannot run this effect plan.")]
     #[error("Validation error: {message}")]
@@ -282,12 +260,6 @@ pub enum EffectPlan {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Taxon)]
 #[taxon(lineage(DelightQLError::Semantic, Semantic::Effect, Effect::Rule))]
 pub enum EffectRule {
-    /// An effect rule's arguments do not match its declared parameters in
-    /// kind.
-    #[leaf("arguments", class = Syntax, summary = "An effect rule's arguments do not match its parameters.")]
-    #[error("Validation error: {message}")]
-    Arguments { message: String },
-
     /// An effect rule must end in a terminal or a demanded effect; this
     /// one ends in a relation nothing demands.
     #[leaf("ending", class = Syntax, summary = "An effect rule does not end in an effect.")]
@@ -317,14 +289,14 @@ pub enum EffectRun {
 
     /// The namespace a run demands declares no `main!` (or the named
     /// effect rule) to demand: consult a file that defines it into the
-    /// namespace first (EFFECT-ALGEBRA F3).
+    /// namespace first.
     #[leaf("no_main", class = Syntax, summary = "The demanded namespace has no main! to run.")]
     #[error("Validation error: {message}")]
     NoMain { message: String },
 
     /// A run receipt's heading is (success, operation, <echo>, returned) —
     /// the binding list is exact-arity; glob access `(*)` dumps the payload
-    /// instead (EFFECT-ALGEBRA F5).
+    /// instead.
     #[leaf("receipt_access", class = Syntax, summary = "A run receipt was accessed with the wrong arity.")]
     #[error("Validation error: {message}")]
     ReceiptAccess { message: String },

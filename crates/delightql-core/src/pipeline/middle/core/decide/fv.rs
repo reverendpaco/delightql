@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! Free variables (W5 #3): a node's free binders are its children's, less
+//! Free variables: a node's free binders are its children's, less
 //! the binders the node itself introduces.
 
 use crate::pipeline::middle::core::ids::BinderId;

@@ -148,7 +148,6 @@ spine:
         - ddl/entity-types/functions/rule-function.md
         - ddl/entity-types/functions/higher-order-functions.md
         - ddl/entity-types/functions/context-aware-functions.md
-        - ddl/entity-types/functions/fact-form.md
       - ddl/namespaces.md
       - ddl/inline-ddl.md
   - dml/_index.md:

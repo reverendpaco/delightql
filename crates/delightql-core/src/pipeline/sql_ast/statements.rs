@@ -99,7 +99,7 @@ impl SqlStatement {
 /// rediscovers by walking and re-deciding what the spine meant.
 ///
 /// `Fixpoint`'s payload is unwritable outside the binding authority and its
-/// ONE producer is `CteBinding::into_sql`, which carries a decided body's
+/// ONE producer is `SqlFixpoint::from_parts`, which carries a decided body's
 /// variant across unchanged and names its scope from the binding's own
 /// subject. So an ordinary body cannot be made recursive here, and one
 /// fixpoint can be given neither another's parts nor another's scope.

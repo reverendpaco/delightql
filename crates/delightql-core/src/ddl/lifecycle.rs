@@ -16,7 +16,7 @@
 //!   whole obligation.
 //! - As proofs for the reload and materialization side, bound to the
 //!   catalog they were judged in. [`Catalog`] is that catalog: the
-//!   bootstrap connection locked under a shared borrow of the system, so
+//!   bootstrap connection borrowed under a shared borrow of the system, so
 //!   every lifecycle mutation (`imprint!`, `consult!`, `unconsult!`,
 //!   `ground!` — all `&mut` on the system) is excluded by the borrow
 //!   checker for as long as any proof lives. [`LiveNamespace`] witnesses a
@@ -26,12 +26,11 @@
 //!   they make goes to the catalog they hold. The archival step (`consume_source_to_blueprint`) accepts
 //!   only an `ImprintSource` and writes through it. The manifest reader
 //!   (`ManifestRows::read`) queries the companions through the whole
-//!   system, so it holds no lock across its queries: it admits the library
-//!   as a `LiveNamespace` before listing them, under the same shared borrow
-//!   of the system that excludes every lifecycle mutation while it reads.
-//!   A proof cannot outlive the lock it was judged under, cannot survive a
-//!   consume, and cannot be presented to another catalog: the judgment is
-//!   spent, not remembered.
+//!   system: it admits the library as a `LiveNamespace` before listing
+//!   them, under the same shared borrow of the system that excludes every
+//!   lifecycle mutation while it reads. A proof cannot outlive the borrow
+//!   it was judged under, cannot survive a consume, and cannot be presented
+//!   to another catalog: the judgment is spent, not remembered.
 //!
 //! It also owns KIND ADMISSION: which namespace kinds each lifecycle
 //! directive acts on. [`admit_kind`] judges the directives that take a
@@ -43,7 +42,6 @@
 //! has a fall-through.
 
 use std::ops::Deref;
-use std::sync::MutexGuard;
 
 use rusqlite::{Connection, OptionalExtension};
 
@@ -104,37 +102,38 @@ fn inert(archive: &str) -> DelightQLError {
     })
 }
 
-/// The catalog a lifecycle judgment is made in: the bootstrap connection,
-/// locked, under a shared borrow of the system.
+/// The catalog a lifecycle judgment is made in: the system's own bootstrap
+/// connection, under a shared borrow of the system.
 ///
 /// The one constructor takes a shared borrow of `DelightQLSystem`, and the
-/// guard it yields carries that borrow. While a
-/// `Catalog` or anything borrowing it exists, no `&mut` operation on the
-/// system compiles, so no lifecycle mutation can interleave with a judgment
-/// or an act that spends one. The system's own `&mut` roads open one over
-/// `&*self` and spend it inside their extent.
+/// value it yields carries that borrow. While a `Catalog` or anything
+/// borrowing it exists, no `&mut` operation on the system compiles, so no
+/// lifecycle mutation can interleave with a judgment or an act that spends
+/// one. The system's own `&mut` roads open one over `&*self` and spend it
+/// inside their extent. A `&self` read of the system inside that extent is
+/// an ordinary second shared borrow: nothing waits on the holder.
 ///
-/// Derefs to the connection for reading and writing; it is never handed out
-/// as a bare `&Connection` that could be paired with a proof from elsewhere.
+/// Derefs to the connection for reading and writing; a proof
+/// (`LiveNamespace`, `ImprintSource`) is minted only from a `Catalog`, never
+/// from a bare `&Connection`, so it cannot be paired with a catalog it was
+/// not judged in.
 pub(crate) struct Catalog<'s> {
-    conn: MutexGuard<'s, Connection>,
+    conn: &'s Connection,
 }
 
 impl<'s> Catalog<'s> {
-    /// Lock the bootstrap store under the read's borrow of the system.
-    pub(crate) fn open(system: &'s crate::system::DelightQLSystem, context: &str) -> Result<Self> {
-        Ok(Self {
-            conn: system.lock_bootstrap(context)?,
-        })
+    /// The bootstrap store under the read's borrow of the system.
+    pub(crate) fn open(system: &'s crate::system::DelightQLSystem) -> Self {
+        Self {
+            conn: system.bootstrap_connection(),
+        }
     }
 
     /// A catalog over a bare store, for the judgment tests only: the
     /// production road is `open`.
     #[cfg(test)]
-    pub(crate) fn over(store: &'s std::sync::Mutex<Connection>) -> Self {
-        Self {
-            conn: store.lock().expect("test store lock"),
-        }
+    pub(crate) fn over(store: &'s Connection) -> Self {
+        Self { conn: store }
     }
 }
 
@@ -147,7 +146,7 @@ impl std::fmt::Debug for Catalog<'_> {
 impl Deref for Catalog<'_> {
     type Target = Connection;
     fn deref(&self) -> &Connection {
-        &self.conn
+        self.conn
     }
 }
 
@@ -352,7 +351,7 @@ pub(crate) enum LiveVerb {
 ///
 /// Kinds are admitted positively, per verb, with no fall-through: an
 /// exclusion list silently admits every kind it never named, and a
-/// fall-through that panics poisons the catalog lock it runs under.
+/// fall-through that panics aborts the act with no refusal to report.
 pub(crate) fn admit_kind(verb: Verb, fq: &str, kind: NamespaceKind) -> Result<()> {
     use NamespaceKind as K;
     let refuse = |message: String, details: &str| {
@@ -492,9 +491,7 @@ mod tests {
     //! keeps the system borrowed shared, so `imprint_namespace` (`&mut`)
     //! does not compile beside it.
     use super::*;
-    use std::sync::Mutex;
-
-    fn store() -> Mutex<Connection> {
+    fn store() -> Connection {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(
             "CREATE TABLE namespace (id INTEGER PRIMARY KEY, name TEXT NOT NULL, pid INTEGER, \
@@ -513,7 +510,7 @@ mod tests {
                (10, 'nokind', NULL, 'nokind', NULL);",
         )
         .unwrap();
-        Mutex::new(c)
+        c
     }
 
     fn inert(result: Result<Option<impl std::fmt::Debug>>, fq: &str) {

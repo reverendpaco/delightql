@@ -34,9 +34,8 @@ use super::incident::Incident;
 /// `session` row a dump carries.
 pub const REPL_SCHEMA_VERSION: i64 = 3;
 
-/// Input-ledger ring bound: the ledger replaces the in-memory history
-/// vectors, whose largest bound was the TUI's 50-entry ring; a session ledger
-/// also feeds bug reports, so it retains an order of magnitude more.
+/// Input-ledger ring bound: the ledger also feeds bug reports and replays,
+/// so it keeps far more inputs than a line editor's history needs.
 const INPUT_RING_CAPACITY: i64 = 500;
 
 /// Incident bounds: rows are deduplicated specimens, and the retained
@@ -92,16 +91,14 @@ pub enum InputKind {
     Dql,
     /// DQL definitions, admitted into `home`.
     Ddl,
-    Sql,
 }
 
 impl InputKind {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             InputKind::DotCommand => "dot_command",
             InputKind::Dql => "dql",
             InputKind::Ddl => "ddl",
-            InputKind::Sql => "sql",
         }
     }
 }
@@ -216,9 +213,9 @@ pub struct ClientDatabase {
     dql_build: String,
 }
 
-/// One row of `repl::surface.dot_command`: one accepted spelling, an alias
-/// pointing at its canonical spelling. `ordinal` is the command's place in
-/// the registry, shared by its aliases.
+/// One row of `repl::surface.dot_command`: one listed spelling, an alias
+/// pointing at its canonical spelling. `ordinal` is the command's place
+/// among the listed commands, shared by its aliases.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SurfaceRow {
     pub ordinal: i64,
@@ -346,7 +343,7 @@ impl ClientDatabase {
                  occurred_at     TEXT NOT NULL,
                  completed_at    TEXT,
                  kind            TEXT NOT NULL
-                                 CHECK (kind IN ('dot_command', 'dql', 'ddl', 'sql')),
+                                 CHECK (kind IN ('dot_command', 'dql', 'ddl')),
                  input           TEXT NOT NULL,
                  outcome         TEXT NOT NULL
                                  CHECK (outcome IN (
@@ -461,7 +458,7 @@ impl ClientDatabase {
 
         {
             // Exhaustive projection of the registries: one dot_command row
-            // per accepted spelling, aliases pointing at the canonical one.
+            // per listed spelling, aliases pointing at the canonical one.
             let mut insert = conn.prepare(
                 "INSERT INTO dot_command (spelling, canonical_name, is_alias, args, section, \
                  summary, example, ordinal) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -1339,8 +1336,9 @@ mod tests {
         assert_eq!(dql_build, db.dql_build());
     }
 
-    /// Surface exhaustiveness: exactly every registry spelling, with alias
-    /// rows pointing at their canonical spelling and carrying its metadata.
+    /// Surface exhaustiveness: exactly every listed registry spelling, with
+    /// alias rows pointing at their canonical spelling and carrying its
+    /// metadata; a hidden command has no row.
     #[test]
     fn dot_command_rows_are_the_exhaustive_registry_projection() {
         let db = open();
@@ -1373,13 +1371,16 @@ mod tests {
             .unwrap();
 
         let expected: std::collections::BTreeSet<String> =
-            crate::repl::commands::dot_command_spellings()
+            crate::repl::commands::listed_dot_command_spellings()
                 .map(String::from)
                 .collect();
         let actual: std::collections::BTreeSet<String> = rows.keys().cloned().collect();
-        assert_eq!(actual, expected, "one row per accepted spelling, no more");
+        assert_eq!(actual, expected, "one row per listed spelling, no more");
 
-        for cmd in crate::repl::commands::DOT_COMMANDS {
+        for cmd in crate::repl::commands::DOT_COMMANDS
+            .iter()
+            .filter(|cmd| !cmd.hidden)
+        {
             let (canonical, is_alias, args, section, summary, example) = &rows[cmd.name];
             assert_eq!(canonical, cmd.name);
             assert_eq!(*is_alias, 0);
@@ -1547,7 +1548,7 @@ mod tests {
 
     /// Incident capture and deduplication: identical specimens increment one
     /// row; changed input, budget, or containment produce distinct rows; the
-    /// exact input and every ruled fact land.
+    /// exact input and every fact land.
     #[test]
     fn incident_specimens_deduplicate_and_retain_the_exact_input() {
         let db = open();
@@ -1590,7 +1591,7 @@ mod tests {
     fn a_busy_connection_queues_and_the_flush_applies() {
         let db = open();
         let held = db.connection.lock().unwrap();
-        let (id, outcome) = db.record_input(InputKind::Sql, "SELECT 1");
+        let (id, outcome) = db.record_input(InputKind::Dql, "_(x @ 1)");
         assert!(matches!(outcome, WriteOutcome::Queued));
         assert!(matches!(
             db.close_input(id, InputOutcome::Succeeded, None, Some(0.5)),
@@ -1611,7 +1612,7 @@ mod tests {
         let held = db.connection.lock().unwrap();
         let mut lost_any = false;
         for i in 0..(PENDING_QUEUE_CAPACITY + 5) {
-            let (_, outcome) = db.record_input(InputKind::Sql, &format!("SELECT {i}"));
+            let (_, outcome) = db.record_input(InputKind::Dql, &format!("_(x @ {i})"));
             if matches!(outcome, WriteOutcome::Lost(_)) {
                 lost_any = true;
             }

@@ -1,36 +1,14 @@
-REPO_ROOT := $(abspath ../..)
-
-# Platform-specific shared library name
-UNAME_S := $(shell uname -s)
-ifeq ($(UNAME_S),Darwin)
-  LIB_NAME := libdelightql_cabi.dylib
-else
-  LIB_NAME := libdelightql_cabi.so
-endif
-
-LIB := $(REPO_ROOT)/target/release/$(LIB_NAME)
-
-# All sources that can affect the shared library
-RUST_SRCS := $(shell find $(REPO_ROOT)/crates -name '*.rs' -o -name 'Cargo.toml') \
-             $(REPO_ROOT)/Cargo.toml \
-             $(REPO_ROOT)/Cargo.lock \
-             $(wildcard $(REPO_ROOT)/grammar/src/parser.c)
-
-STAMP := .build-stamp
+# The binding loads the C library it is given at run time: DELIGHTQL_LIB_PATH
+# names it (the repository's `make cabi` builds one). Building the binding is
+# installing its one dependency.
 
 .PHONY: all clean
 
-all: $(STAMP)
+all: node_modules
 
-$(STAMP): $(LIB) node_modules
-	@touch $@
-
-$(LIB): $(RUST_SRCS)
-	cd $(REPO_ROOT) && cargo build -p delightql-cabi --release
-
-node_modules: package.json
-	npm install
+node_modules: package.json package-lock.json
+	npm ci
 	@touch $@
 
 clean:
-	rm -rf node_modules $(STAMP)
+	rm -rf node_modules

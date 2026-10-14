@@ -103,7 +103,7 @@ employee(*) &(::sales) invoice(*) :-   // creates a cycle
   employee(*), invoice(*), employee.city = invoice.billing_city
 ```
 
-```{.delightql .bad}
+```{.delightql .bad error=semantic/resolution/ambiguous}
 employee(*) &&(::sales) invoice(*)
 // Error: Ambiguous: 2 paths from 'employee(*)' to 'invoice(*)':
 //   employee(*) -> invoice(*)

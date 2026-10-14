@@ -200,7 +200,7 @@ impl DefinitionFront {
     }
 }
 
-/// §9 — a head baptizes ONE name; an edge names a PAIR and baptizes
+/// A head baptizes ONE name; an edge names a PAIR and baptizes
 /// nothing. That is the one deliberate second subject shape.
 ///
 /// `Eq`/`Hash` are the SUBJECT'S IDENTITY, and they are what every grouping
@@ -324,7 +324,7 @@ impl ClauseFamily {
     }
 }
 
-/// §9 — a definition: one subject and its clauses, assembled.
+/// A definition: one subject and its clauses, assembled.
 ///
 /// `DefinitionGroup::assemble` is the ONLY constructor and it is fallible.
 /// Subject and declared kind, parameter arity, the per-position name-offer

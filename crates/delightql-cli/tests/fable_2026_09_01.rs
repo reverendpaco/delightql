@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Daniel Eklund
-//! CLI-only discriminators from the blinded 2026-09-01 binary campaign.
+//! CLI-only discriminators.
 //!
 //! An outside observer can see each defect, but a corpus ball cannot: balls do
 //! not feed CSV/JSON stdin or start the REPL, and the single-test runner
@@ -39,7 +39,7 @@ fn run(dir: &Path, args: &[&str], stdin: &str) -> (bool, String, String) {
     )
 }
 
-/// F-009: the documented numeric filter must not become a TEXT-vs-INTEGER
+/// The documented numeric filter must not become a TEXT-vs-INTEGER
 /// comparison that admits every CSV row.
 #[test]
 fn csv_numeric_filter_obeys_the_values_not_sqlite_storage_precedence() {
@@ -65,7 +65,7 @@ fn csv_numeric_filter_obeys_the_values_not_sqlite_storage_precedence() {
     );
 }
 
-/// F-022: installation of the binary's own `repl::*` definitions must obey
+/// Installation of the binary's own `repl::*` definitions must obey
 /// the same keyword law as authored code.  Stropping the wrapper declaration
 /// is insufficient if its body still cites the reserved data name bare.
 #[cfg(feature = "repl")]
@@ -115,7 +115,7 @@ fn is_one_hex_line(stdout: &str) -> bool {
 
 const EFFECT: &str = "_(id @ 2) |> insert!(sink(*))(*)";
 
-/// F-026: every `--to` inspection spelling is non-executing.  The refusal and
+/// Every `--to` inspection spelling is non-executing.  The refusal and
 /// unchanged database are both required; either alone leaves a side-effect
 /// door.
 #[test]
@@ -147,7 +147,7 @@ fn hash_inspection_does_not_execute_an_effect() {
 fn every_digest_inspection_refuses_the_effect() {
     let tmp = tempfile::tempdir().unwrap();
     let db = sink_db(tmp.path());
-    for stage in ["totalhash", "fingerprint"] {
+    for stage in ["hash", "fingerprint"] {
         let (ok, stdout, stderr) = run(
             tmp.path(),
             &["query", "--db", "main.sqlite", "--to", stage, EFFECT],
@@ -190,7 +190,7 @@ fn an_inspection_refuses_a_session_directive_anywhere_in_the_sequence() {
 fn a_pure_statement_answers_under_every_digest_inspection() {
     let tmp = tempfile::tempdir().unwrap();
     sink_db(tmp.path());
-    for stage in ["hash", "totalhash"] {
+    for stage in ["hash"] {
         let (ok, stdout, stderr) = run(
             tmp.path(),
             &["query", "--db", "main.sqlite", "--to", stage, "sink(*)"],
@@ -243,7 +243,7 @@ fn the_executing_road_digests_after_running_the_effect() {
     // digest rendering.
     let (ok, stdout, _) = run(
         tmp.path(),
-        &["query", "--db", "main.sqlite", "-f", "totalhash", "sink(*)"],
+        &["query", "--db", "main.sqlite", "-f", "hash", "sink(*)"],
         "",
     );
     assert!(ok);
@@ -273,7 +273,7 @@ fn a_digest_format_under_a_compile_stage_is_refused() {
     assert!(stderr.contains("renders an executed result"), "{stderr}");
 }
 
-/// F-039: a renderer must not begin a JSON document after execution has
+/// A renderer must not begin a JSON document after execution has
 /// already failed.  The structured error is on stderr; stdout stays empty.
 #[test]
 fn json_format_emits_no_partial_document_after_runtime_error() {

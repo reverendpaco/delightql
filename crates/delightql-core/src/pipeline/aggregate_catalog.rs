@@ -138,7 +138,7 @@ impl AggregateCatalog {
     }
 
     /// The exact dialect's row, else the all-dialect row.
-    fn fact(&self, dialect: SqlDialect, name: &str, arity: usize) -> Option<AggregateFact> {
+    pub(crate) fn fact(&self, dialect: SqlDialect, name: &str, arity: usize) -> Option<AggregateFact> {
         let name = name.to_ascii_lowercase();
         let start = self.facts.partition_point(|fact| {
             (fact.functor_name.as_str(), fact.arity) < (name.as_str(), arity)

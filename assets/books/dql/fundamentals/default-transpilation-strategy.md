@@ -50,7 +50,7 @@ But if a delightql-authored higher-order rule is not found it will **default**
 to assuming that the entity is a table-value function and transpile as
 a function-call form after the `FROM`.
 
-```sql
+```{.sql .bad}
 select * from foo(bar);
 ```
 
@@ -79,6 +79,13 @@ This default tranpsilation rules runs assuming imperfect knowledge as to
 whether the SQL target defines such an entity. That is to say, the `hex`
 in the above SQL may or may not exist as a function in the target SQL
 engine.
+
+The SQLite that DelightQL ships is the same build everywhere it runs, the
+command line and the browser playground alike, so a target call answers or
+refuses the same way on both. That build includes SQLite's math functions
+(`sqrt`, `cos`, `floor`, `log`, …), its JSON functions, `soundex`, FTS and
+R-Tree; a call the engine does not define refuses with the engine's own
+message.
 
 
 ## Sigma Predicate Resolution and Transpilation {.dqlh}

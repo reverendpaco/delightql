@@ -564,11 +564,11 @@ fn a_definition_doc_becomes_the_clauses_documentation() {
 /// collector it reaches anywhere else, independently of the doc payload.
 #[test]
 fn an_annotation_in_a_doc_slot_reaches_its_own_collector() {
-    let dangered = file("v(*) :- (~~danger://cardinality/cartesian ~~) users(*)");
+    let dangered = file("v(*) :- (~~danger://semantics/min_multiplicity ~~) users(*)");
     assert_eq!(dangered.declared.dangers.len(), 1);
     assert_eq!(
         dangered.declared.dangers[0].uri,
-        "delightql-danger://cardinality/cartesian"
+        "delightql-danger://semantics/min_multiplicity"
     );
     // …and the annotation is not mistaken for the clause's documentation.
     assert_eq!(
@@ -581,7 +581,7 @@ fn an_annotation_in_a_doc_slot_reaches_its_own_collector() {
 
     // Both inhabitants at once, each still itself.
     let both =
-        file("v(*) :- (~~docs What it is. ~~) (~~danger://cardinality/cartesian ~~) users(*)");
+        file("v(*) :- (~~docs What it is. ~~) (~~danger://semantics/min_multiplicity ~~) users(*)");
     assert_eq!(both.declared.dangers.len(), 1);
     assert_eq!(
         both.definitions().nth(0).expect("a definition").doc(),
@@ -1003,7 +1003,7 @@ fn a_file_scope_ddl_block_declares_the_files_own_block() {
 /// teaches the replacement.
 #[test]
 fn a_danger_gate_is_acknowledged_by_naming_it() {
-    let acknowledged = queries("users(*) (~~danger://cardinality/cartesian ~~)");
+    let acknowledged = queries("users(*) (~~danger://semantics/min_multiplicity ~~)");
     assert_eq!(
         acknowledged
             .queries()
@@ -1252,7 +1252,7 @@ fn a_field_select_builds_its_exact_carrier() {
 /// can — so nothing may bleed forward or backward.
 #[test]
 fn a_sequence_keeps_each_query_s_sidecars_with_that_query() {
-    let declaring = "users(*) (~~danger://cardinality/cartesian ~~)";
+    let declaring = "users(*) (~~danger://semantics/min_multiplicity ~~)";
     let plain = "orders(*)";
 
     for (source, declared_at) in [
@@ -1295,7 +1295,8 @@ fn a_sequence_keeps_each_query_s_sidecars_with_that_query() {
 /// file-level form — and they do not reach a goal that follows it.
 #[test]
 fn a_definition_s_declarations_do_not_reach_the_next_goal() {
-    let normalized = file("v(*) :- users(*) (~~danger://cardinality/cartesian ~~)\n?- orders(*)");
+    let normalized =
+        file("v(*) :- users(*) (~~danger://semantics/min_multiplicity ~~)\n?- orders(*)");
     assert_eq!(normalized.definitions().count(), 1);
     assert_eq!(normalized.queries().count(), 1);
     assert_eq!(normalized.declared.dangers.len(), 1);
@@ -1566,8 +1567,8 @@ fn a_structural_form_takes_a_stage_name() {
 }
 
 // ---------------------------------------------------------------------
-// Consumed or refused (R4.2.8): authored syntax that used to parse and
-// silently disappear now refuses with a named teaching.
+// Consumed or refused: authored syntax that nothing consumes refuses with
+// a named teaching.
 // ---------------------------------------------------------------------
 
 /// The badge a query-mode binding carries out of normalization.

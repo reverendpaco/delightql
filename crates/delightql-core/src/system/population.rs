@@ -285,21 +285,17 @@ impl DelightQLSystem {
     /// manifest's own roads — the universal overlays of the pristine world
     /// and the `autoloads` diagnostic — which name a module, not a mention.
     ///
-    /// Returns a [`StdlibLoad`] rather than a bool: the old boolean crushed
+    /// Returns a [`StdlibLoad`] rather than a bool: a bool would crush
     /// "not a stdlib namespace", "already loaded", and "failed to load" into
-    /// one `false`, so a broken autoload was indistinguishable from an
-    /// absent one and surfaced only as a misleading `Table not found`. The
+    /// one `false`, leaving a broken autoload indistinguishable from an
+    /// absent one and surfacing only as a misleading `Table not found`. The
     /// `Failed` variant carries the parse/consult cause so callers can
     /// surface it.
     pub fn ensure_stdlib_loaded(&self, namespace_fq: &str) -> StdlibLoad {
         let Some(source) = embedded_module(namespace_fq) else {
             return StdlibLoad::NotAModule;
         };
-        let bootstrap_conn = match self.bootstrap_connection.lock() {
-            Ok(c) => c,
-            Err(_) => return StdlibLoad::NotAModule,
-        };
-        match self.consult_module_on(&bootstrap_conn, namespace_fq, source) {
+        match self.consult_module_on(&self.bootstrap_connection, namespace_fq, source) {
             ModuleConsult::Loaded => StdlibLoad::Loaded,
             ModuleConsult::AlreadyLoaded => StdlibLoad::AlreadyLoaded,
             ModuleConsult::Failed { phase, error } => StdlibLoad::Failed { phase, error },

@@ -3,7 +3,7 @@
 //! Which connection, dialect and physical schema a statement uses, and the
 //! catalog reads the compiler host serves for that decision.
 
-use super::{DelightQLSystem, PhysicalRead};
+use super::{DelightQLSystem, PhysicalRead, BOOTSTRAP_CONNECTION_ID, PRIMARY_CONNECTION_ID};
 use crate::ddl::lifecycle::refuse_if_blueprint;
 use crate::diagnostic::{Internal, Runtime};
 use crate::error::{DelightQLError, Result};
@@ -13,56 +13,120 @@ use rusqlite::OptionalExtension;
 use std::sync::{Arc, Mutex};
 
 impl DelightQLSystem {
-    /// The SQL dialect of the connection a query routes to — the
-    /// dialect-from-connection inference (ALL-SQL-TARGETING). `None` or the
-    /// user connection (id 2) resolve to the PRIMARY's db_type (so a
-    /// `--db postgres:///...` primary compiles postgres-spelled SQL);
-    /// mounted connections resolve via their `connection` row:
-    /// connection_type 3 = postgres, 4 = duckdb, siso (6) parses the
-    /// `delightql-siso://<profile>/...` profile. Anything unknown is
-    /// canonical SQLite.
-    pub fn dialect_for_connection(
+    /// Whether this host routes statements to `connection_id`: the runtime
+    /// database, or a session the routing map holds (the primary, and every
+    /// registered external session). A catalog row alone is not a route —
+    /// an attached SQLite schema has a row and is read on the primary.
+    pub(crate) fn routes_to(&self, connection_id: i64) -> bool {
+        connection_id == BOOTSTRAP_CONNECTION_ID || self.connection_map.contains_key(&connection_id)
+    }
+
+    /// The SQL dialect of a SELECTED connection: one this host routes to,
+    /// whose catalog row names a transport this host speaks. A connection
+    /// this host does not route to, a row the catalog lacks, a transport
+    /// it does not name, and a catalog that cannot be read are errors, not
+    /// SQLite and not the primary's dialect — a dialect substituted for a
+    /// selected connection spells SQL for an engine the statement never
+    /// reaches. Selecting the default is [`Self::primary_dialect`], a
+    /// separate act.
+    pub fn dialect_of_connection(
         &self,
-        connection_id: Option<i64>,
-    ) -> crate::pipeline::generator::SqlDialect {
+        connection_id: i64,
+    ) -> Result<crate::pipeline::generator::SqlDialect> {
         use crate::pipeline::generator::SqlDialect;
-        let primary = || {
-            SqlDialect::from_family_name(&self.db_type.to_lowercase()).unwrap_or(SqlDialect::SQLite)
-        };
-        let id = match connection_id {
-            Some(id) if id != 2 => id,
-            _ => return primary(),
-        };
-        let Ok(conn) = self.bootstrap_connection.lock() else {
-            return primary();
-        };
-        let row: Option<(i32, String)> = conn
+        if !self.routes_to(connection_id) {
+            return Err(DelightQLError::from(Runtime::General {
+                message: format!(
+                    "connection {connection_id} is not a session this host routes to, so it has no dialect"
+                ),
+                details: "Unroutable connection selected for its dialect".to_string(),
+            }));
+        }
+        let conn = &self.bootstrap_connection;
+        let (connection_type, resource_uri): (i32, String) = conn
             .query_row(
                 "SELECT connection_type, resource_uri FROM connection WHERE id = ?1",
-                [id],
+                [connection_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .ok();
-        match row {
-            Some((3, _)) => SqlDialect::PostgreSQL,
-            Some((4, _)) => SqlDialect::DuckDB,
-            Some((6, uri)) => uri
+            .optional()
+            .map_err(|e| Runtime::catalog("the dialect of a connection", e.to_string()))?
+            .ok_or_else(|| {
+                DelightQLError::from(Runtime::General {
+                    message: format!("the catalog holds no row for connection {connection_id}, so it has no dialect"),
+                    details: "Connection row missing".to_string(),
+                })
+            })?;
+        use crate::enums::ConnectionType;
+        let unknown = |what: String| {
+            DelightQLError::from(Runtime::General {
+                message: format!("connection {connection_id} has no dialect this host speaks: {what}"),
+                details: "Connection transport without a dialect".to_string(),
+            })
+        };
+        match ConnectionType::from_i32(connection_type) {
+            Some(ConnectionType::SqliteFile | ConnectionType::SqliteMemory | ConnectionType::Bootstrap) => {
+                Ok(SqlDialect::SQLite)
+            }
+            Some(ConnectionType::PostgresIpc) => Ok(SqlDialect::PostgreSQL),
+            Some(ConnectionType::DuckDb) => Ok(SqlDialect::DuckDB),
+            Some(ConnectionType::Pipe) => resource_uri
                 .strip_prefix("delightql-siso://")
                 .and_then(|rest| rest.split('/').next())
                 .and_then(SqlDialect::from_family_name)
-                .unwrap_or(SqlDialect::SQLite),
-            _ => SqlDialect::SQLite,
+                .ok_or_else(|| unknown(format!("the pipe profile of '{resource_uri}' names no dialect"))),
+            None => Err(unknown(format!("connection type {connection_type} is not one the catalog declares"))),
         }
+    }
+
+    /// The primary's dialect: what a statement that selects no connection
+    /// is spelled for. This is the one place the default is chosen; a
+    /// lookup of a selected id never falls back to it.
+    pub fn primary_dialect(&self) -> Result<crate::pipeline::generator::SqlDialect> {
+        self.dialect_of_connection(PRIMARY_CONNECTION_ID)
+    }
+
+    /// The connection a query that demands no physical read runs on: the
+    /// one backing `main`, the default write target — its mount's
+    /// connection, or the primary while nothing is mounted on `main`.
+    pub(crate) fn default_target_connection(&self) -> Result<i64> {
+        let path = delightql_types::namespace::NamespacePath::from_fq_string(crate::creation_target::DEFAULT_WRITE_TARGET);
+        Ok(self
+            .resolve_namespace_path(&path)?
+            .map_or(PRIMARY_CONNECTION_ID, |(_, connection)| connection))
+    }
+
+    /// Every connection this host routes to, each once, in connection
+    /// order: the connections a compile window opened before its reads are
+    /// known may find its target among.
+    pub(crate) fn routed_connections(&self) -> Vec<i64> {
+        let mut ids: Vec<i64> = self.connection_map.keys().copied().collect();
+        ids.push(BOOTSTRAP_CONNECTION_ID);
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
+    /// The dialects of every connection this host routes to, each once, in
+    /// connection order: what a compile window opened before its reads are
+    /// known may find its target speaks. A routed connection whose dialect
+    /// cannot be established fails the enumeration.
+    pub(crate) fn admissible_dialects(&self) -> Result<Vec<crate::pipeline::generator::SqlDialect>> {
+        let mut dialects = Vec::new();
+        for id in self.routed_connections() {
+            let dialect = self.dialect_of_connection(id)?;
+            if !dialects.contains(&dialect) {
+                dialects.push(dialect);
+            }
+        }
+        Ok(dialects)
     }
 
     /// Whether the catalog records a connection's transport as siso
     /// (connection_type 6). A catalog that cannot be read, or a connection
     /// it does not record, is an error, never "not siso".
     pub(crate) fn connection_is_siso(&self, id: i64) -> Result<bool> {
-        let conn = self
-            .bootstrap_connection
-            .lock()
-            .map_err(|_| Internal::invariant("connection transport", "the bootstrap catalog's lock is poisoned"))?;
+        let conn = &self.bootstrap_connection;
         let connection_type = conn
             .query_row("SELECT connection_type FROM connection WHERE id = ?1", [id], |r| r.get::<_, i64>(0))
             .map_err(|e| {
@@ -73,9 +137,8 @@ impl DelightQLSystem {
 
     /// Get the appropriate connection for executing a query based on connection_id
     ///
-    /// Routes query execution to the correct physical connection:
-    /// - connection_id=1 → Bootstrap connection (internal metadata)
-    /// - connection_id=2 → User connection (target database)
+    /// Routes query execution to the correct physical connection: the
+    /// primary and every registered external session.
     ///
     /// # Arguments
     /// * `connection_id` - The connection ID from cartridge metadata
@@ -91,7 +154,7 @@ impl DelightQLSystem {
                 DelightQLError::from(Runtime::General {
                     message: "Unknown connection ID".to_string(),
                     details: format!(
-                        "Connection ID {} is not recognized. Valid IDs: 1 (bootstrap), 2 (user)",
+                        "Connection ID {} is not recognized: this host routes the primary session and the external sessions it has registered",
                         connection_id
                     ),
                 })
@@ -115,16 +178,8 @@ impl DelightQLSystem {
         &self,
         path: &delightql_types::namespace::NamespacePath,
     ) -> Result<Option<(Option<String>, i64)>> {
-        let conn = self.bootstrap_connection.lock().map_err(|e| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap database lock for namespace resolution",
-                format!("Connection was poisoned: {}", e),
-            )
-        })?;
+        let conn = &self.bootstrap_connection;
 
-        // META-CIRCULAR IMPLEMENTATION: Use bootstrap.namespace for namespace resolution
-        // Build the fully-qualified namespace path (e.g., "main" or "sys::cartridges")
-        // DEFAULT: Empty namespace path → "main" namespace
         let fq_name = if path.is_empty() {
             "main".to_string()
         } else {
@@ -135,7 +190,6 @@ impl DelightQLSystem {
             path_parts.join("::")
         };
 
-        // Step 1: Look up namespace in bootstrap.namespace by fq_name
         // NOTE: _bootstrap is a separate connection, NOT attached, so no schema prefix needed
         debug!("resolve_namespace_path: Looking up fq_name={}", fq_name);
         let namespace_id = match conn.query_row(
@@ -148,7 +202,7 @@ impl DelightQLSystem {
                 // Blueprint inertness: refuse to resolve any entity through
                 // an archived blueprint namespace (or a descendant of one). This
                 // is the sole namespace-qualified resolution chokepoint — bare
-                // table lookups use `lookup_table` and never reach here, so the
+                // names never reach here, so the
                 // scan stays off the hot path. The catalog functor
                 // (`{blueprint}::(*)`) resolves through `sys::meta`, not this
                 // path, so it stays visible (pinned by companion_linear--61).
@@ -259,6 +313,87 @@ impl DelightQLSystem {
         }
     }
 
+    /// The schemas of `connection` DQL addresses by a namespace: each engine
+    /// schema exactly one mount binding names (its attachment alias, or the
+    /// engine schema an external binding qualifies by), with that
+    /// namespace's path. A schema two namespaces name has no single address.
+    pub(crate) fn schema_addresses(&self, connection: i64) -> Result<std::collections::BTreeMap<String, String>> {
+        let conn = &self.bootstrap_connection;
+        let bindings: Vec<(String, String)> = conn
+            .prepare(
+                "SELECT COALESCE(m.attach_alias, m.engine_schema), n.fq_name FROM mount m
+                 JOIN namespace n ON n.id = m.namespace_id
+                 JOIN cartridge c ON c.id = m.cartridge_id
+                 WHERE c.connection_id = ?1 AND COALESCE(m.attach_alias, m.engine_schema) IS NOT NULL",
+            )
+            .and_then(|mut statement| {
+                statement
+                    .query_map([connection], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect()
+            })
+            .map_err(|e| Runtime::catalog("the schema addresses", e.to_string()))?;
+        let mut named: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+        for (schema, namespace) in bindings {
+            named.entry(schema).or_default().push(namespace);
+        }
+        Ok(named
+            .into_iter()
+            .filter_map(|(schema, mut namespaces)| (namespaces.len() == 1).then(|| (schema, namespaces.remove(0))))
+            .collect())
+    }
+
+    /// The objects DQL's catalog records on `connection`, each by the schema
+    /// it is placed in, the engine's word for its kind (`table`, `view`) and
+    /// its name: every database-object entity a namespace activates whose
+    /// physical read reaches that connection. A session object is placed in
+    /// the session pool (TEMP); a read placed in no schema (`None`) reaches
+    /// whichever relation the engine's search for the unqualified name finds.
+    pub(crate) fn recorded_objects(
+        &self,
+        connection: i64,
+    ) -> Result<std::collections::BTreeSet<(Option<String>, &'static str, String)>> {
+        let (entities, overlays) = {
+            let conn = &self.bootstrap_connection;
+            let entities: Vec<(i64, String, String, i32)> = conn
+                .prepare(
+                    "SELECT e.id, e.name, n.fq_name, e.type FROM entity e
+                     JOIN activated_entity ae ON ae.entity_id = e.id
+                     JOIN namespace n ON n.id = ae.namespace_id",
+                )
+                .and_then(|mut statement| {
+                    statement
+                        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
+                        .collect()
+                })
+                .map_err(|e| Runtime::catalog("the recorded objects", e.to_string()))?;
+            let overlays: std::collections::BTreeSet<i64> = conn
+                .prepare("SELECT entity_id FROM session_overlay")
+                .and_then(|mut statement| statement.query_map([], |row| row.get(0))?.collect())
+                .map_err(|e| Runtime::catalog("the recorded session objects", e.to_string()))?;
+            (entities, overlays)
+        };
+        let mut recorded = std::collections::BTreeSet::new();
+        for (id, name, namespace, kind) in entities {
+            use crate::enums::EntityType;
+            let kind = match EntityType::from_i32(kind) {
+                Ok(EntityType::DbPermanentTable | EntityType::DbTemporaryTable) => "table",
+                Ok(EntityType::DbPermanentView | EntityType::DbTemporaryView) => "view",
+                _ => continue,
+            };
+            let read = self.physical_read_of(Some(id), &namespace, &name)?;
+            if read.connection_id != connection {
+                continue;
+            }
+            let schema = match read.backend_schema {
+                Some(schema) => Some(schema),
+                None if overlays.contains(&id) => Some("temp".to_string()),
+                None => None,
+            };
+            recorded.insert((schema, kind, name));
+        }
+        Ok(recorded)
+    }
+
     /// [`Self::physical_read`] for an identity given by its catalog row (when
     /// the catalog rows it), its namespace and its name.
     pub(crate) fn physical_read_of(
@@ -269,12 +404,7 @@ impl DelightQLSystem {
     ) -> Result<PhysicalRead> {
         if let Some(entity_id) = entity_id {
             let recorded: Option<i64> = {
-                let conn = self.bootstrap_connection.lock().map_err(|e| {
-                    Runtime::poisoned(
-                        "Failed to acquire bootstrap lock for session placement",
-                        format!("Connection was poisoned: {}", e),
-                    )
-                })?;
+                let conn = &self.bootstrap_connection;
                 conn.query_row(
                     "SELECT c.connection_id FROM session_overlay so
                      JOIN entity e ON e.id = so.entity_id
@@ -308,12 +438,7 @@ impl DelightQLSystem {
                 backend_schema,
             });
         }
-        let conn = self.bootstrap_connection.lock().map_err(|e| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap lock for shadow judgment",
-                format!("Connection was poisoned: {}", e),
-            )
-        })?;
+        let conn = &self.bootstrap_connection;
         let facts: &dyn crate::definition_catalog::DefinitionCatalog = &*conn;
         if facts
             .session_holders(connection_id, entity_name)?
@@ -334,14 +459,13 @@ impl DelightQLSystem {
             Ok(data) => Some(data.durable().clone()),
             Err(_) => None,
         };
-        drop(conn);
         let Some(durable) = durable else {
             return Ok(PhysicalRead {
                 connection_id,
                 backend_schema,
             });
         };
-        match durable.address_past_session(self.dialect_for_connection(Some(connection_id))) {
+        match durable.address_past_session(self.dialect_of_connection(connection_id)?) {
             Some(schema) => Ok(PhysicalRead {
                 connection_id,
                 backend_schema: Some(schema),
@@ -361,18 +485,12 @@ impl DelightQLSystem {
     }
 
     /// The registered `output_column` attributes of one entity, in position
-    /// order — the per-entity form of what `BootstrapBackedSchema` answers
-    /// by name.
+    /// order.
     pub fn output_columns_for_entity(
         &self,
         entity_id: i64,
     ) -> Result<Vec<delightql_types::schema::ColumnInfo>> {
-        let conn = self.bootstrap_connection.lock().map_err(|e| {
-            Runtime::poisoned(
-                "Failed to acquire bootstrap lock for entity columns",
-                format!("Connection was poisoned: {}", e),
-            )
-        })?;
+        let conn = &self.bootstrap_connection;
         let mut stmt = conn
             .prepare(
                 "SELECT ea.attribute_name, ea.position, ea.is_nullable, ea.data_type,

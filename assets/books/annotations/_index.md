@@ -10,7 +10,7 @@ elements.
 Annotations are distinguished by matching **PARENOTATES** `(~~ ~~)`{.delightql .sigil}
 followed immediately (no space) by an `<identifier>`.
 
-```delightql
+```text
 (~~<identifier> body ~~)             // annotation with body
 (~~<identifier>:instance body ~~)    // annotation with instance name
 ```
@@ -31,7 +31,7 @@ and is also a function of the particular annotation type in question.
 
 ```delightql
 invoice(*), total > 0
-  (~~danger://cardinality/cartesian ~~)
+  (~~config://generation/rule/inlining/view ~~)
 ```
 
 Only the annotation types listed above are recognized by the grammar.
@@ -44,7 +44,7 @@ a comma, or at the end of an expression:
 
 ```delightql
 invoice(*), total > 20
-  (~~danger://cardinality/cartesian ~~)
+  (~~config://generation/rule/inlining/view ~~)
   |> (invoice_date, billing_city)
 ```
 

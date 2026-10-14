@@ -2,7 +2,7 @@
 // Copyright 2026 Daniel Eklund
 //! What a column reference IS, in the two states a phase can select.
 //!
-//! One node names a column — `DomainExpression::Lvar` — and the phase says
+//! One node names a column — `DomainExpression::Reference` — and the phase says
 //! whether it holds characters nobody has looked up or the occurrence
 //! something bound it to. There is no authored/resolved variant pair, so a
 //! consumer cannot ask a resolved tree for a spelling that is gone, and a

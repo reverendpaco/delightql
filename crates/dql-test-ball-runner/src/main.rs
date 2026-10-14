@@ -2,8 +2,8 @@
 // Copyright 2026 Daniel Eklund
 // dql-test-ball-runner — Run test balls (new schema: test_code/test_run)
 //
-// Reads a ball SQLite file, connects to a running `dql server`, executes
-// each test_run with three-path dispatch (SEF/DDL/DML), and reports results.
+// Reads a ball SQLite file, runs each test_run against a running `dql
+// server`, reports results.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -646,7 +646,6 @@ fn prepare_workspace(
     db_paths: &std::collections::HashMap<i64, PathBuf>,
     ddl_map: &std::collections::HashMap<i64, Vec<(String, String)>>,
     init_map: &std::collections::HashMap<i64, Vec<(String, String, String)>>,
-    ball_tmpdir: &Path,
 ) -> Result<Workspace, String> {
     let mount_path = db_paths
         .get(&run.db_id)
@@ -663,17 +662,13 @@ fn prepare_workspace(
             },
         }),
         "ddl" => {
-            let dir = prepare_ddl_workspace(run.code_id, ddl_map, db_paths)?;
-            let cwd = dir
-                .as_deref()
-                .unwrap_or(ball_tmpdir)
-                .to_string_lossy()
-                .into_owned();
+            let (dir, mount) = prepare_ddl_workspace(run.code_id, mount_path, ddl_map, db_paths)?;
+            let cwd = dir.to_string_lossy().into_owned();
             Ok(Workspace {
-                dir,
+                dir: Some(dir),
                 world: World {
                     cwd: Some(cwd),
-                    mount: mount_path.to_string_lossy().into_owned(),
+                    mount: mount.to_string_lossy().into_owned(),
                 },
             })
         }
@@ -716,7 +711,6 @@ fn run_isolated(
     db_paths: &std::collections::HashMap<i64, PathBuf>,
     ddl_map: &std::collections::HashMap<i64, Vec<(String, String)>>,
     init_map: &std::collections::HashMap<i64, Vec<(String, String, String)>>,
-    ball_tmpdir: &Path,
     budget: Duration,
 ) -> Result<HashObservation, String> {
     let dql = limits().dql_binary.ok_or_else(|| {
@@ -725,7 +719,7 @@ fn run_isolated(
             .to_string()
     })?;
 
-    let workspace = prepare_workspace(run, db_paths, ddl_map, init_map, ball_tmpdir)?;
+    let workspace = prepare_workspace(run, db_paths, ddl_map, init_map)?;
 
     let mut server = PrivateServer::start(&dql)?;
     let mut link = Link::connect(&server.socket, Some(budget))?;
@@ -746,26 +740,35 @@ fn run_isolated(
 /// Distinguishes the private directories of tests running at the same time.
 static ISOLATE_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// The filesystem a DDL test needs, or None when it brings no files of its own
-/// and can read the ball's shared extraction.
+/// The filesystem a DDL test needs: its own directory, its own copy of every
+/// database, and its ddl/ files written. Returns the directory and the private
+/// copy of `mount_path` the session must mount.
+///
+/// The copy is what the test writes to. A durable effect (`table!`, `view!`)
+/// lands in the mounted file, so mounting the ball's shared extraction instead
+/// hands one cell's tables to every cell after it: of two cells that create
+/// one name, the second refuses, and the workers decide which is second.
 ///
 /// Shared by the ordinary DDL phase and the isolated phase: a test must not
 /// see a different working directory because of which phase ran it.
 fn prepare_ddl_workspace(
     code_id: i64,
+    mount_path: &Path,
     ddl_map: &std::collections::HashMap<i64, Vec<(String, String)>>,
     db_paths: &std::collections::HashMap<i64, PathBuf>,
-) -> Result<Option<PathBuf>, String> {
-    let Some(files) = ddl_map.get(&code_id) else {
-        return Ok(None);
-    };
+) -> Result<(PathBuf, PathBuf), String> {
     let uid = ISOLATE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = PathBuf::from(format!("/tmp/dql-ddl-{}-{}", std::process::id(), uid));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("create ddl dir: {}", e))?;
     copy_databases_to_work_dir(&dir, db_paths)?;
-    write_ddl_files(&dir, files)?;
-    Ok(Some(dir))
+    if let Some(files) = ddl_map.get(&code_id) {
+        write_ddl_files(&dir, files)?;
+    }
+    let mount = dir
+        .join("databases")
+        .join(mount_path.file_name().unwrap_or_default());
+    Ok((dir, mount))
 }
 
 fn write_ddl_files(dir: &Path, files: &[(String, String)]) -> Result<(), String> {
@@ -1128,7 +1131,7 @@ fn run_ball(
     // of its own.
     //
     // Everything else runs on one shared server through one loop. There is no
-    // per-kind loop any more: a kind decides what a test's workspace holds
+    // per-kind loop: a kind decides what a test's workspace holds
     // (`prepare_workspace`), never whether that workspace is established.
     let mut shared_runs = Vec::new();
     let mut isolated_runs = Vec::new();
@@ -1145,7 +1148,6 @@ fn run_ball(
     }
 
     // The packed order with kinds grouped — SEF, then DDL, then DML — is the
-    // arrangement the corpus has always been read in, so it stays the
     // default. It is a default and not a requirement: outcomes may not depend
     // on it, and `--order` is how that is checked.
     let kind_rank = |kind: &str| match kind {
@@ -1163,7 +1165,6 @@ fn run_ball(
     let db_paths = Arc::new(db_paths);
     let ddl_map = Arc::new(ddl_map);
     let init_map = Arc::new(init_map);
-    let tmpdir = Arc::new(tmpdir);
 
     let max_workers = limits().workers.max(1);
 
@@ -1223,7 +1224,6 @@ fn run_ball(
                 let ddl_map = Arc::clone(&ddl_map);
                 let init_map = Arc::clone(&init_map);
                 let shared_runs = Arc::clone(&shared_runs);
-                let tmpdir = Arc::clone(&tmpdir);
 
                 std::thread::spawn(move || -> Result<WorkerResult, String> {
                     let mut link = Link::connect(&socket, limits().query_timeout)?;
@@ -1244,19 +1244,18 @@ fn run_ball(
                         // built here, dropped at the end of this arm. The
                         // world inside it is established by `in_world` and
                         // cannot be inherited by the next test.
-                        let exec =
-                            match prepare_workspace(run, &db_paths, &ddl_map, &init_map, &tmpdir) {
-                                Ok(workspace) => {
-                                    let deadline = Deadline::starting_now(limits().query_timeout);
-                                    link.in_world(workspace.world(), |session, orientation| {
-                                        execute(session, run, orientation, deadline)
-                                    })
-                                }
-                                // A workspace that could not be built is this
-                                // test's error, not a reason to drop the rest of
-                                // the shard.
-                                Err(e) => Err(format!("workspace: {}", e)),
-                            };
+                        let exec = match prepare_workspace(run, &db_paths, &ddl_map, &init_map) {
+                            Ok(workspace) => {
+                                let deadline = Deadline::starting_now(limits().query_timeout);
+                                link.in_world(workspace.world(), |session, orientation| {
+                                    execute(session, run, orientation, deadline)
+                                })
+                            }
+                            // A workspace that could not be built is this
+                            // test's error, not a reason to drop the rest of
+                            // the shard.
+                            Err(e) => Err(format!("workspace: {}", e)),
+                        };
 
                         judge(
                             &ball_name,
@@ -1298,7 +1297,6 @@ fn run_ball(
                 let ddl_map = Arc::clone(&ddl_map);
                 let init_map = Arc::clone(&init_map);
                 let isolated_runs = Arc::clone(&isolated_runs);
-                let tmpdir = Arc::clone(&tmpdir);
 
                 std::thread::spawn(move || -> Result<WorkerResult, String> {
                     let mut result = WorkerResult {
@@ -1316,8 +1314,7 @@ fn run_ball(
                                 .expect("isolated runs declare a wall clock"),
                         );
                         let t0 = Instant::now();
-                        let exec =
-                            run_isolated(run, &db_paths, &ddl_map, &init_map, &tmpdir, budget);
+                        let exec = run_isolated(run, &db_paths, &ddl_map, &init_map, budget);
                         judge(
                             &ball_name,
                             run.run_id,
@@ -1348,10 +1345,10 @@ fn run_ball(
         ball_name, total, passed, failed, errors, meh
     );
 
-    let _ = std::fs::remove_dir_all(&*tmpdir);
+    let _ = std::fs::remove_dir_all(&tmpdir);
 
-    // Match pack-man semantics: exit code reflects infrastructure health,
-    // not test findings. FAILs and ERRORs are reported results, not runner failures.
+    // Exit code reflects infrastructure health, not test findings. FAILs and
+    // ERRORs are reported results, not runner failures.
     Ok(!any_worker_error)
 }
 
@@ -1588,9 +1585,7 @@ mod tests {
     /// The mount a world is established with is the silent request here, so
     /// `in_world` finds the poisoned session under it before the test runs at
     /// all. The fresh session it takes must be one the bounded worker can
-    /// actually serve: carrying the poisoned session into the retry is how a
-    /// `?` on the next setup took every remaining test in the shard out of the
-    /// reported totals.
+    /// actually serve.
     #[test]
     fn an_unestablishable_world_lands_on_a_session_the_bounded_worker_can_serve() {
         let socket = stub_socket(line!());

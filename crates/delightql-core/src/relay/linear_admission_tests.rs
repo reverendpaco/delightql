@@ -123,11 +123,14 @@ fn a_block_refused_after_its_statement_ran_is_the_calls_answer() {
     let mut relay = relay_over(&mut system, shared_sqlite());
     based(&mut relay, &dir);
     ran(&mut relay, "consult!(\"a.dql\", \"lib::a\")(*)");
-    answer(
+    // The block's family breaks a head law, judged when the block is
+    // admitted: after the statement it trails has run.
+    let why = answer(
         &mut relay,
-        "enlist!(\"lib::a\")(*) (~~ddl:\"_reserved\" f(*) :- _(x @ 1) ~~)",
+        "enlist!(\"lib::a\")(*) (~~ddl f(x) :- _(x @ 1)\nf(x, y) :- _(x, y @ 1, 2) ~~)",
     )
-    .expect_err("a reserved child refuses");
+    .expect_err("a family whose heads differ in arity refuses");
+    assert!(why.contains("arity"), "{why}");
     // The statement's effect stands, as it would had the block been the
     // next call.
     assert_eq!(one_column(&mut relay, "items(*)"), ["from_lib_a"]);

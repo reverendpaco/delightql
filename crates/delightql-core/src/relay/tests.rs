@@ -112,6 +112,36 @@ fn imported_route_carries_every_value_kind() {
     assert_eq!(fetch_cells(&mut relay, response), vec![every_kind_cells()]);
 }
 
+/// A result-protocol party's answer crosses the imported road as the party
+/// stated it: its dimensions — positions, names, descriptors, an empty
+/// descriptor among them — and every cell's bytes, including those a
+/// lossy UTF-8 reading would merge. Nothing is elected, and the value
+/// reading is never consulted.
+#[test]
+fn imported_party_route_carries_the_stated_result() {
+    let conn = shared_sqlite();
+    let mut system = fresh_system();
+    let connection_id = register_connection(&mut system, Arc::new(Mutex::new(PartyConnection)));
+    let mut relay = relay_over(&mut system, conn);
+
+    let response = relay.handle_plan(&plan(vec![ship_on("SELECT stated", connection_id)]));
+    let ServerTerm::Header { dimensions, .. } = &response else {
+        panic!("expected Header, got {response:?}");
+    };
+    let stated: Vec<(u64, Vec<u8>, Vec<u8>)> = dimensions
+        .iter()
+        .map(|d| (d.position, d.name.clone(), d.descriptor.clone()))
+        .collect();
+    assert_eq!(
+        stated,
+        party_columns()
+            .into_iter()
+            .map(|c| (c.position, c.name, c.descriptor))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(fetch_cells(&mut relay, response), vec![party_cells()]);
+}
+
 /// An absent cell and a cell spelling `NULL` are not equal — the property
 /// the three route pins above each depend on, said once on its own so a
 /// failure reads as what it is.
@@ -192,9 +222,93 @@ impl DatabaseIntrospector for NoEntities {
     }
 }
 
+// ---------------------------------------------------------------------
+// A result-protocol party connection: answers a statement's result as
+// stated columns and cells, the way an adapter connection does.
+// ---------------------------------------------------------------------
+
+struct PartyConnection;
+
+fn party_columns() -> Vec<delightql_types::StatedColumn> {
+    [
+        (1, "absent", &b""[..]),
+        (2, "empty", b"VARCHAR"),
+        (3, "text_null", b"text"),
+        (5, "nul", b"BLOB"),
+        (8, "ff", b"bytea"),
+        (13, "fe", &[0xfe, b'x'][..]),
+        (21, "replacement", b""),
+    ]
+    .into_iter()
+    .map(
+        |(position, name, descriptor)| delightql_types::StatedColumn {
+            position,
+            name: name.as_bytes().to_vec(),
+            descriptor: descriptor.to_vec(),
+            minted: false,
+        },
+    )
+    .collect()
+}
+
+fn party_cells() -> Vec<Cell> {
+    vec![
+        None,
+        Some(vec![]),
+        Some(b"NULL".to_vec()),
+        Some(vec![0x61, 0x00, 0x62]),
+        Some(vec![0x00, 0x01, 0xff]),
+        Some(vec![0x00, 0x01, 0xfe]),
+        Some(vec![0x00, 0x01, 0xef, 0xbf, 0xbd]),
+    ]
+}
+
+impl DatabaseConnection for PartyConnection {
+    fn execute(&self, _sql: &str, _params: &[DbValue]) -> delightql_types::Result<usize> {
+        Ok(0)
+    }
+
+    fn last_insert_rowid(&self) -> delightql_types::Result<i64> {
+        Ok(0)
+    }
+
+    fn query_row_values(
+        &self,
+        _sql: &str,
+        _params: &[DbValue],
+    ) -> delightql_types::Result<Option<Vec<DbValue>>> {
+        panic!("a statement result is never read as values from a party connection")
+    }
+
+    fn query_all_rows(
+        &self,
+        _sql: &str,
+        _params: &[DbValue],
+    ) -> delightql_types::Result<(Vec<String>, Vec<Vec<DbValue>>)> {
+        panic!("a statement result is never read as values from a party connection")
+    }
+
+    fn query_answer(
+        &self,
+        _sql: &str,
+    ) -> delightql_types::Result<delightql_types::ConnectionAnswer> {
+        Ok(delightql_types::ConnectionAnswer::Cells {
+            columns: party_columns(),
+            rows: vec![party_cells()],
+        })
+    }
+}
+
 fn register_probe_connection(system: &mut crate::system::DelightQLSystem) -> i64 {
+    register_connection(system, Arc::new(Mutex::new(ProbeConnection)))
+}
+
+fn register_connection(
+    system: &mut crate::system::DelightQLSystem,
+    connection: Arc<Mutex<dyn DatabaseConnection>>,
+) -> i64 {
     let components = ConnectionComponents {
-        connection: Arc::new(Mutex::new(ProbeConnection)),
+        connection,
         schema: Box::new(MockSchemaProvider::new()),
         introspector: Box::new(NoEntities),
         db_type: "sqlite".to_string(),
@@ -203,7 +317,12 @@ fn register_probe_connection(system: &mut crate::system::DelightQLSystem) -> i64
         mounted_schema: None,
     };
     let (connection_id, _entities) = system
-        .register_external_connection(components, "data::probe", "mock://probe")
+        .register_external_connection(
+            components,
+            "data::probe",
+            "mock://probe",
+            crate::system::LiveSession::Opened,
+        )
         .expect("an imported connection registers");
     assert!(
         connection_id >= 3,
@@ -412,6 +531,46 @@ fn a_submission_is_canonical_text_and_the_wrap_is_the_host_s() {
     assert!(two.contains("found 2 queries"), "{two}");
 }
 
+/// A submission's bytes are source: a malformed sequence refuses the whole
+/// submission under `parse/encoding`, naming where it starts, and the
+/// relay answers the next statement. A written U+FFFD is an ordinary
+/// character, never this refusal.
+#[test]
+fn a_submission_that_is_not_utf8_refuses_whole() {
+    let mut system = fresh_system();
+    let mut relay = relay_over(&mut system, shared_sqlite());
+    let wrapped = delightql_cst::prompt_wrap("_(x @ \"aMARKb\")")
+        .into_owned()
+        .into_bytes();
+    let at = wrapped.windows(4).position(|w| w == b"MARK").unwrap();
+    for malformed in [&b"\xff"[..], b"\x80", b"\xe2\x82", b"\xed\xa0\x80"] {
+        let mut text = wrapped[..at].to_vec();
+        text.extend_from_slice(malformed);
+        text.extend_from_slice(&wrapped[at + 4..]);
+        match relay.handle(ClientTerm::Query { text }) {
+            ServerTerm::Error(error) => {
+                assert_eq!(
+                    String::from_utf8_lossy(error.identity()),
+                    "delightql-error://parse/encoding"
+                );
+                let message = String::from_utf8_lossy(error.message()).into_owned();
+                assert!(
+                    message.contains(&format!(
+                        "the submitted query is not UTF-8: 0x{:02X}",
+                        malformed[0]
+                    )) && message.contains(&format!("byte offset {at}")),
+                    "{malformed:?}: {message}"
+                );
+            }
+            other => panic!("{malformed:?}: expected a refusal, got {other:?}"),
+        }
+    }
+    assert_eq!(
+        text_rows(&mut relay, "_(x @ \"a\u{FFFD}b\")"),
+        [[Some("a\u{FFFD}b".to_string())]]
+    );
+}
+
 /// What a submission of canonical text answers, as rows of text.
 fn canonical_rows(relay: &mut TestRelay<'_>, text: &str) -> Vec<Vec<String>> {
     let term = relay.handle(ClientTerm::Query {
@@ -469,6 +628,152 @@ fn a_submission_of_definitions_lands_in_home() {
         canonical_rows(&mut relay, "(~~ddl four(*) :- _(v @ 4) ~~)\n?- four(*)"),
         [["4"]],
         "a block before the query leads it"
+    );
+}
+
+/// A SUBMISSION OF DEFINITIONS IS JUDGED WHERE IT IS ADMITTED: a value or
+/// truth cycle it declares refuses under its recursion identity with no call
+/// or citation, and a refused submission publishes nothing — neither its
+/// lawful sibling nor its replacement of an earlier definition. A lawful
+/// submission whose definition reads a name declared after it is admitted.
+///
+/// Not a ball: every ball statement crosses the host's prompt wrap, so the
+/// corpus never sends this entrance a submission of definitions.
+#[test]
+fn a_submission_of_definitions_refuses_a_cycle_and_publishes_nothing() {
+    let mut system = fresh_system();
+    let mut relay = relay_over(&mut system, shared_sqlite());
+    let definitions = |text: &str| ClientTerm::Query {
+        text: text.as_bytes().to_vec(),
+    };
+
+    canonical_rows(&mut relay, "keep:(n) :- n + 1");
+    assert_eq!(
+        identity_of(relay.handle(definitions(
+            "keep:(n) :- n + 100\nf:(n) :- g:(n) + 1\ng:(n) :- f:(n) - 1"
+        ))),
+        "delightql-error://semantic/recursion/function-form"
+    );
+    assert_eq!(
+        identity_of(relay.handle(definitions("a(x) :- +b(x)\nb(x) :- +a(x)"))),
+        "delightql-error://semantic/recursion/truth-form"
+    );
+    assert_eq!(
+        text_rows(&mut relay, "_(n @ 5) |> (keep:(n) as y)"),
+        [[Some("6".to_string())]],
+        "the refused submission replaced nothing"
+    );
+    assert_eq!(
+        identity_of(relay.handle(statement("_(x @ 1), +b(x)"))),
+        "delightql-error://semantic/resolution/callable_unknown",
+        "the refused submission defined nothing"
+    );
+
+    canonical_rows(&mut relay, "f:(n) :- g:(n) + 1\ng:(n) :- n * 2");
+    assert_eq!(
+        text_rows(&mut relay, "_(n @ 5) |> (f:(n) as y)"),
+        [[Some("11".to_string())]]
+    );
+}
+
+/// A submission of definitions is judged past the parts of a body only a
+/// use can read (a column the caller's row binds, a citation or guard no
+/// definition answers yet, a stage over a relation no definition answers
+/// yet): wherever such a part stands, it hides no call or citation the body
+/// writes. A call's arguments past such a part are read by its callee's
+/// formals: a function written with no argument is a call where the formal
+/// receiving it takes a value, whatever width a spread before it has. A
+/// callable handed to a callee no definition answers is no call: a later
+/// definition of the callee is read at the use (g(5) = 5 + 1 = 6), as is a
+/// later definition of a relation a refused stage reads (two rows,
+/// h(5) = 2), and one handed where a formal taking a callable may receive
+/// it past a spread (e() = max(4, 6) = 6), or past a spread to a callee no
+/// definition answers yet (o() = 4 + 6 = 10).
+///
+/// Not a ball: every ball statement crosses the host's prompt wrap.
+#[test]
+fn a_submission_of_definitions_is_judged_past_what_only_a_use_reads() {
+    let mut system = fresh_system();
+    let mut relay = relay_over(&mut system, shared_sqlite());
+    let function_form = "delightql-error://semantic/recursion/function-form";
+    let truth_form = "delightql-error://semantic/recursion/truth-form";
+    for (text, identity) in [
+        ("f:(.., x) :- age + f:(x)", function_form),
+        ("f:(.., x) :- f:(x) + age", function_form),
+        ("t(x) :- +missing(x), +t(x)", truth_form),
+        ("t(x) :- +t(x), +missing(x)", truth_form),
+        ("f:(x | +missing(x)) :- x\nf:(x) :- f:(x)", function_form),
+        ("f:(x | +missing(x)) :- f:(x)", function_form),
+        ("t(x) :- +missing(x)\nt(x) :- +t(x)", truth_form),
+        ("f:(x) :- g:(x)\ng:(.., x) :- age + f:(x)", function_form),
+        ("a(x) :- +b(x)\nb(x) :- +missing(x), +a(x)", truth_form),
+        (
+            "f:(x) :- missing:(|> (missing.*) |> (f:(x) as y) ~> count:(*))",
+            function_form,
+        ),
+        ("t(x) :- +missing( |> (missing.*), +t(x))", truth_form),
+        (
+            "f:(x) :- missing:(|> (missing.*, f:(x) as y) ~> count:(*))",
+            function_form,
+        ),
+        (
+            "f:(x) :- missing:(|> $(f:())(a) ~> count:(*))",
+            function_form,
+        ),
+        ("f:(x) :- missing:(a @ f:(x))(~> count:(*))", function_form),
+        (
+            "g:(a, b) :- a + b\nf:() :- missing:(|> (g:(missing.*, f:()) as y) ~> max:(y))",
+            function_form,
+        ),
+        (
+            "c:(h:(), a, b) :- h:(a + b)\nf:() :- missing:(|> (c:(abs:(), missing.*, f:()) as y) ~> max:(y))",
+            function_form,
+        ),
+        ("f:() :- missing_fact:(f:()).out", function_form),
+    ] {
+        let submitted = relay.handle(ClientTerm::Query {
+            text: text.as_bytes().to_vec(),
+        });
+        assert_eq!(identity_of(submitted), identity, "{text}");
+    }
+
+    canonical_rows(&mut relay, "g:(x) :- apply:(g:(), x)");
+    canonical_rows(&mut relay, "apply:(k:(), x) :- x + 1");
+    assert_eq!(
+        text_rows(&mut relay, "_(n @ 5) |> (g:(n) as y)"),
+        [[Some("6".to_string())]]
+    );
+
+    canonical_rows(
+        &mut relay,
+        "h:(x) :- rows:(|> (rows.*) |> (x as y) ~> count:(*))",
+    );
+    canonical_rows(&mut relay, "rows(*) :- _(a @ 1; 2)");
+    assert_eq!(
+        text_rows(&mut relay, "_(n @ 5) |> (h:(n) as y)"),
+        [[Some("2".to_string())]]
+    );
+
+    canonical_rows(&mut relay, "k:(a, h:()) :- a");
+    canonical_rows(
+        &mut relay,
+        "e:() :- cells:(|> (k:(cells.*, e:()) as y) ~> max:(y))",
+    );
+    canonical_rows(&mut relay, "cells(*) :- _(a @ 4; 6)");
+    assert_eq!(
+        text_rows(&mut relay, "_(n @ 1) |> (e:() as y)"),
+        [[Some("6".to_string())]]
+    );
+
+    canonical_rows(
+        &mut relay,
+        "o:() :- more:(|> (kk:(more.*, o:()) as y) ~> sum:(y))",
+    );
+    canonical_rows(&mut relay, "kk:(a, h:()) :- a");
+    canonical_rows(&mut relay, "more(*) :- _(a @ 4; 6)");
+    assert_eq!(
+        text_rows(&mut relay, "_(n @ 1) |> (o:() as y)"),
+        [[Some("10".to_string())]]
     );
 }
 
@@ -603,17 +908,162 @@ fn the_declared_keys_are_published_as_setting_key() {
     };
     let mut declared: Vec<_> = rows.iter().map(flags).collect();
     declared.sort();
-    assert_eq!(
-        declared,
-        [
-            ["base_directory", "1", "1", "1"],
-            ["dialect", "0", "0", "0"],
-        ],
-        "{rows:?}"
-    );
+    assert_eq!(declared, [["base_directory", "1", "1", "1"]], "{rows:?}");
     assert!(
         summary("base_directory").contains("relative file path"),
         "{rows:?}"
     );
-    assert!(summary("dialect").contains("connection"), "{rows:?}");
+}
+
+/// What a stopped submission answers, as an identity.
+const STOPPED: &str = "delightql-error://runtime/interrupted";
+
+fn identity_of(term: ServerTerm) -> String {
+    match term {
+        ServerTerm::Error(error) => String::from_utf8_lossy(error.identity()).into_owned(),
+        other => panic!("expected Error, got {other:?}"),
+    }
+}
+
+/// An ordinary query — no program, so no walk — under a standing stop runs
+/// nothing and answers that it was stopped; with the stop cleared, the same
+/// query answers.
+#[test]
+fn an_ordinary_query_under_a_stop_runs_nothing() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut system = fresh_system();
+    let mut relay = relay_over(&mut system, shared_sqlite());
+    let stop = Arc::new(AtomicBool::new(true));
+    relay.set_stop_signal(Arc::clone(&stop));
+    assert_eq!(identity_of(relay.handle(statement("_(x @ 7)"))), STOPPED);
+    stop.store(false, Ordering::SeqCst);
+    assert_eq!(text_rows(&mut relay, "_(x @ 7)"), [[Some("7".to_string())]]);
+}
+
+/// A stop that lands while an ordinary statement stages its source, or
+/// reads an obligation, starts nothing after it — no further staging, no
+/// obligation, no primary statement — and what was staged is still
+/// retired.
+#[test]
+fn a_stop_between_an_ordinary_statements_phases_starts_nothing_after_it() {
+    use crate::pipeline::compiled_query::{CompiledObligation, CompiledQuery};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for (marker, ran) in [
+        ("stage_marker", vec![]),
+        ("obligation_marker", vec!["second staging"]),
+    ] {
+        let conn = shared_sqlite();
+        conn.lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE stage_marker (x); CREATE TABLE obligation_marker (x); \
+                 CREATE TABLE log (phase TEXT);",
+            )
+            .unwrap();
+        // The host's interrupt, landing as the statement that reads
+        // `marker` is prepared: that statement runs, nothing after it.
+        let stop = Arc::new(AtomicBool::new(false));
+        {
+            let (stop, marker) = (Arc::clone(&stop), marker.to_string());
+            conn.lock().unwrap().authorizer(Some(
+                move |context: rusqlite::hooks::AuthContext<'_>| {
+                    if let rusqlite::hooks::AuthAction::Read { table_name, .. } = context.action {
+                        if table_name == marker {
+                            stop.store(true, Ordering::SeqCst);
+                        }
+                    }
+                    rusqlite::hooks::Authorization::Allow
+                },
+            ))
+            .expect("the authorizer is installed");
+        }
+        let mut system = fresh_system();
+        let mut relay = relay_over(&mut system, Arc::clone(&conn));
+        relay.set_stop_signal(Arc::clone(&stop));
+        let compiled = CompiledQuery {
+            primary_sql: "INSERT INTO log VALUES ('primary')".to_string(),
+            obligations: vec![CompiledObligation {
+                sql: "SELECT count(*) >= 0 FROM obligation_marker".to_string(),
+                refusal: crate::diagnostic::Runtime::Obligation {
+                    sql: "obligation".to_string(),
+                }
+                .into(),
+            }],
+            prepare_sqls: vec![
+                "CREATE TEMP TABLE staged AS SELECT x FROM stage_marker".to_string(),
+                "INSERT INTO log VALUES ('second staging')".to_string(),
+            ],
+            cleanup_sqls: vec!["DROP TABLE IF EXISTS temp.staged".to_string()],
+            compiled_for: None,
+            connection_id: None,
+            naming: None,
+            trailing: crate::pipeline::inline_ddl::Trailing::after(Vec::new()),
+        };
+        let (term, staged) = relay.execute_compiled(compiled);
+        let term = relay.settle_staged(term, staged);
+        assert_eq!(identity_of(term), STOPPED, "{marker}");
+        let conn = conn.lock().unwrap();
+        let log: Vec<String> = conn
+            .prepare("SELECT phase FROM log ORDER BY rowid")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(log, ran, "{marker}");
+        let left: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM temp.sqlite_master WHERE name = 'staged'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0, "{marker}: the staging is retired");
+        assert!(conn.is_autocommit(), "{marker}");
+    }
+}
+
+/// A stop between a streaming result's header and its rows: the fetch
+/// computes no row, answers that it was stopped, and the session answers
+/// the next query.
+#[test]
+fn a_stop_before_a_streaming_fetch_computes_no_row() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut system = fresh_system();
+    let mut relay = relay_over(&mut system, shared_sqlite());
+    let stop = Arc::new(AtomicBool::new(false));
+    relay.set_stop_signal(Arc::clone(&stop));
+    let handle = match relay.handle(statement("_(x @ 7)")) {
+        ServerTerm::Header { handle, .. } => handle,
+        other => panic!("expected Header, got {other:?}"),
+    };
+    stop.store(true, Ordering::SeqCst);
+    let fetched = relay.handle(ClientTerm::Fetch {
+        handle,
+        projection: Projection::All,
+        count: u64::MAX,
+        orientation: Orientation::Rows,
+    });
+    assert_eq!(identity_of(fetched), STOPPED);
+    stop.store(false, Ordering::SeqCst);
+    assert_eq!(text_rows(&mut relay, "_(x @ 8)"), [[Some("8".to_string())]]);
+}
+
+/// A submission of definitions under a stop admits nothing.
+#[test]
+fn a_stop_admits_no_definitions() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut system = fresh_system();
+    let mut relay = relay_over(&mut system, shared_sqlite());
+    let stop = Arc::new(AtomicBool::new(true));
+    relay.set_stop_signal(Arc::clone(&stop));
+    let term = relay.handle(ClientTerm::Query {
+        text: b"stopped_def(*) :- _(v @ 2)".to_vec(),
+    });
+    assert_eq!(identity_of(term), STOPPED);
+    stop.store(false, Ordering::SeqCst);
+    assert!(matches!(
+        relay.handle(statement("stopped_def(*)")),
+        ServerTerm::Error(_)
+    ));
 }

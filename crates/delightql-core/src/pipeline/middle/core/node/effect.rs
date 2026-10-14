@@ -102,6 +102,21 @@ pub(crate) enum Verdict {
     Any(RelId),
 }
 
+/// What an act is in its statement's run sequence (THE IMPLICIT RUN).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// A built-in directive: whether its effect transacts, as its
+    /// descriptor declares, so the relations it consumes are one run with
+    /// it.
+    Directive { transacts: bool },
+    /// A rule's invocation (THE USER RULE RECEIPT): the relations its
+    /// formals are bound to, each the call's argument, one relation however
+    /// many clauses read it. They are consumed; its ledger, the union of
+    /// its clause bodies, stands where the invocation does when none of
+    /// them holds an act.
+    Invocation { inputs: Vec<RelId> },
+}
+
 /// One position of a receipt: a constant of the act, or a relation the
 /// receipt carries as an interior value.
 #[derive(Clone, Copy, Debug)]
@@ -112,17 +127,20 @@ pub(crate) enum ReceiptCell {
 
 pub(crate) struct EffectAct {
     operation: String,
+    standing: Standing,
     source: Option<RelId>,
     write: Write,
     verdict: Verdict,
     prints: bool,
-    inputs: Vec<RelId>,
 }
 
 impl EffectAct {
     /// The directive's name as written: the receipt's `operation`.
     pub(crate) fn operation(&self) -> &str {
         &self.operation
+    }
+    pub(crate) fn standing(&self) -> &Standing {
+        &self.standing
     }
     /// The relation the act consumes, when it consumes one.
     pub(crate) fn source(&self) -> Option<RelId> {
@@ -138,16 +156,19 @@ impl EffectAct {
     pub(crate) fn prints(&self) -> bool {
         self.prints
     }
-    /// The relations an invocation's formals are bound to: each is the
-    /// call's argument, one relation however many clauses read it.
+    /// The relations an invocation's formals are bound to; a directive
+    /// has none.
     pub(crate) fn inputs(&self) -> &[RelId] {
-        &self.inputs
+        match &self.standing {
+            Standing::Invocation { inputs } => inputs,
+            Standing::Directive { .. } => &[],
+        }
     }
     /// The relations the act reads besides its source: its target, its
     /// witness, the ledger its verdict reads.
     pub(crate) fn reads(&self) -> Vec<RelId> {
         let mut out: Vec<RelId> = self.source.into_iter().collect();
-        out.extend(self.inputs.iter().copied());
+        out.extend(self.inputs().iter().copied());
         if let Write::Rows { target, .. } = &self.write {
             out.push(*target);
         }
@@ -181,12 +202,11 @@ pub(crate) enum WriteSpec {
 /// call supply.
 pub(crate) struct EffectSpec {
     pub(crate) operation: String,
+    pub(crate) standing: Standing,
     pub(crate) source: Option<RelId>,
     pub(crate) write: WriteSpec,
     pub(crate) verdict: Verdict,
     pub(crate) prints: bool,
-    /// The relations an invocation's formals are bound to.
-    pub(crate) inputs: Vec<RelId>,
     /// The receipt's columns, in the descriptor's order.
     pub(crate) receipt: Vec<(Name, ReceiptCell)>,
 }
@@ -254,6 +274,13 @@ impl Builder {
                 crate::pipeline::middle::core::decide::document::observed(&p.interior, consumer)?;
             }
         }
+        // An invocation writes nothing and consumes nothing of its own: its
+        // ledger answers for it.
+        if matches!(spec.standing, Standing::Invocation { .. })
+            && !(spec.source.is_none() && matches!(spec.write, WriteSpec::None) && matches!(spec.verdict, Verdict::Any(_)))
+        {
+            return Err(refuse::elaboration_contract("an invocation that answers otherwise than by its ledger"));
+        }
         let write = match spec.write {
             WriteSpec::None => Write::None,
             WriteSpec::Session { directive, report } => {
@@ -310,11 +337,11 @@ impl Builder {
         })?;
         let act = EffectAct {
             operation: spec.operation,
+            standing: spec.standing,
             source: spec.source,
             write,
             verdict: spec.verdict,
             prints: spec.prints,
-            inputs: spec.inputs,
         };
         Ok(self.push_relation(
             RelKind::Receipt {
@@ -416,7 +443,7 @@ fn clash(verb: &str, spec: CreatedSpec) -> Result<Created, Refusal> {
     })
 }
 
-/// THE CREATION CONNECTION (materialization-law §2): the target selects the
+/// THE CREATION CONNECTION (materialization-law: Connection attribution): the target selects the
 /// connection; the connections of the physical reads the source reaches are
 /// a compatibility check. A source with no physical read creates on the
 /// target's connection; one that reads another connection refuses, since
@@ -432,8 +459,8 @@ fn same_connection(arena: &impl Judging, verb: &str, source: RelId, placement: &
     });
     match other {
         // Where `sys::` rows are physically visible to a creation is
-        // docketed (materialization-law §2, requirement 4): counting the
-        // connection that serves them settles nothing.
+        // docketed (materialization-law: Connection attribution, requirement 4):
+        // counting the connection that serves them settles nothing.
         Some((_, namespace)) if namespace == "sys" || namespace.starts_with("sys::") => {
             Err(refuse::creation_sys_source(verb, &placement.target_path(), &namespace))
         }

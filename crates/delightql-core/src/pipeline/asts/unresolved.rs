@@ -5,7 +5,7 @@
 // This module defines the unresolved (syntactic) AST that comes directly from
 // the builder phase. It contains NO semantic information - only syntax structure.
 //
-// Based on analysis of 64 builder_output sketches, this design captures:
+// This design captures:
 // 1. Pure syntactic structure with no semantic markers
 // 2. Clean separation of relations, operators, and expressions
 // 3. Support for all DelightQL syntactic features

@@ -67,7 +67,7 @@ impl EffectExecutable for ConsultTreePredicate {
     fn execute(
         &self,
         arguments: &[DomainExpression],
-        alias: Option<String>,
+        _alias: Option<String>,
         system: &mut crate::system::DelightQLSystem,
     ) -> Result<EntityResult> {
         if arguments.len() != 2 {
@@ -84,12 +84,11 @@ impl EffectExecutable for ConsultTreePredicate {
             super::consult::extract_string_literal(&arguments[1], "root_namespace")?;
         let returned_rows = consult_tree_act(system, &dir_path, &root_namespace)?;
 
-        Ok(EntityResult::Relation(super::descriptor_tree_receipt(
+        Ok(EntityResult::Receipt(super::descriptor_tree_receipt(
             "consult_tree",
             &[Some(dir_path.clone()), Some(root_namespace.clone())],
             crate::pipeline::asts::effects::ReceiptPayload::ConsultedFiles.heading().unwrap_or_default(),
             &returned_rows,
-            alias,
         )))
     }
 }

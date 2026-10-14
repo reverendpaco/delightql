@@ -103,12 +103,6 @@ pub enum Directive {
     #[leaf("reconsult/uncompensable", class = Syntax, summary = "reconsult! of a pre-existing namespace inside a consulted program.")]
     #[error("Validation error: {message}")]
     ReconsultUncompensable { message: String },
-
-    /// consult_concat! could not compensate an external effect an earlier
-    /// segment had made.
-    #[leaf("consult_concat/uncompensable", class = Syntax, summary = "consult_concat! cannot compensate an earlier segment's effects.")]
-    #[error("Validation error: {message}")]
-    ConsultConcatUncompensable { message: String },
 }
 
 /// `semantic/directive/binding/…`
@@ -138,10 +132,4 @@ pub enum DirectiveContext {
     #[leaf("liminal_only", class = Syntax, summary = "A liminal-only directive stood outside a load.")]
     #[error("Validation error: {message}")]
     LiminalOnly { message: String },
-
-    /// This directive is a pipe terminal: it takes its input from the pipe
-    /// and stands nowhere else.
-    #[leaf("pipe_terminal", class = Syntax, summary = "A pipe-terminal directive stood outside a pipe.")]
-    #[error("Validation error: {message}")]
-    PipeTerminal { message: String },
 }

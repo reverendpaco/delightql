@@ -35,12 +35,12 @@ All definitions -- functions, sigma predicates, higher-order rulesviews, tables,
 
 The following are forbidden:
 
-```{.delightql .am .bad}
+```{.delightql .am .bad error=semantic/ddl/head/param_arity}
 add:(x) :- x + 1        // arity 1
 add:(x, y) :- x + y     // arity 2
 ```
 
-```{.delightql .am .bad}
+```{.delightql .am .bad error=semantic/ddl/head/arity}
 contact(customer_id, email) :- customer(*)
 contact(customer_id, email, phone)  :- customer(*)
 ```

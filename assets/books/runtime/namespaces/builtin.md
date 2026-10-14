@@ -1,16 +1,21 @@
 
 # Built-in Namespaces {.dqlh}
 
-Delightql guarantees the following namespaces:
+Delightql provides the following namespaces:
 
  - `main` -- where data is mounted when a database is provided at start of process
- - `user` -- where consult rules for inline ddl are written
+ - `home` -- where the REPL's definitions (`.ddl` input, inline ddl) are written
  - `std` -- no entities, just a container for other namespaces
- - `std::prelude` -- auto-enlisted
- - `std::string` -- reserved
- - `std::constants` --reserved
- - `std::documentation` -- where the error and danger uris will go
+ - `std::prelude` -- auto-enlisted; the directives and core pseudo-predicates
+ - `std::string` -- string functions
+ - `std::constants` -- named constants such as `nl` and `tab`
  - `std::predicates` -- for `like` and `between`
+ - `std::help` -- `operators(*)`, the operator sigils as a relation
+ - `std::info` -- `tables(*)`, the tables visible in the session
+ - `std::json`, `std::math`, `std::reshape` -- JSON, aggregate and reshaping
+   (pivot) helpers
+
+`std::(*)` lists the `std` namespaces.
 
 > While introspectable system tables may be seen
 > and used ( located at all namespaces with a `sys` prefix)

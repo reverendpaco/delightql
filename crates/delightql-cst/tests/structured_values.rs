@@ -4,9 +4,8 @@
 //! The structured-value spellings the grammar admits.
 //!
 //! **`{}` AND `[]` ARE CONSTRUCTORS.** A record or tuple with zero members is
-//! a value in its own right, wherever a nonempty constructor may stand. The
-//! PATTERN curlies are unchanged: a pattern binds a heading, and an empty
-//! pattern binds nothing.
+//! a value in its own right, wherever a nonempty constructor may stand. A
+//! pattern binds a heading, and an empty pattern binds nothing.
 //!
 //! **AN EXPONENT IS PART OF NUMBER.** `1e3`, `1.25e-2` and `2E+3` are one
 //! token each — the lexical layer owns the spelling and hands the compiler one

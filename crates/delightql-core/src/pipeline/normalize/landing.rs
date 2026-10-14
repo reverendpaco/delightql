@@ -20,7 +20,7 @@
 //! that stands at more than one place takes the named binder
 //! (`:(|x| x - avg:(x))`). A second bare hole would spell the flowing value
 //! twice under a glyph that names nothing, so it refuses toward the binder —
-//! which now exists, so the refusal names a spelling the author can move to.
+//! the refusal names the binder spelling.
 //!
 //! After this the pipe is GONE. A piped call and a directly-written call are
 //! the same nested application, so nothing downstream branches on how the
@@ -112,7 +112,7 @@ fn is_hole(expression: &DomainExpression<Unresolved>) -> bool {
 
 /// How many holes this form offers a landing.
 ///
-/// A NESTED CALLABLE OWNS ITS OWN SLOT, and that is now the type's doing:
+/// A NESTED CALLABLE OWNS ITS OWN SLOT:
 /// a callable is not a value, so one can only stand under `Callable`, and
 /// the walk stops there. Every other depth is the outer form's — the hole
 /// stands at any value depth, so `x >> upper:(trim:(@))` lands inside

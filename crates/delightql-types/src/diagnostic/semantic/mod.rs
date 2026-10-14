@@ -20,9 +20,8 @@ pub use grounding::{Er, Ground, Grounding};
 pub use recursion::Recursion;
 pub use resolution::{AnonBinding, Ho, Pipe, Resolution, ResolutionSetop};
 pub use shapes::{
-    Anon, Cfe, Compression, Constraint, Cte, Expansion, FactFunction, HoDefinition, Identifier,
-    Interior, Join, Landing, Limitation, Mention, Mode, Narrowing, Set, SetOperation, Setop,
-    Transform, Using, Window,
+    Anon, Cfe, Compression, Constraint, Expansion, FactFunction, Identifier, Interior, Landing,
+    Limitation, Mention, Mode, Narrowing, Set, SetOperation, Setop, Using, Window,
 };
 
 use super::Taxon;
@@ -77,8 +76,8 @@ pub enum Semantic {
     /// Pathing ('col:{.field}', 'col:[0]') reaches into a value; narrowing
     /// ('|> .col{.field}') iterates one. A column declared as a plain scalar
     /// (INTEGER, REAL, BOOLEAN, dates) has no insides to reach into and no
-    /// rows to iterate — aiming these tools at it used to fail
-    /// target-dependently at runtime. Refused at compile time instead. TEXT
+    /// rows to iterate — aiming these tools at it is refused at compile
+    /// time because the failure would be target-dependent at runtime. TEXT
     /// columns stay permissive: documents live in TEXT, and declarations
     /// cannot be trusted to deny it. Aim the tool at a compound value:
     /// something built with {...}/[...], a tree-group, or a document column.
@@ -87,7 +86,7 @@ pub enum Semantic {
     CompoundScalarColumn { message: String },
 
     /// Family for refusals of recursive forms the language does not permit
-    /// (RECURSION-CONTRACT.md). DelightQL recursion is a generator
+    /// (SEMANTICS/recursion-contract-law.md). DelightQL recursion is a generator
     /// (co-recursion): each recursive clause sees only the previous
     /// iteration's rows — never the accumulated result, never itself as a
     /// callable. Forms outside that contract are refused here, each with
@@ -109,7 +108,7 @@ pub enum Semantic {
     #[error(transparent)]
     Ground(Ground),
 
-    /// Family for the grounding/mention doctrine (GROUNDING-AND-MENTION.md):
+    /// Family for the grounding/mention doctrine:
     /// rule heads ground on literals and mentions by canonical spelling;
     /// contexts are symbols; edges are declared, finite, and selected by
     /// their terms' exact canonical spellings. Subhierarchy: head/ (clause
@@ -137,9 +136,9 @@ pub enum Semantic {
     #[error("Validation error: {message}")]
     LimitValue { message: String },
 
-    /// Known gaps: forms the language admits whose implementation this
-    /// release does not carry.
-    #[family("limitation", summary = "A known limitation of this release.")]
+    /// Forms the language admits that the compiler does not carry: a known
+    /// gap, refused by name rather than answered wrongly.
+    #[family("limitation", summary = "A form the language admits and the compiler does not carry.")]
     #[error(transparent)]
     Limitation(Limitation),
 
@@ -188,14 +187,6 @@ pub enum Semantic {
     #[error(transparent)]
     Compression(Compression),
 
-    /// The CTE family covers query-scoped rules declared with the : neck.
-    #[family(
-        "cte",
-        summary = "A query-scoped rule (CTE) was mis-declared or misused."
-    )]
-    #[error(transparent)]
-    Cte(Cte),
-
     /// Definition assembly: the clauses of one definition must agree, a
     /// group must have one subject, and one name names one entity.
     #[family("ddl", summary = "A definition's clauses or head are ill-formed.")]
@@ -216,11 +207,6 @@ pub enum Semantic {
     #[error(transparent)]
     Effect(Effect),
 
-    /// An edge declaration's chain form.
-    #[leaf("er/chain/declaration", class = Syntax, summary = "An edge was declared with a chain the declaration form does not admit.")]
-    #[error("Validation error: {message}")]
-    ErChainDeclaration { message: String },
-
     /// Expansion of a definition body into its use site.
     #[family(
         "expansion",
@@ -240,13 +226,6 @@ pub enum Semantic {
     #[error("Validation error: {message}")]
     HeadsClauseDisagreement { message: String },
 
-    /// Family for refusals in higher-order definition bodies. Higher-order
-    /// scalar parameters bind by AST substitution at the call — a parameter
-    /// name is a supplied value spliced into the body, never a column of it.
-    #[family("ho", summary = "A higher-order view was parameterized wrongly.")]
-    #[error(transparent)]
-    Ho(HoDefinition),
-
     /// An inchoate (not yet manifested) name was read before anything
     /// published it.
     #[leaf("inchoate/latent_name", class = Syntax, summary = "A latent name was read before it was published.")]
@@ -259,21 +238,10 @@ pub enum Semantic {
     #[error(transparent)]
     Interior(Interior),
 
-    /// Join spellings and their conditions.
-    #[family("join", summary = "A join is ill-formed.")]
-    #[error(transparent)]
-    Join(Join),
-
     /// Where a piped relation lands: the binder and hole discipline.
     #[family("landing", summary = "A pipe landing is ill-formed.")]
     #[error(transparent)]
     Landing(Landing),
-
-    /// The bootstrap store cannot hold a BLOB in a materialized companion
-    /// relation.
-    #[leaf("materialization/bootstrap_blob", class = Syntax, summary = "A BLOB cannot be materialized into the bootstrap store.")]
-    #[error("Validation error: {message}")]
-    MaterializationBootstrapBlob { message: String },
 
     /// The relational membership operator's operands must match in width.
     #[leaf("membership/arity", class = Syntax, summary = "Membership operands differ in width.")]
@@ -292,7 +260,7 @@ pub enum Semantic {
     Mode(Mode),
 
     /// Narrowing reads interior values out of JSON-carrying columns
-    /// (JSON-SUBSTRATE.md): owned at release points, contained elsewhere;
+    /// owned at release points, contained elsewhere;
     /// non-array and malformed values narrow to ZERO ROWS by the
     /// null-interior road. Members refuse narrowing aimed at plainly scalar
     /// columns or ill-formed object literals.
@@ -308,12 +276,6 @@ pub enum Semantic {
     #[leaf("reference/multi_segment_qualifier", class = Syntax, summary = "A qualifier carried more than one segment.")]
     #[error("Validation error: {message}")]
     ReferenceMultiSegmentQualifier { message: String },
-
-    /// The refiner's existence rewrite met a condition it cannot inject
-    /// into the interior it builds.
-    #[leaf("refiner/exists/injection_condition", class = Syntax, summary = "An existence condition cannot be injected.")]
-    #[error("Validation error: {message}")]
-    RefinerExistsInjectionCondition { message: String },
 
     /// Set correlation: how the arms of a set expression may be named and
     /// correlated.
@@ -335,14 +297,6 @@ pub enum Semantic {
     #[family("set_operation", summary = "A set operation's operands do not align.")]
     #[error(transparent)]
     SetOperation(SetOperation),
-
-    /// Lowering shapes the compiler cannot yet carry for a valid query.
-    #[family(
-        "transform",
-        summary = "A valid form has no lowering on this road yet."
-    )]
-    #[error(transparent)]
-    Transform(Transform),
 
     /// The `using all` join's shared-column discipline.
     #[family("using", summary = "A `using` join's columns are ill-determined.")]
