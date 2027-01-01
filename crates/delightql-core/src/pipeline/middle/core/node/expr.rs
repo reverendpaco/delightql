@@ -679,9 +679,8 @@ pub(crate) fn value_facts(arena: &impl Judging, kind: &ExprKind) -> (BinderSet, 
             occ.extend(node.occurrences().iter().copied());
         }
         ExprKind::Scalar { rel, .. } => {
-            let node = arena.rel(*rel);
-            fv.extend(node.fv().iter().copied());
-            occ.extend(node.fv().iter().map(|b| Occurrence::Binder(*b)));
+            fv.extend(arena.rel(*rel).fv().iter().copied());
+            occ.extend(rel_occurrences(arena, *rel));
         }
         ExprKind::Passenger(_) => {}
         ExprKind::Collect { members, .. } => {
@@ -894,6 +893,68 @@ pub(crate) fn truth_evaluates_window(arena: &impl Judging, t: TruthId) -> bool {
         Child::Truth(t) => truth_evaluates_window(arena, t),
         Child::Rel(_) => false,
     })
+}
+
+/// The row occurrences a nested relation reads of its enclosing scope: a
+/// merged key of that scope it reads is that merged key, as a direct read
+/// is, and every other free binder is itself. Reporting a merged key as the
+/// binders behind it misplaces the condition: a preserved operand's key
+/// reads one member, where its binders name two
+/// (predicate-placement-law: Relational dependencies decide placement).
+pub(crate) fn rel_occurrences(arena: &impl Judging, rel: RelId) -> BTreeSet<Occurrence> {
+    use super::walk::{self, Child};
+    let free = arena.rel(rel).fv();
+    let mut occ = BTreeSet::new();
+    if free.is_empty() {
+        return occ;
+    }
+    let outer = |cell: super::Cell, occ: &mut BTreeSet<Occurrence>| {
+        let mut cell = cell;
+        while let super::Cell::Merged(m) = cell {
+            if merge_binders(arena, m).iter().all(|b| free.contains(b)) {
+                occ.insert(Occurrence::Merge(m));
+                break;
+            }
+            cell = arena.merge(m).left();
+        }
+    };
+    let reads = |child: &Child| match child {
+        Child::Rel(r) => arena.rel(*r).fv().iter().any(|b| free.contains(b)),
+        Child::Expr(e) => arena.expr(*e).fv().iter().any(|b| free.contains(b)),
+        Child::Truth(t) => arena.truth(*t).fv().iter().any(|b| free.contains(b)),
+    };
+    let mut seen: BTreeSet<Child> = BTreeSet::new();
+    let mut pending = vec![Child::Rel(rel)];
+    while let Some(child) = pending.pop() {
+        if !seen.insert(child) {
+            continue;
+        }
+        match child {
+            Child::Expr(e) => {
+                if let ExprKind::Merged(m) = arena.expr(e).kind() {
+                    outer(super::Cell::Merged(*m), &mut occ);
+                }
+            }
+            Child::Rel(r) => {
+                if let super::RelKind::Run(run) = arena.rel(r).kind() {
+                    for (m, _, _) in run.merges() {
+                        outer(arena.merge(*m).left(), &mut occ);
+                    }
+                }
+            }
+            Child::Truth(_) => {}
+        }
+        pending.extend(walk::of(arena, child).into_iter().filter(|c| reads(c)));
+    }
+    let merged: BinderSet = occ
+        .iter()
+        .flat_map(|o| match o {
+            Occurrence::Merge(m) => merge_binders(arena, *m),
+            Occurrence::Binder(_) => BinderSet::new(),
+        })
+        .collect();
+    occ.extend(free.iter().filter(|b| !merged.contains(b)).map(|b| Occurrence::Binder(*b)));
+    occ
 }
 
 pub(crate) fn merge_binders(arena: &impl Arena, merge: MergeId) -> BinderSet {

@@ -40,6 +40,10 @@ pub(crate) enum HeaderSpec {
     Disregard,
     /// A ground term: a constraint on the column.
     Constraint(ExprId),
+    /// A written list's probe component (`x in (a; b)`), with the class
+    /// every cell of its column compares under (`listed_class`) and whether
+    /// the membership reads a row of the relation it stands in.
+    Listed { value: ExprId, class: super::EqClass, own_row: bool },
     /// A qualified name: a constraint on the column by the position it
     /// reuses, whose name the header writes.
     Reuse { value: ExprId, name: Name },
@@ -269,7 +273,21 @@ impl Builder {
                 HeaderSpec::Constraint(value) => HeaderSlot::Constraint {
                     value,
                     class: constraint_class(self, value, switches),
+                    listed: None,
                 },
+                HeaderSpec::Listed { value, class, own_row } => {
+                    let at = slots.len();
+                    if rows.iter().any(|row| {
+                        row.get(at).is_some_and(|cell| listed_class(self, value, *cell, own_row, switches) != class)
+                    }) {
+                        return Err(refuse::elaboration_contract("a written list whose column compares under two classes"));
+                    }
+                    HeaderSlot::Constraint {
+                        value,
+                        class,
+                        listed: Some(own_row),
+                    }
+                }
                 HeaderSpec::Reuse { value, name } => {
                     let cell = referenced_cell(self, value);
                     match reused.iter().find(|(n, _, _)| *n == name) {
@@ -295,6 +313,7 @@ impl Builder {
                     HeaderSlot::Constraint {
                         value,
                         class: constraint_class(self, value, switches),
+                        listed: None,
                     }
                 }
                 HeaderSpec::Bind(name) if reused.iter().any(|(n, _, _)| *n == name) => {
@@ -643,15 +662,26 @@ pub(crate) fn pair_membership(
 pub(crate) fn minus_pairs(left: &Heading, right: &Heading) -> Result<Vec<(usize, usize)>, Refusal> {
     use crate::pipeline::middle::core::heading::correspondence::answers_to;
     let mut pairs = Vec::new();
+    let (mut only_left, mut unnamed) = (Vec::new(), false);
     for (l, p) in left.displayed() {
-        let name = p.answering_name().ok_or_else(refuse::minus_names)?;
-        match answers_to(right, name).as_slice() {
-            [r] => pairs.push((l, *r)),
-            _ => return Err(refuse::minus_names()),
+        match p.answering_name() {
+            Some(name) => match answers_to(right, name).as_slice() {
+                [r] => pairs.push((l, *r)),
+                _ => only_left.push(name.to_string()),
+            },
+            None => unnamed = true,
         }
     }
-    if right.displayed().count() != pairs.len() {
-        return Err(refuse::minus_names());
+    let mut only_right = Vec::new();
+    for (r, p) in right.displayed() {
+        match p.answering_name() {
+            Some(name) if !pairs.iter().any(|(_, paired)| *paired == r) => only_right.push(name.to_string()),
+            Some(_) => {}
+            None => unnamed = true,
+        }
+    }
+    if unnamed || !only_left.is_empty() || !only_right.is_empty() || right.displayed().count() != pairs.len() {
+        return Err(refuse::minus_names(&only_left, &only_right, unnamed));
     }
     Ok(pairs)
 }
@@ -721,6 +751,23 @@ pub(crate) fn constraint_class(arena: &impl Judging, value: ExprId, switches: &S
     let named = arena.expr(value).occurrences().len();
     let read = if named == 0 && super::expr::relation_supplied(arena, value) { 1 } else { named };
     decide::equality::class(CmpOp::NullSafeEqual, 1 + read, true, super::Consumer::Filter, switches)
+}
+
+/// The class one candidate of a written list compares with its probe's
+/// component under: the class of `probe = candidate` written where the
+/// membership stands (equality-law: A WRITTEN LIST IS EQUALITY REPEATED). A constant, or a value of
+/// the probe's own row, is a per-row verdict; a candidate reading another
+/// row occurrence is matched by correspondence.
+pub(crate) fn listed_class(
+    arena: &impl Judging,
+    probe: ExprId,
+    candidate: ExprId,
+    own_row: bool,
+    switches: &Switches,
+) -> super::EqClass {
+    let mut read = arena.expr(probe).occurrences().clone();
+    read.extend(arena.expr(candidate).occurrences().iter().copied());
+    decide::equality::class(CmpOp::NullSafeEqual, read.len(), own_row, super::Consumer::Filter, switches)
 }
 
 pub(crate) fn read_access(
@@ -1403,7 +1450,17 @@ pub(crate) fn align(
                 }
             }
             if op == SetOpKind::Smart && out.iter().any(|(l, r)| l.is_none() || r.is_none()) {
-                return Err(refuse::set_name_mismatch());
+                let alone = |heading: &Heading, at: Vec<usize>| -> (Vec<String>, bool) {
+                    let names: Vec<Option<String>> =
+                        at.iter().map(|k| heading.positions()[*k].answering_name().map(|n| n.to_string())).collect();
+                    let unnamed = names.iter().any(Option::is_none);
+                    (names.into_iter().flatten().collect(), unnamed)
+                };
+                let (only_left, left_unnamed) =
+                    alone(left, out.iter().filter(|(_, r)| r.is_none()).filter_map(|(l, _)| *l).collect());
+                let (only_right, right_unnamed) =
+                    alone(right, out.iter().filter(|(l, _)| l.is_none()).filter_map(|(_, r)| *r).collect());
+                return Err(refuse::set_name_mismatch(&only_left, &only_right, left_unnamed || right_unnamed));
             }
             Ok(out)
         }
@@ -1535,21 +1592,15 @@ impl Builder {
         self.fresh_binder(super::BinderSite { heading, rel: None })
     }
 
-    /// A read of a fixpoint's frontier. A self-reference reads the frontier
-    /// whole, under the heading the definition publishes (THE FRONTIER BINDS
-    /// BY ITS OWN HEADING): any other access rebinds or constrains it.
-    pub(crate) fn frontier_read(&mut self, frontier: BinderId, access: AccessSpec) -> Result<RelId, Refusal> {
-        let AccessSpec::All = access else {
-            return Err(refuse::argumentative_binding());
-        };
-        let heading = form::form(Formed::Read {
-            source: self.binder(frontier).heading(),
-            access: ReadForm::All,
-        })?;
+    /// A read of a fixpoint's frontier: the definition's rows so far, under
+    /// the access its parens ask for, as any relation is read
+    /// (recursion-contract-law: THE FRONTIER READS AS A RELATION).
+    pub(crate) fn frontier_read(&mut self, frontier: BinderId, access: AccessSpec, switches: &Switches) -> Result<RelId, Refusal> {
+        let (access, heading) = read_access(self, self.binder(frontier).heading(), access, switches)?;
         Ok(self.push_relation(
             RelKind::Read {
                 source: ReadSource::Frontier(frontier),
-                access: ReadAccess::All,
+                access,
             },
             heading,
         ))

@@ -218,7 +218,7 @@ fn a_shipped_set_that_cannot_be_written_fails_the_command() {
         (r#"printf:("%02000d", 1)"#, long.as_str()),
         (r#""payload""#, "payload"),
     ] {
-        let query = format!("_(x ---- {cell}) |> stdout!(*) |> (null as n)");
+        let query = format!("_(x @ {cell}) |> stdout!(*) |> (null as n)");
         let args = ["--db", "t.sqlite", "-f", "raw", query.as_str()];
 
         let (ok, stdout, stderr) = dql(dir.path(), &args);

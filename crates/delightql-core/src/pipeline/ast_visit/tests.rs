@@ -355,7 +355,6 @@ fn r_i4_recursion_closure_matrix() {
                 effect: crate::pipeline::asts::core::CteEffectDeclaration::Pure,
             },
             crate::pipeline::asts::core::CteAuthority {
-                horizon: crate::pipeline::asts::core::LexicalHorizon::all(),
                 head: crate::pipeline::asts::core::definitions::Head::glob(),
                 origin: Default::default(),
             },

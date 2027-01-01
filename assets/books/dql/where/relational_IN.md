@@ -23,6 +23,7 @@ When the relation already has exactly one column, projection is unnecessary:
 
 ```delightql
 customer(*) |> %(support_rep_id) : support_rep
+=====
 employee(*), employee_id in support_rep(*)
 ```
 

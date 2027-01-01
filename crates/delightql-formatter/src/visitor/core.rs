@@ -177,6 +177,7 @@ impl<'t> Formatter<'t> {
             match form {
                 cst::QuerySequenceChild::Relex(relex) => self.relex(relex)?,
                 cst::QuerySequenceChild::Effrelex(effrelex) => self.effrelex(effrelex)?,
+                cst::QuerySequenceChild::FactForm(fact) => self.echo(fact),
             }
             self.output.newline();
         }

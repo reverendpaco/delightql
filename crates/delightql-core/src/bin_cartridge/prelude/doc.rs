@@ -4,7 +4,7 @@
 //!
 //! Syntax (piped): `<relation of (target, doc)> |> doc!(*)`
 //!
-//! Example: `_(target, doc ---- "sys::identifiers.identifier", "The URI registry.") |> doc!(*)`
+//! Example: `_(target, doc @ "sys::identifiers.identifier", "The URI registry.") |> doc!(*)`
 //!
 //! ## Behavior
 //!

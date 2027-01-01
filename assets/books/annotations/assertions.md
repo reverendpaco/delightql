@@ -5,7 +5,8 @@ relation at the authored point, abort the current run when the property
 answers NO, and otherwise release the exact relation that was checked.
 
 ```delightql
-at_least(n, T(*))(*) : T(*) ~> count:(*) as count, count >= $.n
+at_least(n, T(*))(*) :- T(*) ~> count:(*) as count, count >= $.n
+=====
 
 users(*), age < 20
   !> assert!(at_least(2), "at least two young users")(*)
@@ -20,7 +21,8 @@ closed. Query-scoped and consulted properties retain their lexical identity;
 The label is optional:
 
 ```delightql
-has_rows(T(*))(*) : T(*) |> `exists`(*)
+has_rows(T(*))(*) :- T(*) |> `exists`(*)
+=====
 users(*) !> assert!(has_rows(*))(*)
 ```
 

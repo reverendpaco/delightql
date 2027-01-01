@@ -49,10 +49,11 @@ pub enum Parse {
 
     /// A submission holding several queries was sent where one statement is
     /// the contract. Send each query as its own term, or run the file through
-    /// the sequential entrance.
+    /// the sequential entrance. `advice` is empty, or a sentence about the
+    /// divider when the queries before the last read as its definitions.
     #[leaf("multi_query", class = Syntax, summary = "Several queries stood in a one-statement submission.")]
-    #[error("Parse error: multi-query input rejected: found {count} queries in one submission (send each query separately, or run the file through the sequential entrance)")]
-    MultiQuery { count: usize },
+    #[error("Parse error: multi-query input rejected: found {count} queries in one submission (send each query separately, or run the file through the sequential entrance){advice}")]
+    MultiQuery { count: usize, advice: String },
 
     /// A submission declared definitions beside the goal it runs. A
     /// submission either runs one goal or declares definitions, so a
@@ -194,13 +195,102 @@ pub enum Parse {
     #[error("Parse error: {message}")]
     MetadataInduction { message: String },
 
-    /// There is one accessor door and it takes exactly ONE path, spelled
-    /// with its steps: `x:{.a.b}`. A path is spec, not a value — it never
-    /// evaluates alone and nothing produces one at runtime, so a bare name
-    /// inside the braces can never be fed. `"$…"` is the target engine's own
-    /// path sub-language and stays with the target. `x:[1]` says the same
-    /// thing as `x:{.1}` with a shape that reads as a type: an accessor
-    /// reads, so it takes the one path spelling.
+    /// The key of a metadata group, `key:~> {…}`, is a column reference. A
+    /// computed key (`date:(d):~> {…}`) is computed under a name in an
+    /// earlier stage and grouped by that name.
+    #[leaf("metadata_key", class = Syntax, summary = "A metadata group was keyed by an expression.")]
+    #[error("Parse error: {message}")]
+    MetadataKey { message: String },
+
+    /// A single quote stood in the query, or a string doubled its quotes:
+    /// SQL's string spellings. A string is delimited by double quotes.
+    #[leaf("string_quote", class = Syntax, summary = "SQL string quoting used; a string is delimited by double quotes.")]
+    #[error("Parse error: {message}")]
+    StringQuote { message: String },
+
+    /// An SQL operator with a different DelightQL spelling (`<>`, `||`,
+    /// `&&`, `like`).
+    #[leaf("sql_operator", class = Syntax, summary = "An SQL operator that DelightQL spells differently.")]
+    #[error("Parse error: {message}")]
+    SqlOperator { message: String },
+
+    /// A query's definitions end at a line of three or more `=`, and the
+    /// query follows it. The line is required wherever definitions precede a
+    /// query: at the top of a query, and in the body of a definition that
+    /// opens with definitions of its own.
+    #[leaf("divider", class = Syntax, summary = "The `=====` line between a query's definitions and the query was missing.")]
+    #[error("Parse error: {message}")]
+    Divider { message: String },
+
+    /// A block of definitions has one divider, after the last of them. A
+    /// second `=====` among the definitions would end a block nothing
+    /// opened: only a definition written with `:-` has a body that can open
+    /// with definitions of its own, and a piped source or a label's body is
+    /// not one. Remove the line; the definitions above and below it are one
+    /// block.
+    #[leaf("extra_divider", class = Syntax, summary = "A `=====` line stood among a query's definitions.")]
+    #[error("Parse error: {message}")]
+    ExtraDivider { message: String },
+
+    /// Definitions were written with no query after them. Definitions above
+    /// a `=====` line last for the one query below it.
+    #[leaf("query_missing", class = Syntax, summary = "Definitions were written with no query after them.")]
+    #[error("Parse error: {message}")]
+    QueryMissing { message: String },
+
+    /// A definition's head and body are joined by `:-`. A single `:` joins
+    /// only a body to the name that labels it (`body : name`).
+    #[leaf("definition_neck", class = Syntax, summary = "A definition was written with `:` where `:-` joins its head and body.")]
+    #[error("Parse error: {message}")]
+    DefinitionNeck { message: String },
+
+    /// A run of three or more dashes is a ruled line: it stands on a line of
+    /// its own, under a heading and above its rows, and only a `//` comment
+    /// may follow it there. On one line the separator is `@`. So a run of
+    /// dashes is never a minus sign, a negative number or a comment.
+    #[leaf("ruled_line", class = Syntax, summary = "A line of dashes shared its line; inline, the separator is `@`.")]
+    #[error("Parse error: {message}")]
+    RuledLine { message: String },
+
+    /// A `;` ended the query. It is the union of two relations, and needs
+    /// one on each side.
+    #[leaf("statement_end", class = Syntax, summary = "A `;` ended the query; it stacks two relations.")]
+    #[error("Parse error: {message}")]
+    StatementEnd { message: String },
+
+    /// The query began `SELECT … FROM …`.
+    #[leaf("sql_select", class = Syntax, summary = "An SQL SELECT statement was written.")]
+    #[error("Parse error: {message}")]
+    SqlSelect { message: String },
+
+    /// A function was called without the colon that makes it one.
+    #[leaf("function_call", class = Syntax, summary = "A function call was written without its colon.")]
+    #[error("Parse error: {message}")]
+    FunctionCall { message: String },
+
+    /// A list ended with a comma.
+    #[leaf("trailing_comma", class = Syntax, summary = "A list ended with a comma.")]
+    #[error("Parse error: {message}")]
+    TrailingComma { message: String },
+
+    /// A number was written in a spelling the language does not read. A
+    /// number starts with a digit (`0.5`, never `.5`). An underscore stands
+    /// between two digits (`1_000`, never `1_000_` or `1__0`). A hexadecimal
+    /// or octal number fits a 64-bit signed integer, the largest being
+    /// `0x7fffffffffffffff`. A row bound, a column ordinal, a span end and a
+    /// reposition take a whole number in any spelling (`#<1_000`, `|0x1|`),
+    /// never a decimal or an exponent form.
+    #[leaf("number", class = Syntax, summary = "A number was written in a spelling the language does not read.")]
+    #[error("Parse error: {message}")]
+    Number { message: String },
+
+    /// There is one accessor and it takes exactly ONE path, written after
+    /// `:.` with a dot before each further step: `x:.a.b`. Braces are a
+    /// shape and group nothing around one path. A path is spec, not a value
+    /// — it never evaluates alone and nothing produces one at runtime, so a
+    /// bare name can never be fed. `"$…"` is the target engine's own path
+    /// sub-language and stays with the target. `x:[1]` says the same thing
+    /// as `x:.1` with a shape that reads as a type.
     #[leaf("path_variable", class = Syntax, summary = "The json accessor was handed something other than one literal path.")]
     #[error("Parse error: {message}")]
     PathVariable { message: String },
@@ -265,20 +355,18 @@ pub enum Parse {
     /// holds a name or a ground term, optionally labeled with `as`. A call
     /// or expression computes, and a computation is not a name — a head
     /// that computes is not a head. Compute in the body and label the
-    /// result: `h(*) : body |> (count:(a) as n)`.
+    /// result: `h(*) :- body |> (count:(a) as n)`.
     #[leaf("head_computes", class = Syntax, summary = "A defining head contained a computation.")]
     #[error("Parse error: {message}")]
     HeadComputes { message: String },
 
-    /// `&` bounds arguments only in a two-group call, where the lifted rows
-    /// follow it and dissolve into an anonymous-table argument
-    /// (`f(users(*) & 1, 2)(*)`). A one-group call's parentheses are its
-    /// arguments alone, so a `&` tail there has no meaning. The message
-    /// rewrites the call: a tail of bare names is a projection, which
-    /// belongs to the ACCESS group (`json_each(doc, path)(value, type)`);
-    /// a tail of values is lifted rows, and the call needs its access group
-    /// after them (`like_any(x & "a"; "b")(*)`).
-    #[leaf("lift_tail", class = Syntax, summary = "A lift tail stood in a one-group call.")]
+    /// `&` joins along declared edges and bounds nothing in a call's
+    /// parentheses. The message rewrites the call: a tail of bare names is
+    /// a projection, which is piped after the access
+    /// (`json_each(doc, path)(*) |> (value, type)`); a tail of values is
+    /// rows, which are written as a table (`like_any(x, _("a"; "b"))(*)`)
+    /// or as a block (`like_any(x){"a"; "b"}(*)`).
+    #[leaf("lift_tail", class = Syntax, summary = "An `&` stood among a call's arguments.")]
     #[error("Parse error: {message}")]
     LiftTail { message: String },
 
@@ -328,6 +416,11 @@ pub enum Parse {
     #[leaf("ho/relation_actual", class = Syntax, summary = "A compound relation expression stands in a higher-order argument list.")]
     #[error("Parse error: {message}")]
     HoRelationActual { message: String },
+    /// A block written where the call's shape has no place for one. The
+    /// shape is `name( inputs ){ table }( access )`.
+    #[leaf("ho/block", class = Syntax, summary = "A block stands where a call's shape has no place for one.")]
+    #[error("Parse error: {message}")]
+    HoBlock { message: String },
 }
 
 /// `parse/anon/…` — the family's own path is the general ill-shaped literal.
@@ -345,7 +438,7 @@ pub enum ParseAnon {
     /// nothing for it to be. It is not the union identity either — that is
     /// the empty relation OF THE MATCHING SCHEMA, whose typed spelling
     /// (`_(cols @)`) is reserved and not yet available. Write the relation
-    /// you mean: `_(id @ 1)` for a row, or a header form `_(a, b ---- 1, 2)`.
+    /// you mean: `_(id @ 1)` for a row, or a header form `_(a, b @ 1, 2)`.
     /// This diagnosis is recovered from the failed parse's token stream.
     #[leaf("empty", class = Syntax, summary = "There is no empty anonymous table.")]
     #[error("Parse error: {message}")]

@@ -120,7 +120,10 @@ impl<'t> Normalizer<'t> {
                             cst::FunctionParam::ContextMarker(marker) => {
                                 self.declare_context(&mut context, params.is_empty(), marker)?
                             }
-                            param => params.push(self.function_param(param)?),
+                            param => {
+                                let position = params.len() + 1;
+                                params.push(self.function_param(param, position)?)
+                            }
                         }
                     }
                 }
@@ -166,15 +169,30 @@ impl<'t> Normalizer<'t> {
                 let condition = self.require(body.child(), "a sigma body is a truth expression")?;
                 let condition = self.truth_expression(condition)?;
                 let mut params = Vec::new();
+                // A literal's test joins the body: the clause holds where the
+                // argument is that value AND the body does.
+                let mut tests = Vec::new();
                 for child in rule.children() {
-                    if let cst::SigmaRuleChild::Identifier(identifier) = child {
-                        params.push(HoParam::Scalar {
-                            name: self.identifier(identifier),
-                            guard: None,
-                            callable: false,
-                        });
-                    }
+                    let name = match child {
+                        cst::SigmaRuleChild::Identifier(identifier) => self.identifier(identifier),
+                        cst::SigmaRuleChild::LiteralParam(literal) => {
+                            let (name, test) = self.literal_formal(literal, params.len() + 1)?;
+                            tests.push(test);
+                            name
+                        }
+                        _ => continue,
+                    };
+                    params.push(HoParam::Scalar {
+                        name,
+                        guard: None,
+                        callable: false,
+                    });
                 }
+                tests.push(condition);
+                let condition = self.require(
+                    crate::pipeline::asts::core::TruthExpression::all(tests),
+                    "a sigma body is a truth expression",
+                )?;
                 let doc = self.doc_slot(rule.children().filter_map(sigma_doc))?;
                 self.clause(
                     DefKind::Sigma,
@@ -477,7 +495,11 @@ impl<'t> Normalizer<'t> {
         })
     }
 
-    fn function_param(&mut self, node: cst::FunctionParam<'t>) -> Result<HoParam> {
+    fn function_param(
+        &mut self,
+        node: cst::FunctionParam<'t>,
+        position: usize,
+    ) -> Result<HoParam> {
         match node {
             // Handled by the head: a capture is not a parameter.
             cst::FunctionParam::ContextMarker(_) => Err(DelightQLError::from(Parse::General {
@@ -502,6 +524,14 @@ impl<'t> Normalizer<'t> {
                     callable: false,
                 })
             }
+            cst::FunctionParam::LiteralParam(param) => {
+                let (name, test) = self.literal_formal(param, position)?;
+                Ok(HoParam::Scalar {
+                    name,
+                    guard: Some(test),
+                    callable: false,
+                })
+            }
             cst::FunctionParam::PlainParam(param) => {
                 let name = self.require(param.child(), "a parameter has a name")?;
                 Ok(HoParam::Scalar {
@@ -522,7 +552,7 @@ impl<'t> Normalizer<'t> {
     /// clause bodies. What is built here is the fact's authored shape — the
     /// data table and the heading offers its rows make — for the assembler's
     /// one settlement.
-    fn fact_like(&mut self, node: cst::FactLike<'t>) -> Result<ClauseDecl> {
+    pub(super) fn fact_like(&mut self, node: cst::FactLike<'t>) -> Result<ClauseDecl> {
         match node {
             cst::FactLike::FactForm(fact) => {
                 let name = self.require(fact.name(), "a fact names its subject")?;
@@ -546,7 +576,7 @@ impl<'t> Normalizer<'t> {
             // for the necked ho_rule-with-fact-body; ONE ELABORATION — so the
             // head is the one the verbose form writes. The body's header names
             // the output positions, and the sugar's whole claim is that
-            // `f(g)(a, b ---- …)` and `f(g)(a, b) :- _(a, b ---- …)` are the
+            // `f(g)(a, b @ …)` and `f(g)(a, b) :- _(a, b @ …)` are the
             // same definition; a glob head here would make them two, and the
             // squished schema would put the enumeration column on the other
             // side.
@@ -572,7 +602,7 @@ impl<'t> Normalizer<'t> {
                         message: format!(
                             "'{subject}': a parameterized fact names its output positions \
                              in its header, not on its data — write \
-                             `{subject}(…)(name, … ---- rows)`"
+                             `{subject}(…)(name, … @ rows)`"
                         ),
                     }));
                 }
@@ -689,8 +719,13 @@ impl<'t> Normalizer<'t> {
         let mut offers = Vec::new();
         let mut fills = Vec::new();
         for cell in row.children() {
-            let cst::FactRowChild::FactDatum(datum) = cell else {
-                continue;
+            let datum = match cell {
+                cst::FactRowChild::FactDatum(datum) => datum,
+                cst::FactRowChild::ShortFill(fill) => {
+                    fills.push(self.short_fill_parts(fill)?);
+                    continue;
+                }
+                cst::FactRowChild::CommaSigil(_) => continue,
             };
             let mut value = None;
             let mut fill = None;
@@ -728,7 +763,7 @@ impl<'t> Normalizer<'t> {
     /// in the definition, and refusing it later — through a call that found
     /// the wrong number of things, or through SQL that came out malformed —
     /// would blame the caller for what the author wrote.
-    fn fact_function(&mut self, node: cst::FactFunction<'t>) -> Result<ClauseDecl> {
+    pub(super) fn fact_function(&mut self, node: cst::FactFunction<'t>) -> Result<ClauseDecl> {
         use crate::pipeline::asts::core::{FactFunctionArm, FactFunctionMode};
         use crate::pipeline::asts::vocabulary::Vec1;
 
@@ -932,7 +967,7 @@ impl<'t> Normalizer<'t> {
     /// gate acknowledged over a definition is the acknowledgment the
     /// compilation already knows how to weigh. A slot member that reached
     /// neither would be authored syntax nobody consumed.
-    fn doc_slot(
+    pub(super) fn doc_slot(
         &mut self,
         slots: impl Iterator<Item = cst::DocSlot<'t>>,
     ) -> Result<Option<String>> {
@@ -1030,7 +1065,7 @@ fn function_rule_doc(child: cst::FunctionRuleChild<'_>) -> Option<cst::DocSlot<'
     }
 }
 
-fn constant_doc(child: cst::ConstantRuleChild<'_>) -> Option<cst::DocSlot<'_>> {
+pub(super) fn constant_doc(child: cst::ConstantRuleChild<'_>) -> Option<cst::DocSlot<'_>> {
     match child {
         cst::ConstantRuleChild::DocSlot(slot) => Some(slot),
         cst::ConstantRuleChild::DefinitionNeck(_) => None,

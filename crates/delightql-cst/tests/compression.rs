@@ -132,3 +132,43 @@ fn a_mode_compressed_call_needs_no_authored_compression() {
     assert_eq!(count::<FieldSelect>(&tree), 1);
     assert_eq!(count::<CompressedInterior>(&tree), 0);
 }
+
+/// AN `as` AFTER A SINGLETON REDUCTION NAMES ITS VALUE. The same words derive
+/// as a stage name on the chain, and both readings parse the whole statement;
+/// the item's name is the ranked one. A comment before `~>` is an extra and
+/// decides nothing.
+#[test]
+fn a_reduction_keeps_its_name_whatever_precedes_it() {
+    for source in [
+        "t(*), a < 3 ~> count:(*) as n",
+        "t(*), a < 3 // c\n ~> count:(*) as n",
+        "t(*), a < 3 //\n ~> count:(*) as n",
+        "t(*), a < 3 // c\n, b > 1 ~> count:(*) as n",
+        "t(*) |> (a) // c\n ~> max:(a) as n",
+        "t(*), a < 3 // c\n ~> {a} as n",
+        "t(*), a < 3 // c\n ~> a:~> {b} as n",
+    ] {
+        let tree = admits(source);
+        assert_eq!(count::<Naming>(&tree), 1, "{source:?}");
+        assert_eq!(count::<StageName>(&tree), 0, "{source:?}");
+    }
+}
+
+/// A second `as` is the stage's: the value took the first.
+#[test]
+fn a_stage_name_after_a_named_reduction_is_still_one() {
+    for source in [
+        "t(*), a < 3 ~> count:(*) as n as s",
+        "t(*), a < 3 // c\n ~> count:(*) as n as s",
+    ] {
+        let tree = admits(source);
+        assert_eq!(count::<Naming>(&tree), 1, "{source:?}");
+        assert_eq!(count::<StageName>(&tree), 1, "{source:?}");
+    }
+    // Where no value can take the name, the stage does.
+    for source in ["t(*) |> (a) as s", "t(*), a < 3 // c\n |> (a) as s"] {
+        let tree = admits(source);
+        assert_eq!(count::<Naming>(&tree), 0, "{source:?}");
+        assert_eq!(count::<StageName>(&tree), 1, "{source:?}");
+    }
+}

@@ -15,12 +15,13 @@ use crate::system::ReadySystem;
 /// rule whose body is `returning!` of its relation formal, then `three!`.
 /// The shapes are only compiled.
 const LABELS: &str = "\
-one!(*) : _(t @ 1) |> temp_table!(t1(*))(*)
-two!(*) : _(t @ 2) |> temp_table!(t2(*))(*)
-three!(*) : _(t @ 3) |> temp_table!(t3(*))(*)
-both!(*) : _(t @ 4) |> temp_table!(t4(*))(*)
-both!(*) : _(t @ 5) |> temp_table!(t5(*))(*)
-inner!(U(*))(*) : returning!(U(*))(*) ; three!(*)
+one!(*) :- _(t @ 1) |> temp_table!(t1(*))(*)
+two!(*) :- _(t @ 2) |> temp_table!(t2(*))(*)
+three!(*) :- _(t @ 3) |> temp_table!(t3(*))(*)
+both!(*) :- _(t @ 4) |> temp_table!(t4(*))(*)
+both!(*) :- _(t @ 5) |> temp_table!(t5(*))(*)
+inner!(U(*))(*) :- returning!(U(*))(*) ; three!(*)
+=====
 ";
 
 /// The run of each act of `shape`'s program, in program order, the labels

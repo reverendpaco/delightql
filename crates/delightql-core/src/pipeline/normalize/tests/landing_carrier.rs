@@ -52,6 +52,12 @@ fn shape(source: &str) -> String {
     super::support::lispy(&query(source))
 }
 
+/// The same shape with the one fact a default landing keeps set aside:
+/// that the place was not written.
+fn placement_aside(shape: String) -> String {
+    shape.replace("(placed_by_default true)", "(placed_by_default false)")
+}
+
 #[test]
 fn the_argument_row_takes_the_default_landing_at_its_final_place() {
     // ZERO HOLES: the flowing value lands at the row's FINAL place. This is
@@ -59,19 +65,35 @@ fn the_argument_row_takes_the_default_landing_at_its_final_place() {
     no_hole_survives("_(x@1;2) |> (x >> max:(0) as m)");
 
     // THE PIPED SPELLING IS THE DIRECT ONE. The landing is spent at build,
-    // so a step and the call it denotes normalize to the same shape and
-    // nothing downstream can tell which was written.
+    // so a step and the call it denotes normalize to the same application.
     assert_eq!(
-        shape("_(x@1;2) |> (x >> max:(0) as m)"),
+        placement_aside(shape("_(x@1;2) |> (x >> max:(0) as m)")),
         shape("_(x@1;2) |> (max:(0, x) as m)"),
         "a function-pipe step IS the application with the flowing value last"
+    );
+
+    // WHAT THE STEP KEEPS is that the place was a default beside written
+    // arguments: a callee with no declared row has no final formal, and its
+    // reader refuses on exactly this. A written `@`, and a row with nothing
+    // else in it, keep nothing.
+    assert_ne!(
+        shape("_(x@1;2) |> (x >> max:(0) as m)"),
+        shape("_(x@1;2) |> (max:(0, x) as m)"),
+    );
+    assert_eq!(
+        shape("_(x@1;2) |> (x >> max:(0, @) as m)"),
+        shape("_(x@1;2) |> (max:(0, x) as m)"),
+    );
+    assert_eq!(
+        shape("_(x@1;2) |> (x >> abs:() as m)"),
+        shape("_(x@1;2) |> (abs:(x) as m)"),
     );
 
     // ...and it is NOT the application with the flowing value first: the two
     // orders are different applications, so the equality above is a fact
     // about the landing, not about `max` being symmetric here.
     assert_ne!(
-        shape("_(x@1;2) |> (x >> max:(0) as m)"),
+        placement_aside(shape("_(x@1;2) |> (x >> max:(0) as m)")),
         shape("_(x@1;2) |> (max:(x, 0) as m)"),
     );
 }
@@ -81,7 +103,7 @@ fn the_argument_row_takes_the_default_landing_at_its_final_place() {
 #[test]
 fn several_written_arguments_keep_their_order_before_the_landing() {
     assert_eq!(
-        shape("_(x@1;2) |> (x >> coalesce:(0, 50) as m)"),
+        placement_aside(shape("_(x@1;2) |> (x >> coalesce:(0, 50) as m)")),
         shape("_(x@1;2) |> (coalesce:(0, 50, x) as m)"),
     );
 }

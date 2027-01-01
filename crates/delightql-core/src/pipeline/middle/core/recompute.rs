@@ -94,12 +94,6 @@ pub(super) fn check(graph: &Graph) {
         let again = heading_of(graph, node.kind(), within_row);
         assert!(again.as_ref() == Some(node.heading()), "recompute: heading of {id:?}");
         match node.kind() {
-            RelKind::Read {
-                source: ReadSource::Frontier(_),
-                access,
-            } => {
-                assert!(matches!(access, ReadAccess::All), "recompute: {id:?} rebinds a frontier");
-            }
             RelKind::Pipe { input, op } => {
                 assert!(
                     rel::per_row_item(judged, *input, op, node.heading()).is_none(),
@@ -231,9 +225,22 @@ fn heading_of(graph: &Graph, kind: &RelKind, within_row: EqClass) -> Option<Head
         },
         RelKind::Lit { header, aliased, rows } => {
             let structures = rel::lit_structures(judged, header.len(), rows).ok()?;
-            let classes_hold = header.iter().all(|s| match s {
+            let classes_hold = header.iter().enumerate().all(|(k, s)| match s {
                 HeaderSlot::Reuse { class, .. } => *class == within_row,
-                HeaderSlot::Constraint { value, class } => *class == rel::constraint_class(judged, *value, graph.switches()),
+                HeaderSlot::Constraint {
+                    value,
+                    class,
+                    listed: None,
+                } => *class == rel::constraint_class(judged, *value, graph.switches()),
+                HeaderSlot::Constraint {
+                    value,
+                    class,
+                    listed: Some(own_row),
+                } => rows.iter().all(|row| {
+                    row.get(k).is_some_and(|cell| {
+                        *class == rel::listed_class(judged, *value, *cell, *own_row, graph.switches())
+                    })
+                }),
                 HeaderSlot::Bind(_) | HeaderSlot::Anon | HeaderSlot::Disregard => true,
             });
             classes_hold

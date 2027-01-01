@@ -158,34 +158,6 @@ impl StatementBlocks {
     }
 }
 
-/// THE LEXICAL HORIZON of a query-scoped body: the last authored declaration
-/// position the body may see. The query-local name authority assigns the
-/// positions while it reads the block, so visibility is an ordering fact and
-/// never reconstructed from whichever per-kind collection a consumer has.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct LexicalHorizon(usize);
-
-impl LexicalHorizon {
-    pub(crate) fn through(position: usize) -> Self {
-        LexicalHorizon(position)
-    }
-
-    pub(crate) fn all() -> Self {
-        LexicalHorizon(usize::MAX)
-    }
-
-    pub(crate) fn admits(&self, position: usize) -> bool {
-        position <= self.0
-    }
-
-}
-
-impl ToLispy for LexicalHorizon {
-    fn to_lispy(&self) -> String {
-        self.0.to_string()
-    }
-}
-
 /// The manifestation that owns one query-local spelling. Pure and effect
 /// faces are distinct capabilities even where they share one syntax family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,7 +165,13 @@ pub(crate) enum QueryLocalKind {
     Relation,
     Value,
     HigherOrder,
+    /// A relation whose body opens with definitions of its own. It is read
+    /// where a relation is and kept as a clause, because its body is a
+    /// whole query and a binding's chain holds no block.
+    Scoped,
     Sigma,
+    /// A fact function: a callable whose arms are also a finite relation.
+    Fact,
     EffectRelation,
     EffectHigherOrder,
 }
@@ -201,10 +179,11 @@ pub(crate) enum QueryLocalKind {
 impl QueryLocalKind {
     pub(crate) fn description(self) -> &'static str {
         match self {
-            QueryLocalKind::Relation => "common table expression",
+            QueryLocalKind::Relation | QueryLocalKind::Scoped => "common table expression",
             QueryLocalKind::Value => "common function expression",
             QueryLocalKind::HigherOrder => "common higher-order expression",
             QueryLocalKind::Sigma => "common sigma expression",
+            QueryLocalKind::Fact => "fact function",
             QueryLocalKind::EffectRelation => "effect common table expression",
             QueryLocalKind::EffectHigherOrder => "effect common higher-order expression",
         }
@@ -236,7 +215,11 @@ impl QueryLocalDemand {
         matches!(
             (self, kind),
             (QueryLocalDemand::Relation, QueryLocalKind::Relation)
+                | (QueryLocalDemand::Relation, QueryLocalKind::Scoped)
+                | (QueryLocalDemand::Sigma, QueryLocalKind::Scoped)
                 | (QueryLocalDemand::Value, QueryLocalKind::Value)
+                | (QueryLocalDemand::Relation, QueryLocalKind::Fact)
+                | (QueryLocalDemand::Value, QueryLocalKind::Fact)
                 | (QueryLocalDemand::HigherOrder, QueryLocalKind::HigherOrder)
                 | (QueryLocalDemand::Sigma, QueryLocalKind::Relation)
                 | (QueryLocalDemand::Sigma, QueryLocalKind::Sigma)
@@ -252,23 +235,17 @@ impl QueryLocalDemand {
 pub(crate) enum QueryLocalJudgment {
     Lawful(QueryLocalKind),
     WrongKind(QueryLocalKind),
-    NotYetVisible(QueryLocalKind),
     Absent,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct QueryLocalClaim {
-    kind: QueryLocalKind,
-    first_position: usize,
-}
-
-/// ONE CONSTRUCTION-OWNED QUERY-LOCAL NAME FACT. It is populated in authored
-/// order and travels with the unresolved query; resolution spends it with the
-/// definitions, and no later phase carries query-local spelling.
+/// ONE CONSTRUCTION-OWNED QUERY-LOCAL NAME FACT. It travels with the
+/// unresolved query; resolution spends it with the definitions, and no later
+/// phase carries query-local spelling. A CLAIM HAS NO POSITION: every
+/// definition of a block is visible to every body the block holds, so the
+/// order definitions are written in decides nothing here.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct QueryLocalNames {
-    claims: std::collections::HashMap<delightql_types::SqlIdentifier, QueryLocalClaim>,
-    next_position: usize,
+    claims: std::collections::HashMap<delightql_types::SqlIdentifier, QueryLocalKind>,
 }
 
 impl ToLispy for QueryLocalNames {
@@ -276,14 +253,7 @@ impl ToLispy for QueryLocalNames {
         let mut claims = self
             .claims
             .iter()
-            .map(|(name, claim)| {
-                format!(
-                    "(claim {} {:?} {})",
-                    name.to_lispy(),
-                    claim.kind,
-                    claim.first_position
-                )
-            })
+            .map(|(name, kind)| format!("(claim {} {:?})", name.to_lispy(), kind))
             .collect::<Vec<_>>();
         claims.sort();
         format!("(query_local_names {})", claims.join(" "))
@@ -295,75 +265,55 @@ impl QueryLocalNames {
         &mut self,
         name: delightql_types::SqlIdentifier,
         kind: QueryLocalKind,
-    ) -> crate::error::Result<LexicalHorizon> {
-        let position = self.next_position;
-        self.next_position += 1;
+    ) -> crate::error::Result<()> {
         match self.claims.get(&name) {
-            Some(claim) if claim.kind != kind => {
-                return Err(crate::pipeline::bindings::one_query_local_name(&name));
+            Some(claimed) if *claimed != kind => {
+                Err(crate::pipeline::bindings::one_query_local_name(&name))
             }
-            Some(_) => {}
+            Some(_) => Ok(()),
             None => {
-                self.claims.insert(
-                    name,
-                    QueryLocalClaim {
-                        kind,
-                        first_position: position,
-                    },
-                );
+                self.claims.insert(name, kind);
+                Ok(())
             }
         }
-        Ok(LexicalHorizon::through(position))
     }
 
     /// Whether this block CLAIMS a spelling at all — the question a reader
     /// asks when it needs to know that a mention is lexical rather than a
-    /// reference to something outside the query, and has no position to
-    /// judge visibility from.
+    /// reference to something outside the query.
     pub fn declares(&self, name: &delightql_types::SqlIdentifier) -> bool {
         self.claims.contains_key(name)
     }
 
-    /// The kind this block claims a spelling as, whatever position asks and
-    /// wherever its horizon stands: a claim decides a bare mention even
-    /// where resolution will refuse it for kind or visibility.
+    /// The kind this block claims a spelling as, whatever position asks: a
+    /// claim decides a bare mention even where resolution will refuse it
+    /// for kind.
     pub(crate) fn claim(&self, name: &delightql_types::SqlIdentifier) -> Option<QueryLocalKind> {
-        self.claims.get(name).map(|claim| claim.kind)
+        self.claims.get(name).copied()
     }
 
     pub(crate) fn judge(
         &self,
         name: &delightql_types::SqlIdentifier,
-        horizon: LexicalHorizon,
         demand: QueryLocalDemand,
     ) -> QueryLocalJudgment {
-        let Some(claim) = self.claims.get(name) else {
-            return QueryLocalJudgment::Absent;
-        };
-        if !horizon.admits(claim.first_position) {
-            return QueryLocalJudgment::NotYetVisible(claim.kind);
-        }
-        if demand.admits(claim.kind) {
-            QueryLocalJudgment::Lawful(claim.kind)
-        } else {
-            QueryLocalJudgment::WrongKind(claim.kind)
+        match self.claims.get(name) {
+            None => QueryLocalJudgment::Absent,
+            Some(kind) if demand.admits(*kind) => QueryLocalJudgment::Lawful(*kind),
+            Some(kind) => QueryLocalJudgment::WrongKind(*kind),
         }
     }
 
     pub(crate) fn select(
         &self,
         name: &delightql_types::SqlIdentifier,
-        horizon: LexicalHorizon,
         demand: QueryLocalDemand,
     ) -> crate::error::Result<Option<QueryLocalKind>> {
-        match self.judge(name, horizon, demand) {
+        match self.judge(name, demand) {
             QueryLocalJudgment::Lawful(kind) => Ok(Some(kind)),
             QueryLocalJudgment::Absent => Ok(None),
             QueryLocalJudgment::WrongKind(kind) => {
-                Err(query_local_position_refusal(name, kind, demand, false))
-            }
-            QueryLocalJudgment::NotYetVisible(kind) => {
-                Err(query_local_position_refusal(name, kind, demand, true))
+                Err(query_local_position_refusal(name, kind, demand))
             }
         }
     }
@@ -377,30 +327,20 @@ fn query_local_position_refusal(
     name: &delightql_types::SqlIdentifier,
     kind: QueryLocalKind,
     demand: QueryLocalDemand,
-    later: bool,
 ) -> crate::error::DelightQLError {
-    let reason = if later {
-        format!(
-            "the query-local {} '{name}' is declared after this body's lexical horizon",
-            kind.description()
-        )
-    } else {
-        format!(
-            "query-local name '{name}' denotes a {}, which is not lawful in {}",
-            kind.description(),
-            demand.description()
-        )
-    };
     DelightQLError::from(Resolution::CallableUnknown {
         message: format!(
-            "{reason}. A claimed query-local name never falls through to a consulted, catalog, or target definition"
+            "query-local name '{name}' denotes a {}, which is not lawful in {}. A claimed \
+             query-local name never falls through to a consulted, catalog, or target definition",
+            kind.description(),
+            demand.description()
         ),
     })
 }
 
 /// A COMMON HIGHER-ORDER EXPRESSION — the query-scoped parameterized rule,
 /// the third common expression beside the CTE and the CFE: the consulted
-/// `ho_rule`'s (or `effect_rule`'s) head with the SHADOW-NECK. Its clauses
+/// `ho_rule`'s (or `effect_rule`'s) head and neck, written above a query's divider. Its clauses
 /// are ONE assembled definition group, judged by the same assembler every
 /// consulted definition crosses (one subject, one arity, head agreement),
 /// and its body is the query's own text: a pure clause holds its body
@@ -416,27 +356,29 @@ pub struct HoDefinition {
     name: delightql_types::SqlIdentifier,
     effect: CteEffectDeclaration,
     group: crate::pipeline::asts::ddl::DefinitionGroup,
-    horizon: LexicalHorizon,
+    /// Per clause, a fact clause's rows' heading offers; `None` for a rule
+    /// clause.
+    facts: Vec<Option<RowOffers>>,
 }
+
+/// A fact clause's per-row heading offers.
+pub(crate) type RowOffers = Vec<Vec<Option<delightql_types::SqlIdentifier>>>;
 
 /// A COMMON SIGMA EXPRESSION — the query-scoped truth-rule family. Its
 /// clauses are assembled by the same definition-group authority as a
-/// consulted sigma family, while the stamped horizon keeps its body in the
-/// query-local world that declared it.
+/// consulted sigma family.
 #[derive(Debug, Clone)]
 pub struct SigmaDefinition {
     name: delightql_types::SqlIdentifier,
     group: crate::pipeline::asts::ddl::DefinitionGroup,
-    horizon: LexicalHorizon,
 }
 
 impl SigmaDefinition {
     /// THE ONE DOOR: repeated local sigma clauses become one disjoining
-    /// definition group, and the first clause's horizon governs every body.
+    /// definition group.
     pub fn assemble(
         name: delightql_types::SqlIdentifier,
         family: crate::pipeline::asts::ddl::ClauseFamily,
-        horizon: LexicalHorizon,
     ) -> crate::error::Result<Self> {
         let group = crate::pipeline::asts::ddl::DefinitionGroup::assemble(family)?;
         if group.kind() != crate::pipeline::asts::ddl::DefKind::Sigma {
@@ -451,7 +393,6 @@ impl SigmaDefinition {
         Ok(Self {
             name,
             group,
-            horizon,
         })
     }
 
@@ -463,15 +404,11 @@ impl SigmaDefinition {
         &self.group
     }
 
-    pub fn horizon(&self) -> LexicalHorizon {
-        self.horizon
-    }
 }
 
 impl PartialEq for SigmaDefinition {
     fn eq(&self, other: &Self) -> bool {
         self.name == other.name
-            && self.horizon == other.horizon
             && self.group.clauses().len() == other.group.clauses().len()
             && self
                 .group
@@ -492,9 +429,77 @@ impl ToLispy for SigmaDefinition {
             .collect::<Vec<_>>()
             .join(" ");
         format!(
-            "(sigma_definition (name {}) (horizon {}) (clauses {}))",
+            "(sigma_definition (name {}) (clauses {}))",
             self.name.to_lispy(),
-            self.horizon.to_lispy(),
+            clauses
+        )
+    }
+}
+
+/// A QUERY-SCOPED FACT FUNCTION: the consulted fact function's one clause,
+/// assembled by the same definition-group authority. It answers a call and
+/// a relation read.
+#[derive(Debug, Clone)]
+pub struct FactDefinition {
+    name: delightql_types::SqlIdentifier,
+    group: crate::pipeline::asts::ddl::DefinitionGroup,
+}
+
+impl FactDefinition {
+    /// THE ONE DOOR: a second declaration under one name refuses where the
+    /// consulted assembler refuses it.
+    pub fn assemble(
+        name: delightql_types::SqlIdentifier,
+        family: crate::pipeline::asts::ddl::ClauseFamily,
+    ) -> crate::error::Result<Self> {
+        let group = crate::pipeline::asts::ddl::DefinitionGroup::assemble(family)?;
+        if group.kind() != crate::pipeline::asts::ddl::DefKind::FactFunction {
+            return Err(Internal::invariant(
+                "query_local_fact",
+                format!("a query-scoped fact function '{name}' assembled a definition of another kind"),
+            ));
+        }
+        Ok(Self {
+            name,
+            group,
+        })
+    }
+
+    pub fn name(&self) -> &delightql_types::SqlIdentifier {
+        &self.name
+    }
+
+    pub fn group(&self) -> &crate::pipeline::asts::ddl::DefinitionGroup {
+        &self.group
+    }
+
+}
+
+impl PartialEq for FactDefinition {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.group.clauses().len() == other.group.clauses().len()
+            && self
+                .group
+                .clauses()
+                .iter()
+                .zip(other.group.clauses())
+                .all(|(a, b)| a.full_source == b.full_source)
+    }
+}
+
+impl ToLispy for FactDefinition {
+    fn to_lispy(&self) -> String {
+        let clauses = self
+            .group
+            .clauses()
+            .iter()
+            .map(|clause| format!("{:?}", clause.full_source))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!(
+            "(fact_definition (name {}) (clauses {}))",
+            self.name.to_lispy(),
             clauses
         )
     }
@@ -507,23 +512,32 @@ impl HoDefinition {
     pub fn assemble(
         name: delightql_types::SqlIdentifier,
         effect: CteEffectDeclaration,
+        scoped: bool,
         family: crate::pipeline::asts::ddl::ClauseFamily,
-        horizon: LexicalHorizon,
     ) -> crate::error::Result<Self> {
+        use crate::pipeline::asts::ddl::DefKind;
+
+        let facts = family
+            .clauses()
+            .iter()
+            .map(|decl| {
+                (decl.front().kind() == DefKind::Fact).then(|| decl.fact_row_offers().to_vec())
+            })
+            .collect();
         let group = crate::pipeline::asts::ddl::DefinitionGroup::assemble(family)?;
         // THE NAME AND KIND ARE THE CLAUSES' OWN: a pure CHOE's clauses are
-        // parameterized views under its subject; an effect mirror's are
-        // effect rules under the marked subject `name!`.
-        let (kind, subject) = match effect {
-            CteEffectDeclaration::Pure => {
-                (crate::pipeline::asts::ddl::DefKind::HoView, name.clone())
-            }
-            CteEffectDeclaration::DemandsDirective => (
-                crate::pipeline::asts::ddl::DefKind::Effect,
+        // parameterized views under its subject; a relation kept as clauses
+        // is a view or a fact; an effect mirror's are effect rules under
+        // the marked subject `name!`.
+        let (kinds, subject): (&[DefKind], _) = match (effect, scoped) {
+            (CteEffectDeclaration::Pure, false) => (&[DefKind::HoView], name.clone()),
+            (CteEffectDeclaration::Pure, true) => (&[DefKind::View, DefKind::Fact], name.clone()),
+            (CteEffectDeclaration::DemandsDirective, _) => (
+                &[DefKind::Effect],
                 delightql_types::SqlIdentifier::new(format!("{}!", name.as_str())),
             ),
         };
-        if group.kind() != kind || group.name_identifier() != Some(&subject) {
+        if !kinds.contains(&group.kind()) || group.name_identifier() != Some(&subject) {
             return Err(Internal::invariant(
                 "query_local_choe",
                 format!(
@@ -537,8 +551,14 @@ impl HoDefinition {
             name,
             effect,
             group,
-            horizon,
+            facts,
         })
+    }
+
+    /// Per clause, a fact clause's rows' heading offers; `None` for a rule
+    /// clause.
+    pub(crate) fn fact_offers(&self) -> &[Option<RowOffers>] {
+        &self.facts
     }
 
     pub fn name(&self) -> &delightql_types::SqlIdentifier {
@@ -559,19 +579,15 @@ impl HoDefinition {
         &self.group
     }
 
-    pub fn horizon(&self) -> &LexicalHorizon {
-        &self.horizon
-    }
 }
 
 /// Two definitions are the same definition when they are the same
 /// authored text under the same name: the assembled group is derived from
-/// the clauses' characters, and the horizon from the block around them.
+/// the clauses' characters.
 impl PartialEq for HoDefinition {
     fn eq(&self, other: &Self) -> bool {
         self.name == other.name
             && self.effect == other.effect
-            && self.horizon == other.horizon
             && self.group.clauses().len() == other.group.clauses().len()
             && self
                 .group
@@ -603,14 +619,9 @@ impl ToLispy for HoDefinition {
 /// EVERY QUERY-LOCAL BINDING OF ONE QUERY, WITH THE NAME FACT THAT
 /// GOVERNS THEM — one value, minted together and moved together.
 ///
-/// The ledger's positions ARE the horizons stamped on these bindings: the
-/// act that records a claim is the act that hands the binding it governs
-/// its declaration horizon, and no constructor takes a ledger beside
-/// manifestations. So a block cannot be assembled from a ledger and a set
-/// of bindings that were separately chosen, and there is nothing to infer
-/// later from the per-kind collections — inference cannot recover authored
-/// interleaving, so a rebuilt position is free to disagree with the
-/// horizon the authored position minted.
+/// Admitting a binding is what records its claim, and no constructor takes
+/// a ledger beside manifestations. So a block cannot be assembled from a
+/// ledger and a set of bindings that were separately chosen.
 ///
 /// A block with no claim carries no authored binding to claim: that is a
 /// compiler-built query, said by [`QueryLocals::none`] — never by an empty
@@ -622,6 +633,7 @@ pub struct QueryLocals<P: Phase = Unresolved> {
     cfes: P::CfeBindings,
     hos: P::HoBindings,
     sigmas: P::SigmaBindings,
+    facts: P::FactBindings,
     ctes: Vec<CteBinding<P>>,
 }
 
@@ -634,6 +646,7 @@ impl<P: Phase> QueryLocals<P> {
             cfes: P::no_cfe_bindings(),
             hos: P::no_ho_bindings(),
             sigmas: P::no_sigma_bindings(),
+            facts: P::no_fact_bindings(),
             ctes: Vec::new(),
         }
     }
@@ -661,6 +674,11 @@ impl<P: Phase> QueryLocals<P> {
         P::sigma_bindings(&self.sigmas)
     }
 
+    /// The query-scoped fact functions this phase still holds.
+    pub fn facts(&self) -> &[FactDefinition] {
+        P::fact_bindings(&self.facts)
+    }
+
     /// The one name/visibility fact for every binding above.
     pub(crate) fn names(&self) -> &P::QueryLocalNames {
         &self.names
@@ -673,6 +691,7 @@ impl<P: Phase> QueryLocals<P> {
             && P::cfe_bindings(&self.cfes).is_empty()
             && P::ho_bindings(&self.hos).is_empty()
             && P::sigma_bindings(&self.sigmas).is_empty()
+            && P::fact_bindings(&self.facts).is_empty()
     }
 
     /// CROSS A PHASE BOUNDARY AS ONE BLOCK. Whether the claims and the
@@ -690,6 +709,7 @@ impl<P: Phase> QueryLocals<P> {
             cfes: super::phases::carry_cfe_bindings::<P, Q>(self.cfes)?,
             hos: super::phases::carry_ho_bindings::<P, Q>(self.hos)?,
             sigmas: super::phases::carry_sigma_bindings::<P, Q>(self.sigmas)?,
+            facts: super::phases::carry_fact_bindings::<P, Q>(self.facts)?,
             ctes: self
                 .ctes
                 .into_iter()
@@ -704,7 +724,7 @@ impl<P: Phase> QueryLocals<P> {
 /// admitted and rearranged freely: there is no ledger left to disagree with.
 impl<P> QueryLocals<P>
 where
-    P: Phase<QueryLocalNames = (), CfeBindings = (), HoBindings = (), SigmaBindings = ()>,
+    P: Phase<QueryLocalNames = (), CfeBindings = (), HoBindings = (), SigmaBindings = (), FactBindings = ()>,
 {
     pub fn spent(ctes: Vec<CteBinding<P>>) -> Self {
         QueryLocals {
@@ -713,6 +733,7 @@ where
             cfes: (),
             hos: (),
             sigmas: (),
+            facts: (),
             ctes,
         }
     }
@@ -784,6 +805,7 @@ impl QueryLocals<Unresolved> {
             cfes: self.cfes.clone(),
             hos: self.hos.clone(),
             sigmas: self.sigmas.clone(),
+            facts: self.facts.clone(),
             ctes: Vec::new(),
         };
         for cte in standing {
@@ -806,16 +828,16 @@ impl QueryLocals<Unresolved> {
 }
 
 /// One CHOE's clauses as the block reads them: every clause admitted under
-/// one claimed name, in authored order, under the horizon the block stood at
-/// when the FIRST clause was written. A query-local definition is its claim,
+/// one claimed name, in authored order. A query-local definition is its claim,
 /// so the claim partitions the block's clauses; each partition is gathered
 /// into its one family when the block seals.
 #[derive(Debug)]
 struct HoClauseGroup {
     name: delightql_types::SqlIdentifier,
     effect: CteEffectDeclaration,
+    /// Whether the claim is a relation's, kept as clauses.
+    scoped: bool,
     decls: Vec<crate::pipeline::asts::ddl::ClauseDecl>,
-    horizon: LexicalHorizon,
 }
 
 /// One local sigma family's clauses, gathered in authored order. A repeated
@@ -825,7 +847,6 @@ struct HoClauseGroup {
 struct SigmaClauseGroup {
     name: delightql_types::SqlIdentifier,
     decls: Vec<crate::pipeline::asts::ddl::ClauseDecl>,
-    horizon: LexicalHorizon,
 }
 
 /// The one family a claim's clauses gather into. A group exists because a
@@ -874,14 +895,12 @@ impl CfeClause {
 
 /// One value function's clauses as the block reads them: gathered by NAME
 /// in authored order, each with the head it declared, under the positional
-/// signature the first clause declared and the horizon the block stood at
-/// when it was written.
+/// signature the first clause declared.
 #[derive(Debug)]
 struct CfeClauseFamily {
     name: delightql_types::SqlIdentifier,
     formals: CfeFormals,
     context_mode: ContextMode,
-    horizon: LexicalHorizon,
     /// Every clause's head, in authored order: nonempty by construction.
     heads: Vec<super::definitions::Head>,
     /// The clause that opened the family, then every clause that joined:
@@ -913,7 +932,6 @@ impl CfeClauseFamily {
             name,
             formals,
             context_mode,
-            horizon,
             heads,
             first,
             rest,
@@ -926,7 +944,6 @@ impl CfeClauseFamily {
             name,
             formals,
             context_mode,
-            horizon,
             body,
             clause_signatures: ClauseSignatures(heads),
         })
@@ -935,9 +952,9 @@ impl CfeClauseFamily {
 
 /// THE ONE DOOR A QUERY-LOCAL BLOCK IS MINTED THROUGH.
 ///
-/// Bindings are admitted in the order they were written. Admitting one is
-/// what claims its name, and the claim's position is what the binding's
-/// horizon is stamped from — the caller supplies neither. A subject that
+/// Bindings are admitted in the order they were written, which is the
+/// order a family's clauses keep. Admitting one is what claims its name. A
+/// subject that
 /// declares no authored spelling (a compiler-generated clause carrier, a
 /// recursive frontier, a structural read) claims nothing and is admitted
 /// claimless, which is the deliberate statement that no authored name
@@ -951,39 +968,34 @@ pub struct QueryLocalBlock {
     ctes: Vec<CteBinding<Unresolved>>,
     groups: Vec<HoClauseGroup>,
     sigma_groups: Vec<SigmaClauseGroup>,
+    fact_groups: Vec<SigmaClauseGroup>,
 }
 
 impl QueryLocalBlock {
     /// Admit one relation binding. An authored subject claims its
-    /// spelling and receives the block's declaration horizon; every other
-    /// subject stands claimless.
+    /// spelling; every other subject stands claimless.
     pub(crate) fn admit_relation(
         &mut self,
         binding: CteBinding<Unresolved>,
     ) -> crate::error::Result<()> {
-        let binding = if let Some(name) = binding.subject().authored_name().cloned() {
+        if let Some(name) = binding.subject().authored_name().cloned() {
             let kind = if binding.subject().declares_effect() {
                 QueryLocalKind::EffectRelation
             } else {
                 QueryLocalKind::Relation
             };
-            let horizon = self.names.declare(name, kind)?;
-            binding.with_horizon(horizon)
-        } else {
-            binding
-        };
+            self.names.declare(name, kind)?;
+        }
         self.ctes.push(binding);
         Ok(())
     }
 
     /// Admit one clause of a value function. Every clause claims the name;
-    /// a repeated name joins the family the first clause opened, which
-    /// keeps the horizon that clause minted — the family is ONE definition
-    /// with one declaration site. Its clauses' agreement is judged when the
+    /// a repeated name joins the family the first clause opened — the
+    /// family is ONE definition. Its clauses' agreement is judged when the
     /// block seals.
     pub(crate) fn admit_cfe(&mut self, clause: CfeClause) -> crate::error::Result<()> {
-        let horizon = self
-            .names
+        self.names
             .declare(clause.name.clone(), QueryLocalKind::Value)?;
         if let Some(family) = self
             .families
@@ -1016,7 +1028,6 @@ impl QueryLocalBlock {
             name,
             formals,
             context_mode,
-            horizon,
             heads: vec![head],
             first: super::ClauseArm {
                 formals: clause_formals,
@@ -1029,8 +1040,7 @@ impl QueryLocalBlock {
     }
 
     /// Admit one clause of a parameterized definition. Every clause claims
-    /// the subject; the group keeps the horizon the first one minted,
-    /// because that is where the subject became visible.
+    /// the subject.
     pub(crate) fn admit_ho_clause(
         &mut self,
         name: delightql_types::SqlIdentifier,
@@ -1042,15 +1052,36 @@ impl QueryLocalBlock {
         } else {
             QueryLocalKind::HigherOrder
         };
-        let horizon = self.names.declare(name.clone(), kind)?;
+        self.admit_clause(name, kind, effect, decl)
+    }
+
+    /// Admit one clause of a relation whose body opens with definitions of
+    /// its own. It is kept with the parameterized definitions, whose
+    /// clauses hold a whole query, and claimed as a relation.
+    pub(crate) fn admit_scoped_clause(
+        &mut self,
+        name: delightql_types::SqlIdentifier,
+        decl: crate::pipeline::asts::ddl::ClauseDecl,
+    ) -> crate::error::Result<()> {
+        self.admit_clause(name, QueryLocalKind::Scoped, CteEffectDeclaration::Pure, decl)
+    }
+
+    fn admit_clause(
+        &mut self,
+        name: delightql_types::SqlIdentifier,
+        kind: QueryLocalKind,
+        effect: CteEffectDeclaration,
+        decl: crate::pipeline::asts::ddl::ClauseDecl,
+    ) -> crate::error::Result<()> {
+        self.names.declare(name.clone(), kind)?;
         if let Some(group) = self.groups.iter_mut().find(|group| group.name == name) {
             group.decls.push(decl);
             return Ok(());
         }
         self.groups.push(HoClauseGroup {
-            horizon,
             name,
             effect,
+            scoped: kind == QueryLocalKind::Scoped,
             decls: vec![decl],
         });
         Ok(())
@@ -1063,7 +1094,7 @@ impl QueryLocalBlock {
         name: delightql_types::SqlIdentifier,
         decl: crate::pipeline::asts::ddl::ClauseDecl,
     ) -> crate::error::Result<()> {
-        let horizon = self.names.declare(name.clone(), QueryLocalKind::Sigma)?;
+        self.names.declare(name.clone(), QueryLocalKind::Sigma)?;
         if let Some(group) = self
             .sigma_groups
             .iter_mut()
@@ -1075,7 +1106,26 @@ impl QueryLocalBlock {
         self.sigma_groups.push(SigmaClauseGroup {
             name,
             decls: vec![decl],
-            horizon,
+        });
+        Ok(())
+    }
+
+    /// Admit one fact function. A second declaration under the name joins
+    /// the first one's group, where the assembler refuses it as it refuses
+    /// a consulted fact function declared twice.
+    pub(crate) fn admit_fact(
+        &mut self,
+        name: delightql_types::SqlIdentifier,
+        decl: crate::pipeline::asts::ddl::ClauseDecl,
+    ) -> crate::error::Result<()> {
+        self.names.declare(name.clone(), QueryLocalKind::Fact)?;
+        if let Some(group) = self.fact_groups.iter_mut().find(|group| group.name == name) {
+            group.decls.push(decl);
+            return Ok(());
+        }
+        self.fact_groups.push(SigmaClauseGroup {
+            name,
+            decls: vec![decl],
         });
         Ok(())
     }
@@ -1091,6 +1141,7 @@ impl QueryLocalBlock {
             ctes,
             groups,
             sigma_groups,
+            fact_groups,
         } = self;
         let cfes = families
             .into_iter()
@@ -1100,15 +1151,21 @@ impl QueryLocalBlock {
             hos.push(HoDefinition::assemble(
                 group.name,
                 group.effect,
+                group.scoped,
                 claimed_family("query_local_choe", group.decls)?,
-                group.horizon,
             )?);
         }
         for group in sigma_groups {
             sigmas.push(SigmaDefinition::assemble(
                 group.name,
                 claimed_family("query_local_sigma", group.decls)?,
-                group.horizon,
+            )?);
+        }
+        let mut facts = Vec::with_capacity(fact_groups.len());
+        for group in fact_groups {
+            facts.push(FactDefinition::assemble(
+                group.name,
+                claimed_family("query_local_fact", group.decls)?,
             )?);
         }
         Ok(QueryLocals {
@@ -1117,6 +1174,7 @@ impl QueryLocalBlock {
             cfes,
             hos,
             sigmas,
+            facts,
             ctes,
         })
     }
@@ -1139,11 +1197,12 @@ pub struct Query<P: Phase = Unresolved> {
 impl<P: Phase> ToLispy for Query<P> {
     fn to_lispy(&self) -> String {
         format!(
-            "(query (local_names {}) (cfes {}) (hos {}) (sigmas {}) (ctes {}) (body {}))",
+            "(query (local_names {}) (cfes {}) (hos {}) (sigmas {}) (facts {}) (ctes {}) (body {}))",
             self.locals.names.to_lispy(),
             self.locals.cfes.to_lispy(),
             self.locals.hos.to_lispy(),
             self.locals.sigmas.to_lispy(),
+            self.locals.facts.to_lispy(),
             self.locals.ctes.to_lispy(),
             self.body.to_lispy(),
         )
@@ -1198,6 +1257,11 @@ impl<P: Phase> Query<P> {
         self.locals.sigmas()
     }
 
+    /// The query-scoped fact functions this phase still holds.
+    pub fn facts(&self) -> &[FactDefinition] {
+        self.locals.facts()
+    }
+
     /// The body of a query that carries no bindings; the caller keeps the
     /// whole query otherwise.
     pub fn into_bare_body(self) -> std::result::Result<Chain<P>, Box<Query<P>>> {
@@ -1237,12 +1301,12 @@ pub enum CteEffectDeclaration {
 /// another.
 #[derive(Debug, Clone, PartialEq, ToLispy)]
 pub enum AuthoredCteSubject {
-    /// An authored label or head: `expression : name`, `name(*) : body`.
+    /// An authored label or head: `expression : name`, `name(*) :- body`.
     #[lispy("subject:authored")]
     Authored {
         /// The spelling as written. Grouping, registration, and duplicate
-        /// judgment compare by the identifier law — an unstropped spelling
-        /// folds, a stropped one keeps its authored bytes.
+        /// judgment compare by the identifier law: every spelling folds,
+        /// stropped or not.
         #[lispy("name")]
         name: delightql_types::SqlIdentifier,
         /// The label's effect declaration.
@@ -1302,46 +1366,20 @@ mod query_local_name_tests {
     #[test]
     fn one_fact_exhaustively_distinguishes_selection_outcomes() {
         let mut names = QueryLocalNames::default();
-        let earlier = names
-            .declare(SqlIdentifier::new("earlier"), QueryLocalKind::Relation)
-            .expect("first declaration");
         names
-            .declare(
-                SqlIdentifier::new("later"),
-                QueryLocalKind::EffectHigherOrder,
-            )
-            .expect("second declaration");
+            .declare(SqlIdentifier::new("relation"), QueryLocalKind::Relation)
+            .expect("first declaration");
 
         assert_eq!(
-            names.judge(
-                &SqlIdentifier::new("earlier"),
-                earlier,
-                QueryLocalDemand::Relation,
-            ),
+            names.judge(&SqlIdentifier::new("relation"), QueryLocalDemand::Relation),
             QueryLocalJudgment::Lawful(QueryLocalKind::Relation)
         );
         assert_eq!(
-            names.judge(
-                &SqlIdentifier::new("earlier"),
-                earlier,
-                QueryLocalDemand::Effect,
-            ),
+            names.judge(&SqlIdentifier::new("relation"), QueryLocalDemand::Effect),
             QueryLocalJudgment::WrongKind(QueryLocalKind::Relation)
         );
         assert_eq!(
-            names.judge(
-                &SqlIdentifier::new("later"),
-                earlier,
-                QueryLocalDemand::Effect,
-            ),
-            QueryLocalJudgment::NotYetVisible(QueryLocalKind::EffectHigherOrder)
-        );
-        assert_eq!(
-            names.judge(
-                &SqlIdentifier::new("absent"),
-                earlier,
-                QueryLocalDemand::HigherOrder,
-            ),
+            names.judge(&SqlIdentifier::new("absent"), QueryLocalDemand::HigherOrder),
             QueryLocalJudgment::Absent
         );
     }
@@ -1351,7 +1389,7 @@ mod query_local_name_tests {
 mod query_local_block_tests {
     use super::{
         AuthoredCteSubject, CfeClause, CfeFormals, ContextMode, CteAuthority, CteBinding,
-        CteEffectDeclaration, DomainExpression, LexicalHorizon, QueryLocalBlock, QueryLocalDemand,
+        CteEffectDeclaration, DomainExpression, QueryLocalBlock, QueryLocalDemand,
         QueryLocalJudgment, QueryLocalKind, Unresolved,
     };
     use delightql_types::SqlIdentifier;
@@ -1399,8 +1437,7 @@ mod query_local_block_tests {
     }
 
     /// REPEATED HEADS UNDER ONE NAME ARE ONE FAMILY: the block seals one
-    /// definition, its body the ordered selection over the clauses, under
-    /// the horizon the FIRST clause minted.
+    /// definition, its body the ordered selection over the clauses.
     #[test]
     fn repeated_cfe_heads_seal_as_one_ordered_family() {
         let mut block = QueryLocalBlock::default();
@@ -1423,15 +1460,12 @@ mod query_local_block_tests {
             }
             other => panic!("expected the ordered selection, got {other:?}"),
         }
-        // The family's horizon is the first clause's: `mid`, declared
-        // between the clauses, is not visible from the family's body.
+        // `mid`, declared between the clauses, is visible from the family.
         assert_eq!(
-            locals.names().judge(
-                &SqlIdentifier::new("mid"),
-                family.horizon(),
-                QueryLocalDemand::Relation
-            ),
-            QueryLocalJudgment::NotYetVisible(QueryLocalKind::Relation)
+            locals
+                .names()
+                .judge(&SqlIdentifier::new("mid"), QueryLocalDemand::Relation),
+            QueryLocalJudgment::Lawful(QueryLocalKind::Relation)
         );
     }
 
@@ -1547,7 +1581,6 @@ mod query_local_block_tests {
             ),
             subject,
             CteAuthority {
-                horizon: LexicalHorizon::all(),
                 head: super::super::definitions::Head::glob(),
                 origin: super::super::provenance::CteOrigin::CompilerGenerated,
             },
@@ -1561,30 +1594,19 @@ mod query_local_block_tests {
         })
     }
 
-    /// ADMITTING A BINDING IS WHAT CLAIMS ITS NAME. The horizon a
-    /// definition carries is the one its own claim's position minted, so a
-    /// body reaches what was written before it and nothing after.
+    /// ADMITTING A BINDING IS WHAT CLAIMS ITS NAME, and a claim is visible
+    /// to every body of the block wherever it was written.
     #[test]
-    fn a_minted_block_stamps_each_definition_at_its_own_claim() {
+    fn a_claim_is_visible_from_every_definition_of_its_block() {
         let mut block = QueryLocalBlock::default();
         block.admit_cfe(cfe("early")).expect("early CFE");
         block.admit_relation(authored("mid")).expect("mid CTE");
-        block.admit_cfe(cfe("late")).expect("late CFE");
         let locals = block.seal().expect("the block seals");
 
-        let early = locals.cfes()[0].horizon();
-        let late = locals.cfes()[1].horizon();
-        let names = locals.names();
         assert_eq!(
-            names.judge(
-                &SqlIdentifier::new("mid"),
-                early,
-                QueryLocalDemand::Relation
-            ),
-            QueryLocalJudgment::NotYetVisible(QueryLocalKind::Relation)
-        );
-        assert_eq!(
-            names.judge(&SqlIdentifier::new("mid"), late, QueryLocalDemand::Relation),
+            locals
+                .names()
+                .judge(&SqlIdentifier::new("mid"), QueryLocalDemand::Relation),
             QueryLocalJudgment::Lawful(QueryLocalKind::Relation)
         );
     }
@@ -1611,14 +1633,10 @@ mod query_local_block_tests {
 /// spent copy.
 #[derive(Debug, Clone, PartialEq, ToLispy)]
 pub struct CteAuthority {
-    /// The query-local declarations visible where this clause body was
-    /// authored. Compiler-built bindings use the unrestricted horizon.
-    #[lispy("horizon")]
-    pub horizon: LexicalHorizon,
     /// The authored head, in the SAME type the `:-` neck carries.
     /// A glob head passes the body's heading through; a listed head is the
     /// closed contract the one assembler enforces across the subject's
-    /// clauses. `body : name` is `name(*) : body`, so the labeling
+    /// clauses. `body : name` is `name(*) :- body`, so the labeling
     /// shorthand and a compiler-built binding both glob. The head carries
     /// its badge unjudged: whether this binding is a fixpoint at all is not
     /// knowable until the self-reference binds.
@@ -1652,26 +1670,26 @@ impl crate::pipeline::asts::core::definitions::HeadedClause for CteBinding<Unres
 }
 
 /// CFE (Common Function Expression) definition from parser
-/// Example: double:(x) : (x * 2)
+/// Example: double:(x) :- (x * 2)
 /// Context mode for CCAFE (Context-Aware CFE) support
 /// Determines how a CFE handles column references beyond its declared parameters
 #[derive(Debug, Clone, PartialEq, ToLispy)]
 pub enum ContextMode {
     /// Regular CFE - no context capture, parameters only
-    /// Syntax: name:(params) : body
+    /// Syntax: name:(params) :- body
     /// Any non-parameter Lvar in body is an ERROR
     #[lispy("context:none")]
     None,
 
     /// Implicit context - auto-discover context params from body
-    /// Syntax: name:(.., params) : body
+    /// Syntax: name:(.., params) :- body
     /// Free body names capture from the caller's row at the call site.
     /// Can only be called context-aware: name:(.., args)
     #[lispy("context:implicit")]
     Implicit,
 
     /// Explicit context - declared context params
-    /// Syntax: name:(..{ctx1, ctx2}, params) : body
+    /// Syntax: name:(..{ctx1, ctx2}, params) :- body
     /// Only declared context params + parameters allowed in body
     /// Can be called context-aware OR positionally: name:(.., args) or name:(ctx1, ctx2, args)
     #[lispy("context:explicit")]
@@ -1797,7 +1815,7 @@ impl CfeFormals {
     }
 }
 
-/// Higher-order example: apply_transform:(transform)(value) : value >> transform:()
+/// Higher-order example: apply_transform:(transform)(value) :- value >> transform:()
 #[derive(Debug, Clone, PartialEq, ToLispy)]
 pub struct CfeDefinition {
     /// The name of the function, AS AUTHORED — the strop bit rides with the
@@ -1810,12 +1828,6 @@ pub struct CfeDefinition {
     /// Context mode for CCAFE support
     #[lispy("context_mode")]
     pub context_mode: ContextMode,
-    /// The declarations visible where this body was authored. STAMPED BY
-    /// THE BLOCK THAT CLAIMED THE NAME, in the same act — a caller cannot
-    /// choose a definition's horizon, so it cannot choose one the ledger
-    /// does not answer for.
-    #[lispy("horizon")]
-    horizon: LexicalHorizon,
     /// What the body COMPUTES: the one value the rule denotes.
     #[lispy("body")]
     pub body: DomainExpression<Unresolved>,
@@ -1859,16 +1871,12 @@ impl CfeDefinition {
             name,
             formals,
             context_mode,
-            horizon: LexicalHorizon::all(),
             body,
             clause_signatures: ClauseSignatures(vec![signature]),
         }
     }
 
     /// The declarations visible where this body was authored.
-    pub(crate) fn horizon(&self) -> LexicalHorizon {
-        self.horizon
-    }
 
     /// The formals split at the binding boundary.
     pub fn split_formals(&self) -> (&[CfeFormal], &[CfeFormal]) {

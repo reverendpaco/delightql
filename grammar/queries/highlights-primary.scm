@@ -27,11 +27,8 @@
 ; (effect_ho_cte name:(effect_identifier) @keyword.directive.defin)
 
 (label_cte (":") @label)
-(standard_cte (":") @label)
-; (ho_cte (":") @label)
-; (effect_ho_cte (":") @label)
 (definition_neck) @label
-(cfe (":") @label)
+(let_divider) @punctuation.delimiter
 
 ;; Params
 (head_term (identifier)@variable.parameter)
@@ -77,7 +74,7 @@
 (lambda (":(") @function.call (")") @function.call)
 (scalar_subquery (":(") @function.call (")") @function.call)
 (template) @function
-(json_accessor ":{" @function.call "}" @function.call)
+(json_accessor ":." @function.call)
 
 ; (predicate_identifier name:(identifier) @type.definiton.fo)
 (stage_name name:(identifier)@module)

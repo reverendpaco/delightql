@@ -5,16 +5,16 @@ functions, though they look like syntax. Their behavior depends on context:
 
 | Position | `{ }` | `[ ]` |
 |----------|-------|-------|
-| Scalar (non-reduction) | interior record | interior tuple |
+| Scalar (non-reduction) | nested record | nested tuple |
 | Aggregate (after `~>`) | table of records | table of tuples |
 : Compound data constructor behavior by position
 
 ```delightql
 // scalar constructors
 employee(*) |>
-  ( [last_name,first_name] as interior_tuple )
+  ( [last_name,first_name] as nested_tuple )
 employee(*) |>
-  ( {last_name,first_name} as interior_record )
+  ( {last_name,first_name} as nested_record )
 
 // aggregate constructors
 employee(*)
@@ -39,9 +39,9 @@ structure.
 >
 >    `json_array:(last_name, first_name)`.
 
-## Scalar Interior Record {.dqlh}
+## Scalar Nested Record {.dqlh}
 
-The INTERIOR-RECORD enclyph `{ }`{.delightql .sigil} creates a nested row addressable by name:
+The NESTED-RECORD enclyph `{ }`{.delightql .sigil} creates a nested row addressable by name:
 
 ```delightql
 employee(*)
@@ -56,7 +56,7 @@ employee(*)
 | Sales Manager            | `{"last_name":"Edwards","first_name":"Nancy"}`  |
 +--------------------------+-------------------------------------------------+
 
-: Scalar interior record result
+: Scalar nested record result
 
 Column names become keys. To specify different keys:
 
@@ -74,7 +74,7 @@ employee(*)
   |> (title ,
       { "first_name": first_name ,
         "last_name" : last_name} as name  )
-  |> ( title, name:{.first_name})
+  |> ( title, name:.first_name)
 ```
 
 ```sql
@@ -91,7 +91,7 @@ with
     from _cpr0;
 ```
 
-## Aggregate Interior Record {.dqlh}
+## Aggregate Nested Record {.dqlh}
 
 In a reduction position, `{ }`{.delightql .sigil} collects multiple records into a table:
 
@@ -118,15 +118,15 @@ employee(*)
 |               |   ]                                                 |
 |               | ```                                                 |
 +---------------+-----------------------------------------------------+
-: Aggregate interior record result -- grouped by `title`
+: Aggregate nested record result -- grouped by `title`
 
 The outer `[ ]`{.delightql .sigil} in the JSON represents multiplicity -- a
-list of rows. The interior table has a uniform schema of named columns
+list of rows. The nested table has a uniform schema of named columns
 represented as objects.
 
-## Scalar Interior Tuple {.dqlh}
+## Scalar Nested Tuple {.dqlh}
 
-The **INTERIOR-TUPLE** enclyph `[ ]`{.delightql .sigil} creates a nested row addressable by position:
+The **NESTED-TUPLE** enclyph `[ ]`{.delightql .sigil} creates a nested row addressable by position:
 
 ```delightql
 employee(*)
@@ -141,18 +141,18 @@ employee(*)
 | Sales Manager            |  `["Edwards","Nancy"]`     |
 +--------------------------+----------------------------+
 
-: Scalar interior tuple result
+: Scalar nested tuple result
 
 Access elements by index:
 
 ```delightql
 employee(*)
   |> (title , [last_name,first_name] as name )
-  |> ( title, name:{.1} as first_name)
+  |> ( title, name:.1 as first_name)
 ```
 
 
-## Aggregate Interior Tuple {.dqlh}
+## Aggregate Nested Tuple {.dqlh}
 
 In a reduction position, `[ ]`{.delightql .sigil} collects multiple tuples into a table:
 
@@ -180,7 +180,7 @@ employee(*)
 |               | ```                                          |
 +---------------+----------------------------------------------+
 
-: Aggregate interior tuple result -- grouped by `title`
+: Aggregate nested tuple result -- grouped by `title`
 
 JSON's `[ ]` does double duty here: the outer brackets indicate multiple rows;
 the inner brackets indicate tuples. This is a syntactic limitation of JSON, not

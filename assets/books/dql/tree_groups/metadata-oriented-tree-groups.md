@@ -11,7 +11,7 @@ employee(*)
   ~> title: ~> {first_name, last_name} as people_by_title
 ```
 
-The result is an interior record (one object), not an interior table (array of
+The result is a nested record (one object), not a nested table (array of
 objects):
 ```json
 {

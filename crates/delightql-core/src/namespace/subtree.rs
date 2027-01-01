@@ -73,7 +73,7 @@ impl Subtree {
         let mut roots = Vec::new();
         let mut descendants = Vec::new();
         for node in nodes {
-            if node.fq == fq {
+            if super::same(&node.fq, fq) {
                 roots.push(node);
             } else if super::is_under(&node.fq, fq) {
                 descendants.push(node);
@@ -203,12 +203,15 @@ mod tests {
     }
 
     #[test]
-    fn case_distinguishes_subtrees() {
+    fn a_subtree_is_reached_in_any_case() {
         let conn = catalog(ROWS);
-        let upper = Subtree::of(&conn, "lib::A").unwrap().unwrap();
-        assert_eq!(members(&upper), ["lib::A::z"]);
-        assert!(Subtree::of(&conn, "lib::a").unwrap().is_none());
-        assert!(Subtree::of(&conn, "LIB::A").unwrap().is_none());
+        for spelled in ["lib::A", "lib::a", "LIB::A"] {
+            let subtree = Subtree::of(&conn, spelled).unwrap().unwrap();
+            assert_eq!(subtree.root().fq(), "lib::A");
+            let mut under = members(&subtree);
+            under.sort_unstable();
+            assert_eq!(under, ["lib::A::z", "lib::a::x"]);
+        }
     }
 
     #[test]

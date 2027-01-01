@@ -68,11 +68,12 @@ same_schema(T(*), V(*))(*) :-
       column type: boolean
       cardinality: 1
   ~~)
-  first_md(*)  : T(^)
-  second_md(*) : V(^)
-  together(*)  :
+  first_md(*)  :- T(^)
+  second_md(*) :- V(^)
+  together(*)  :-
     second_md(*),
       first_md(*.(column_name, ordinal))
+  =====
   together(~> count:() as a),
     first_md(~> count:() as b),
     second_md(~> count:() as c)
@@ -90,7 +91,7 @@ is_recent(invoice_date, threshold) :-
 ```
 
 The docs block is not valid on facts (which have no neck) or on
-shadow-neck definitions (which are query-scoped and ephemeral).
+definitions above a query's divider (which are query-scoped and ephemeral).
 
 ## Storage {.dqlh}
 

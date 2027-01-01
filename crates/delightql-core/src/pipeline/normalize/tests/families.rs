@@ -11,11 +11,12 @@ use crate::pipeline::asts::ddl::{DdlBody, DefKind, DefSubject, Fixpoint};
 // Entrances
 // ---------------------------------------------------------------------
 
-/// The branches OVERLAP: identical bytes are a fact in one entrance and a
-/// query in the other. Nothing guesses; the caller names the category.
+/// A FACT STANDING ALONE IS A FACT at both entrances. In a sequence it is
+/// the first definition of the statement whose divider follows it; in a
+/// file it is a stored fact.
 #[test]
-fn the_same_bytes_are_a_fact_or_a_query_by_entrance() {
-    let as_query = queries("f(1, 2)");
+fn a_fact_standing_alone_is_a_fact_at_each_entrance() {
+    let as_query = queries("f(1, 2)\n=====\nf(x, y)");
     assert_eq!(as_query.queries().count(), 1);
     assert!(as_query.definitions().next().is_none());
 
@@ -515,13 +516,13 @@ fn the_head_form_declares_the_kind() {
 fn an_effect_rule_body_carries_its_let_block() {
     // A PURE binding feeding an effectual body — the block itself is one
     // production and carries both kinds.
-    let pure_binding = definition("main!(*) :-\n  x(*) : q\n  q(*) |> log!(*)");
+    let pure_binding = definition("main!(*) :-\n  x(*) : q\n  =====\n  q(*) |> log!(*)");
     assert_eq!(pure_binding.front().kind(), DefKind::Effect);
     assert!(lispy_body(&pure_binding).contains("cte_binding"));
 
     // A standard effect CTE head reaches the same block.
     assert_eq!(
-        definition("main!(*) :-\n  q!(*) : x(*) |> log!(*)\n  q!(*)")
+        definition("main!(*) :-\n  q!(*) :- x(*) |> log!(*)\n  =====\n  q!(*)")
             .front()
             .kind(),
         DefKind::Effect
@@ -619,7 +620,7 @@ fn a_definition_carries_at_most_one_document() {
 /// an ordinary ground relational body.
 #[test]
 fn a_fact_elaborates_into_a_relational_body() {
-    let clause = definition("f(a, b ---- 1, 2)");
+    let clause = definition("f(a, b @ 1, 2)");
     let DdlBody::Relational(query) = clause.body() else {
         panic!("a fact body is relational");
     };
@@ -647,7 +648,7 @@ fn a_fact_elaborates_into_a_relational_body() {
 /// named, and ONE algorithm assembles both.
 #[test]
 fn a_fact_row_fills_a_sparse_column() {
-    let source = "config(kind, value, note? ---- \"a\", 1 ; \"b\", 2, _(note @ \"why\"))";
+    let source = "config(kind, value, note? @ \"a\", 1 ; \"b\", 2, _(note @ \"why\"))";
     let clause = definition(source);
     let DdlBody::Relational(fact_query) = clause.body() else {
         panic!("a fact body is relational");
@@ -688,22 +689,22 @@ fn a_fact_row_fills_a_sparse_column() {
 
     // THE ALGORITHM IS ONE: the anonymous relation spelling the same table
     // builds the same rows, and neither carries a second reading of `?`.
-    let anon = query("_(kind, value, note? ---- \"a\", 1 ; \"b\", 2, _(note @ \"why\"))");
+    let anon = query("_(kind, value, note? @ \"a\", 1 ; \"b\", 2, _(note @ \"why\"))");
     assert_eq!(lispy_body(&clause), lispy(&anon));
 
     // The existing authorities keep answering. An unknown column, a
     // non-sparse column, a duplicate, and an arity-invalid fill each refuse
     // under the identity they already had.
-    assert!(file_refusal("config(key, note? ---- \"a\", _(other @ 1))")
+    assert!(file_refusal("config(key, note? @ \"a\", _(other @ 1))")
         .contains("is not a sparse column"));
-    assert!(file_refusal("config(key, note ---- \"a\", _(note @ 1))")
+    assert!(file_refusal("config(key, note @ \"a\", _(note @ 1))")
         .contains("filled where no column is sparse"));
     assert!(
-        file_refusal("config(key, note? ---- \"a\", _(note @ 1), _(note @ 2))")
+        file_refusal("config(key, note? @ \"a\", _(note @ 1), _(note @ 2))")
             .contains("Duplicate sparse fill")
     );
     assert!(
-        file_refusal("config(key, note? ---- \"a\", _(note @ 1, 2))")
+        file_refusal("config(key, note? @ \"a\", _(note @ 1, 2))")
             .contains("names 1 column(s) and supplies 2 value(s)")
     );
 }
@@ -714,13 +715,13 @@ fn a_fact_row_fills_a_sparse_column() {
 /// a searched case.
 #[test]
 fn a_fact_function_matches_and_the_searched_form_is_a_function_rule() {
-    let matched = definition("grade(score -> letter ---- 90 -> \"A\"; _ -> \"F\")");
+    let matched = definition("grade(score -> letter @ 90 -> \"A\"; _ -> \"F\")");
     assert_eq!(matched.front().kind(), DefKind::FactFunction);
 
     // A condition does not derive in an arm — a parse refusal, not a builder
     // check a consumer could forget to run.
     assert!(
-        file_refusal("grade(score -> letter ---- score > 90 -> \"A\"; _ -> \"F\")")
+        file_refusal("grade(score -> letter @ score > 90 -> \"A\"; _ -> \"F\")")
             .starts_with("Parse")
     );
 
@@ -744,7 +745,7 @@ fn a_fact_function_matches_and_the_searched_form_is_a_function_rule() {
 /// binding is an ASSERTION that the body is effectful, never a coercion.
 #[test]
 fn an_effect_marked_binding_over_a_pure_body_refuses() {
-    assert!(file_refusal("main!(*) :-\n    x(*) : q!\n    s!(*)")
+    assert!(file_refusal("main!(*) :-\n    x(*) : q!\n    =====\n    s!(*)")
         .contains("marked '!' but its body demands no directive"));
 }
 
@@ -752,7 +753,7 @@ fn an_effect_marked_binding_over_a_pure_body_refuses() {
 /// by the final effect call.
 #[test]
 fn an_effect_marked_binding_over_an_effectful_body_stands() {
-    let clause = definition("main!(*) :-\n    x!(*) : q!\n    q!(*)");
+    let clause = definition("main!(*) :-\n    x!(*) : q!\n    =====\n    q!(*)");
     assert_eq!(clause.front().kind(), DefKind::Effect);
     assert!(lispy_body(&clause).contains("cte_binding"));
 }
@@ -946,7 +947,7 @@ fn an_annotation_decorates_and_collects() {
 #[test]
 fn a_file_scope_ddl_block_declares_the_files_own_block() {
     // A file that is nothing but a block: no goal, no definition, one block.
-    let alone = file("(~~ddl:\"_internal\"\nschema(\"p\" as entity, name, type) :- _(name, type ---- \"id\", \"INTEGER\")\n~~)");
+    let alone = file("(~~ddl:\"_internal\"\nschema(\"p\" as entity, name, type) :- _(name, type @ \"id\", \"INTEGER\")\n~~)");
     assert!(alone.queries().next().is_none());
     assert!(alone.definitions().next().is_none());
     assert_eq!(alone.blocks.leading.len(), 1);
@@ -1081,14 +1082,14 @@ fn one_fact_function_carrier_serves_every_width() {
         definition.mode().clone()
     }
 
-    let narrow = mode("style_of(v -> s ---- \"a\" -> \"x\"; _ -> \"y\")");
+    let narrow = mode("style_of(v -> s @ \"a\" -> \"x\"; _ -> \"y\")");
     assert_eq!(narrow.inputs.len(), 1);
     assert_eq!(narrow.outputs.len(), 1);
     assert_eq!(narrow.arms.len(), 1);
     assert_eq!(narrow.arms.first().inputs.len(), 1);
     assert!(narrow.default.is_some());
 
-    let wide = mode("f(a, b -> c, d ---- 1, 2 -> 3, 4; 5, 6 -> 7, 8)");
+    let wide = mode("f(a, b -> c, d @ 1, 2 -> 3, 4; 5, 6 -> 7, 8)");
     assert_eq!(wide.inputs.len(), 2);
     assert_eq!(wide.outputs.len(), 2);
     assert_eq!(wide.arms.len(), 2);
@@ -1109,11 +1110,11 @@ fn one_fact_function_carrier_serves_every_width() {
         "the heading is the inputs then the outputs"
     );
     let narrow_group =
-        crate::ddl::reconstruct::group("style_of(v -> s ---- \"a\" -> \"x\"; _ -> \"y\")")
+        crate::ddl::reconstruct::group("style_of(v -> s @ \"a\" -> \"x\"; _ -> \"y\")")
             .expect("the complete definition assembles");
     assert!(!narrow_group.entity_type().realizes_relation());
     let wide_group =
-        crate::ddl::reconstruct::group("f(a, b -> c, d ---- 1, 2 -> 3, 4; 5, 6 -> 7, 8)")
+        crate::ddl::reconstruct::group("f(a, b -> c, d @ 1, 2 -> 3, 4; 5, 6 -> 7, 8)")
             .expect("the complete finite definition assembles");
     let wide_body = wide_group
         .spend_heads()
@@ -1137,10 +1138,10 @@ fn one_fact_function_carrier_serves_every_width() {
 #[test]
 fn a_fact_function_row_that_disagrees_with_its_head_refuses() {
     for (source, position) in [
-        ("f(a, b -> c ---- 1 -> \"x\")", "arm's match row"),
-        ("f(a -> c, d ---- 1 -> \"x\")", "arm's output row"),
+        ("f(a, b -> c @ 1 -> \"x\")", "arm's match row"),
+        ("f(a -> c, d @ 1 -> \"x\")", "arm's output row"),
         (
-            "f(a -> c, d ---- 1 -> \"x\", \"y\"; _ -> \"z\")",
+            "f(a -> c, d @ 1 -> \"x\", \"y\"; _ -> \"z\")",
             "default output row",
         ),
     ] {
@@ -1160,7 +1161,7 @@ fn a_fact_function_row_that_disagrees_with_its_head_refuses() {
 fn a_fact_function_output_cell_reads_only_its_declared_inputs() {
     // A declared input binds, and the carrier keeps the reference for the
     // two faces to spend their own way.
-    let clause = definition("f(a -> c ---- 1 -> a + 1)");
+    let clause = definition("f(a -> c @ 1 -> a + 1)");
     let DdlBody::FactFunction(definition) = clause.body() else {
         panic!("a fact function's body is its declared mode");
     };
@@ -1169,7 +1170,7 @@ fn a_fact_function_output_cell_reads_only_its_declared_inputs() {
 
     // THE RELATIONAL FACE SPENDS THE ARM'S OWN MATCH ROW, so the published
     // row is ground — a fact's row, with no reference left in it.
-    let finite = crate::ddl::reconstruct::group("f(a -> c ---- 1 -> a + 1)")
+    let finite = crate::ddl::reconstruct::group("f(a -> c @ 1 -> a + 1)")
         .expect("the complete finite definition assembles");
     let query = finite
         .spend_heads()
@@ -1185,12 +1186,12 @@ fn a_fact_function_output_cell_reads_only_its_declared_inputs() {
     );
 
     for (source, reported) in [
-        ("f(a -> c ---- 1 -> b)", "'b'"),
-        ("f(a -> c ---- 1 -> t.a)", "'t.a'"),
+        ("f(a -> c @ 1 -> b)", "'b'"),
+        ("f(a -> c @ 1 -> t.a)", "'t.a'"),
         // A strop is spelling: the unstropped spelling is another name.
-        ("f(`In Put` -> c ---- 1 -> in_put)", "'in_put'"),
+        ("f(`In Put` -> c @ 1 -> in_put)", "'in_put'"),
         // The default is a cell like any other.
-        ("f(a -> c ---- 1 -> a; _ -> b)", "'b'"),
+        ("f(a -> c @ 1 -> a; _ -> b)", "'b'"),
     ] {
         let refused = definition_refusal(source);
         assert!(
@@ -1207,12 +1208,14 @@ fn a_fact_function_output_cell_reads_only_its_declared_inputs() {
 #[test]
 fn a_fact_function_declares_each_name_once() {
     for (source, collision) in [
-        ("f(a -> b, b ---- 1 -> 2, 3)", "'b' twice as an output"),
-        ("f(a, a -> c ---- 1, 2 -> 3)", "'a' twice as an input"),
+        ("f(a -> b, b @ 1 -> 2, 3)", "'b' twice as an output"),
+        ("f(a, a -> c @ 1, 2 -> 3)", "'a' twice as an input"),
+        // A strop and a change of case make no second name.
+        ("f(a -> b, `B` @ 1 -> 2, 3)", "twice as an output"),
         // THE TWO LISTS ARE ONE HEADING: a name declared on both sides
         // publishes twice relationally, so it is the same collision.
         (
-            "f(a -> a ---- 1 -> a)",
+            "f(a -> a @ 1 -> a)",
             "'a' once as an input and once as an output",
         ),
     ] {
@@ -1222,8 +1225,8 @@ fn a_fact_function_declares_each_name_once() {
             "{source:?} should refuse with {collision}; got: {refused}"
         );
     }
-    // Two spellings that differ are two names, so this one stands.
-    let clause = definition("f(a -> b, `B` ---- 1 -> 2, 3)");
+    // Two names that differ past case stand.
+    let clause = definition("f(a -> b, `b 2` @ 1 -> 2, 3)");
     let DdlBody::FactFunction(definition) = clause.body() else {
         panic!("a fact function's body is its declared mode");
     };
@@ -1444,14 +1447,14 @@ fn every_functor_position_takes_its_argument_row() {
     assert!(!shows(&outer, "outer"));
 }
 
-/// THE LIFT'S ROWS ARE ONE RELATION. `&` BOUNDS the ordinary arguments, so
-/// with no `&` there is nothing to bound and every `;`-separated row belongs
-/// to the lift. Splitting one written row-set across two roles passes a
+/// BARE ROWS ARE THE WHOLE OF THE PARENTHESES. Nothing bounds rows from
+/// arguments inside one list, so every `;`-separated row belongs to one
+/// relation. Splitting one written row-set across two roles passes a
 /// one-row relation where the author wrote several and drops the rest with no
 /// diagnostic.
 #[test]
 fn an_unbounded_argument_row_set_lifts_whole() {
-    // No `&`: the rows are the argument, and nothing stands beside them.
+    // The rows are the argument, and nothing stands beside them.
     let unbounded = query("f(\"a\"; \"b\")(*)");
     assert!(shows(&unbounded, "ho_argument:relation"));
     assert!(shows(&unbounded, "(literal_value:string \"a\")"));
@@ -1460,10 +1463,9 @@ fn an_unbounded_argument_row_set_lifts_whole() {
     // second `ho_argument`.
     assert_eq!(lispy(&unbounded).matches("ho_argument:").count(), 1);
 
-    // `&` bounds: the relation left of it is an argument, the rows right of
-    // it are the lift.
-    let bounded = query("f(users(*) & 1, 2; 10, 20)(*)");
-    assert_eq!(lispy(&bounded).matches("ho_argument:").count(), 2);
+    // Rows beside another argument are a table written whole.
+    let beside = query("f(users(*), _(1, 2; 10, 20))(*)");
+    assert_eq!(lispy(&beside).matches("ho_argument:").count(), 2);
 
     // Multi-column rows without a bound stay one relation of two rows. The
     // rows are the shared tabular geometry's, so they are counted under the
@@ -1482,7 +1484,7 @@ fn an_unbounded_argument_row_set_lifts_whole() {
 /// arriving as a generic gap.
 #[test]
 fn an_expansion_interior_names_and_does_not_compute() {
-    assert!(refusal("a(*) .t(|> (x))").contains("names the interior columns"));
+    assert!(refusal("a(*) .t(|> (x))").contains("names the nested columns"));
     assert!(refusal("a(*) .t(x, upper:(y))").contains("fixes them to constants"));
     assert!(refusal("a(*) .t(x, (y = 1))").contains("fixes them to constants"));
     // The lawful shapes still build.
@@ -1510,7 +1512,7 @@ fn a_narrowing_declares_a_tree_pattern() {
 #[test]
 fn one_algorithm_judges_every_tabular_width() {
     assert!(refusal("_(a, b @ 1, 2; 3)").contains("carries 1 cell(s)"));
-    assert!(definition_refusal("t(a, b ---- 1, 2; 3)").contains("carries 1 cell(s)"));
+    assert!(definition_refusal("t(a, b @ 1, 2; 3)").contains("carries 1 cell(s)"));
 
     // With no written heading the FIRST ROW carries the width, on both roads.
     assert!(refusal("_(1, 2; 3)").contains("its first row"));
@@ -1528,7 +1530,7 @@ fn the_two_bodies_admit_different_data() {
     ));
     // A fact datum does not: the grammar admits `ground` alone, so the same
     // spelling has no derivation on that side.
-    assert!(definition_refusal("t(a ---- upper:(\"x\"))").contains("Parse error"));
+    assert!(definition_refusal("t(a @ upper:(\"x\"))").contains("Parse error"));
 }
 
 /// THE SOURCELESS INNER FORM has no OUTER base — the body resolves against
@@ -1603,16 +1605,16 @@ fn a_fixpoint_badge_is_carried_from_both_surfaces() {
     );
     assert_eq!(clause_badge("reach(s)(*) :- _(n @ $.s)"), Fixpoint::Bag);
     assert_eq!(
-        binding_badge("c%(*) : _(n @ 1)\nc(*)"),
+        binding_badge("c%(*) :- _(n @ 1)\n=====\nc(*)"),
         Fixpoint::Deduplicating
     );
-    assert_eq!(binding_badge("c(*) : _(n @ 1)\nc(*)"), Fixpoint::Bag);
+    assert_eq!(binding_badge("c(*) :- _(n @ 1)\n=====\nc(*)"), Fixpoint::Bag);
     // The LABEL shorthand badges the same way: `body : c%` is `c%(*) : body`.
     assert_eq!(
-        binding_badge("_(n @ 1) : c%\nc(*)"),
+        binding_badge("_(n @ 1) : c%\n=====\nc(*)"),
         Fixpoint::Deduplicating
     );
-    assert_eq!(binding_badge("_(n @ 1) : c\nc(*)"), Fixpoint::Bag);
+    assert_eq!(binding_badge("_(n @ 1) : c\n=====\nc(*)"), Fixpoint::Bag);
 }
 
 /// A signature declares its capture once: a second context marker would
@@ -1639,7 +1641,7 @@ fn a_second_context_marker_refuses() {
 #[test]
 fn a_nameless_parameterized_fact_header_item_refuses() {
     let tree = crate::pipeline::syntax::Parser::new()
-        .parse_definition_file("f(T(*))(a, _, c ---- 1, 2, 3)");
+        .parse_definition_file("f(T(*))(a, _, c @ 1, 2, 3)");
     assert!(!tree.has_defects());
     let registry = std::rc::Rc::new(crate::names::Registry::new(&[]));
     let err = crate::pipeline::normalize::definition_file(&tree, registry)

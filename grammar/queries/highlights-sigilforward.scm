@@ -9,7 +9,6 @@
 (symbol) @string.special.symbol
 (pipe_operator) @punctuation.special
 (separator) @punctuation.delimiter
-(singleton_sigil) @punctuation.delimiter
 (comma_continuation (comma_sigil)@punctuation.special)
 (arrow) @punctuation.special
 (function_pipe_operator) @punctuation.special

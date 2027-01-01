@@ -242,6 +242,10 @@ pub trait Phase: Clone + Debug + PartialEq + Sized + 'static {
     /// the other local definition families.
     type SigmaBindings: Clone + Debug + PartialEq + ToLispy;
 
+    /// The query-scoped fact functions a query still carries, under the
+    /// same law as the other local definition families.
+    type FactBindings: Clone + Debug + PartialEq + ToLispy;
+
     /// The construction-owned query-local name fact, present only while the
     /// authored definitions it judges are present.
     type QueryLocalNames: Clone + Debug + PartialEq + ToLispy;
@@ -601,6 +605,16 @@ pub trait Phase: Clone + Debug + PartialEq + Sized + 'static {
         sigmas: Vec<super::queries::SigmaDefinition>,
     ) -> crate::error::Result<Self::SigmaBindings>;
 
+    fn no_fact_bindings() -> Self::FactBindings;
+
+    fn fact_bindings(carried: &Self::FactBindings) -> &[super::queries::FactDefinition];
+
+    fn into_fact_bindings(carried: Self::FactBindings) -> Vec<super::queries::FactDefinition>;
+
+    fn admit_fact_bindings(
+        facts: Vec<super::queries::FactDefinition>,
+    ) -> crate::error::Result<Self::FactBindings>;
+
     fn no_query_local_names() -> Self::QueryLocalNames;
 
     fn query_local_names_is_empty(carried: &Self::QueryLocalNames) -> bool;
@@ -642,6 +656,13 @@ pub fn carry_sigma_bindings<P: Phase, Q: Phase>(
     carried: P::SigmaBindings,
 ) -> crate::error::Result<Q::SigmaBindings> {
     Q::admit_sigma_bindings(P::into_sigma_bindings(carried))
+}
+
+/// Carry query-local fact functions across a phase change, by the same door.
+pub fn carry_fact_bindings<P: Phase, Q: Phase>(
+    carried: P::FactBindings,
+) -> crate::error::Result<Q::FactBindings> {
+    Q::admit_fact_bindings(P::into_fact_bindings(carried))
 }
 
 /// Carry a pipe stage's name across a phase change.
@@ -846,6 +867,7 @@ impl Phase for Unresolved {
     type CfeBindings = Vec<super::queries::CfeDefinition>;
     type HoBindings = Vec<super::queries::HoDefinition>;
     type SigmaBindings = Vec<super::queries::SigmaDefinition>;
+    type FactBindings = Vec<super::queries::FactDefinition>;
     type QueryLocalNames = super::queries::QueryLocalNames;
     // The declaration a pick names lives in the catalog, and the authored
     // phase has not read it. Nothing here — not an absent witness, none.
@@ -1051,6 +1073,24 @@ impl Phase for Unresolved {
         sigmas: Vec<super::queries::SigmaDefinition>,
     ) -> crate::error::Result<Self::SigmaBindings> {
         Ok(sigmas)
+    }
+
+    fn no_fact_bindings() -> Self::FactBindings {
+        Vec::new()
+    }
+
+    fn fact_bindings(carried: &Self::FactBindings) -> &[super::queries::FactDefinition] {
+        carried
+    }
+
+    fn into_fact_bindings(carried: Self::FactBindings) -> Vec<super::queries::FactDefinition> {
+        carried
+    }
+
+    fn admit_fact_bindings(
+        facts: Vec<super::queries::FactDefinition>,
+    ) -> crate::error::Result<Self::FactBindings> {
+        Ok(facts)
     }
 
     fn no_query_local_names() -> Self::QueryLocalNames {

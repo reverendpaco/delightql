@@ -3,10 +3,8 @@
 
 //! The entrance and coordinate contract.
 //!
-//! The grammar's branches OVERLAP. `f(1, 2)` is a fact in the canonical form
-//! and an argumentative query in the utility one, with identical bytes, so a
-//! parser choosing from the text alone would sometimes elaborate a query as a
-//! stored fact. Every entrance therefore names the category the host already
+//! The grammar's branches OVERLAP: the same bytes can open a definition or a
+//! query. Every entrance therefore names the category the host already
 //! knows, and the host-only selector that carries it never becomes a
 //! coordinate the author would not recognise.
 
@@ -20,10 +18,56 @@ use support::{count, find};
 // The entrances are explicit
 // ---------------------------------------------------------------------------
 
-/// THE discriminating pair. One byte string, two entrances, two readings —
-/// and neither is guessed.
+/// A BLOCK IS PART OF THE CALL'S ARGUMENTS: it follows the parentheses,
+/// which may be empty before it, and a divider inside it is the block's
+/// own.
 #[test]
-fn identical_bytes_read_differently_at_each_entrance() {
+fn a_block_follows_the_parentheses_at_each_entrance() {
+    let mut p = Parser::new();
+    for source in [
+        "top(2){ genre(*), name != \"Rock\" |> #(name) }(*)",
+        "compare(){ a(*) }{ b(*) ; c(*) }(*)",
+        "x(*) |> compare(@){ b(*) }(*)",
+        "top(2){\n  mine(*) :- genre(*)\n  =====\n  mine(*)\n}(*)",
+        "pick(5){\"Rock\"; \"Jazz\"}(*)",
+        "pairs(){1, \"a\"; 2, \"b\"}{-3; null}(*)",
+        "top(5){3}(*)",
+        "top(5){\"a\", [1, 2]; \"b\", [3]}(*)",
+        "top(5){1 + 1; upper:(\"x\"); (1); null}(*)",
+        "top(5){\n  sq:(x) :- x * x\n  =====\n  sq:(3); sq:(4)\n}(*)",
+    ] {
+        let prompt = p.parse_prompt(source);
+        assert!(!prompt.has_defects(), "{source}: {:?}", prompt.defects());
+        let sequence = p.parse_query_sequence(source);
+        assert!(!sequence.has_defects(), "{source}: {:?}", sequence.defects());
+        let blocks = source.matches('{').count();
+        assert_eq!(count::<HoBlock>(&prompt), blocks, "{source}");
+        assert_eq!(count::<HoBlock>(&sequence), blocks, "{source}");
+    }
+    let file = p.parse_definition_file("firsttwo(*) :- top(2){ genre(*) |> #(name) }(*)");
+    assert!(!file.has_defects(), "{:?}", file.defects());
+    assert_eq!(count::<HoBlock>(&file), 1);
+
+    // A strop holds no strop delimiter, so the name the compiler gives a
+    // block's own rule is denoted by no text.
+    assert!(p.parse_prompt("`⊥block`46`(*)").has_defects());
+    // `()` is empty only before a block.
+    assert!(p.parse_prompt("compare()(*)").has_defects());
+    // A record in a cell is a cell, not a block.
+    let record = p.parse_prompt("top(5){\"a\", {\"k\": 1}; \"b\", {}}(*)");
+    assert!(!record.has_defects(), "{:?}", record.defects());
+    assert_eq!(count::<HoBlock>(&record), 1);
+    // An empty block holds neither a query nor a row.
+    assert!(p.parse_prompt("top(5){}(*)").has_defects());
+    // The braces that already follow a name stay what they were.
+    assert_eq!(count::<HoBlock>(&p.parse_prompt("t(*) |> (j:.a as x)")), 0);
+}
+
+/// A FACT STANDING ALONE IS A FACT at both entrances: a named relation
+/// whose arguments are all constants, with nothing after it, states a row.
+/// With a continuation the same call is a query's first member.
+#[test]
+fn a_fact_standing_alone_is_a_fact_at_each_entrance() {
     let mut p = Parser::new();
 
     let canonical = p.parse_definition_file("f(1, 2)");
@@ -37,12 +81,23 @@ fn identical_bytes_read_differently_at_each_entrance() {
 
     let utility = p.parse_query_sequence("f(1, 2)");
     assert!(!utility.has_defects(), "{:?}", utility.defects());
-    assert_eq!(count::<ArgumentativeFunctor>(&utility), 1);
+    assert_eq!(count::<FactForm>(&utility), 1);
     assert_eq!(
-        count::<FactForm>(&utility),
+        count::<ArgumentativeFunctor>(&utility),
         0,
-        "the utility form reads it as a query to run"
+        "alone, the utility form reads it as a fact too"
     );
+
+    let continued = p.parse_query_sequence("f(1, 2), g(*)");
+    assert!(!continued.has_defects(), "{:?}", continued.defects());
+    assert_eq!(count::<FactForm>(&continued), 0);
+    assert_eq!(count::<ArgumentativeFunctor>(&continued), 1);
+
+    // Any number of facts lead the query whose divider takes them.
+    let facts: String = (0..40).map(|i| format!("f({i})\n")).collect();
+    let led = p.parse_query_sequence(&format!("{facts}=====\nf(x)"));
+    assert!(!led.has_defects(), "{:?}", led.defects());
+    assert_eq!(count::<FactForm>(&led), 40);
 }
 
 /// The canonical entrance is the DEFAULT and enforces `?-`. A naked query in a
@@ -432,7 +487,7 @@ fn both_framings_report_authored_coordinates() {
 }
 
 /// The canonical default is untouched by any of it: a naked query still has no
-/// derivation without the header, and the same bytes still read two ways.
+/// derivation without the header.
 #[test]
 fn the_canonical_default_is_unchanged_by_the_header() {
     let mut p = Parser::new();
@@ -442,11 +497,68 @@ fn the_canonical_default_is_unchanged_by_the_header() {
     let canonical = p.parse_definition_file("f(1, 2)");
     assert_eq!(count::<FactForm>(&canonical), 1);
     let utility = p.parse_query_sequence("#!dql query-sequence\nf(1, 2)");
-    assert_eq!(count::<ArgumentativeFunctor>(&utility), 1);
-    assert_eq!(count::<FactForm>(&utility), 0);
+    assert_eq!(count::<FactForm>(&utility), 1);
 
     // The header is not DelightQL: it has no derivation in the canonical file.
     assert!(p
         .parse_definition_file("#!dql query-sequence\n?- users(*)")
         .has_defects());
+}
+
+/// A LITERAL WORD ALONE IS THE LITERAL: an unqualified reference never
+/// offers `null` or `true` as a name, so a first row holding one is read
+/// under any number of definitions above it. Behind a qualifier, as a
+/// callee and as a relation's name the word is still a name.
+#[test]
+fn a_literal_word_in_a_first_row_is_the_literal() {
+    let mut p = Parser::new();
+    let givens = "solo(T(*))(*) :- T(*)\nother(T(a, b))(*) :- T(*)\n=====\n";
+    for query in [
+        "solo(\"k\", null; \"m\", 2)(*)",
+        "solo(\"k\", true; \"m\", 2)(*)",
+        "solo(1, null, false; 3, 2, 3)(*)",
+        "solo(null, null; null, null)(*)",
+    ] {
+        let source = format!("{givens}{query}");
+        let tree = p.parse_prompt(&source);
+        assert!(!tree.has_defects(), "{query}: {:?}", tree.defects());
+        assert!(
+            !tree.raw().root_node().to_sexp().contains("(identifier (null))"),
+            "{query}: null was read as a name"
+        );
+    }
+    let names = p.parse_prompt("t(*), null.x = 1, t.null = 2, null:(3) = 4 |> (null.true, true.null)");
+    assert!(!names.has_defects(), "{:?}", names.defects());
+    assert!(!p.parse_prompt("null(*)").has_defects());
+}
+
+/// A VALUE ARGUMENT IS A DOMAIN EXPRESSION, and a name with one argument
+/// group standing among the arguments is still a configured rule.
+#[test]
+fn a_value_argument_is_any_expression() {
+    let mut p = Parser::new();
+    for source in [
+        "show([1, 2])(*)",
+        "show({\"width\": 40})(*)",
+        "show(1 + 1)(*)",
+        "show(:\"a{1}\")(*)",
+        "genre(*), show(upper:(name))(*)",
+        "mix(5, \"k\", [1, 2])(*)",
+        "show(a > 3)(*)",
+        "show(%a)(*)",
+        "bump!(ten:())(*)",
+        "opt(o)(*) :- _(w @ $.o:.w)\n=====\nopt({\"w\": 1})(*)",
+    ] {
+        let tree = p.parse_prompt(source);
+        assert!(!tree.has_defects(), "{source}: {:?}", tree.defects());
+    }
+    for source in [
+        "apply(configured(\"x\", 2))(*)",
+        "apply_within(within(2, 5), t(*))(*)",
+        "pass_through(employees(_, dept, name, _, 25))(*)",
+    ] {
+        let tree = p.parse_prompt(source);
+        assert!(!tree.has_defects(), "{source}: {:?}", tree.defects());
+        assert_eq!(count::<ResidualDesignator>(&tree), 1, "{source}");
+    }
 }

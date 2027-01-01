@@ -13,8 +13,9 @@ not `[{"col": null, ...}]`.
 **Example:**
 
 ```delightql
-parents(*) : _(id, name ---- 1, "Alice"; 2, "Bob"; 3, "Charlie")
-children(*) : _(parent_id, toy ---- 1, "doll"; 1, "ball"; 2, "car")
+parents(*) :- _(id, name @ 1, "Alice"; 2, "Bob"; 3, "Charlie")
+children(*) :- _(parent_id, toy @ 1, "doll"; 1, "ball"; 2, "car")
+=====
 
 parents(*), children?(*), parents.id = children.parent_id
   |> %(name ~> {toy} as toys)

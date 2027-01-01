@@ -218,6 +218,12 @@ pub enum Expansion {
     #[leaf("shaping_interior", class = Syntax, summary = "An expansion shaped an interior it may not.")]
     #[error("Validation error: {message}")]
     ShapingInterior { message: String },
+
+    /// A drill-down written after a condition, a limit or an ordering,
+    /// where its dot reads as part of what precedes it.
+    #[leaf("placement", class = Syntax, summary = "A drill-down does not follow a table or a pipe step.")]
+    #[error("Validation error: {message}")]
+    Placement { message: String },
 }
 
 /// `semantic/fact_function/…`
@@ -357,7 +363,7 @@ pub enum Narrowing {
 
     /// Narrowing (.col{...}) iterates a SEQUENCE — every row of this column
     /// is a single object literal, a record, not a sequence of records.
-    /// Path into the record instead ((col:{.field})), or spell the
+    /// Path into the record instead ((col:.field)), or spell the
     /// one-element sequence ([{...}]). Data-borne non-arrays the compiler
     /// cannot see contribute zero rows at runtime.
     #[leaf("object_literal", class = Syntax, summary = "Narrowing a column whose every row is a single object.")]
@@ -440,6 +446,19 @@ pub enum Using {
     #[leaf("all/no-shared-columns", class = Syntax, summary = "`using all` found no shared columns.")]
     #[error("Validation error: {message}")]
     AllNoSharedColumns { message: String },
+
+    /// A merge key at the head of an existence or a scalar subquery in a
+    /// definition's body, where no parameter answers it. The natural merge
+    /// `.*` in that place names no key at all and is refused the same way:
+    /// name the key, `.(k)`.
+    #[leaf("unanchored", class = Syntax, summary = "A merge key names nothing it can match.")]
+    #[error("Validation error: {message}")]
+    Unanchored { message: String },
+
+    /// A merge key written after something other than the table it joins.
+    #[leaf("placement", class = Syntax, summary = "A merge key does not follow the table it joins.")]
+    #[error("Validation error: {message}")]
+    Placement { message: String },
 }
 
 /// `semantic/window/…`

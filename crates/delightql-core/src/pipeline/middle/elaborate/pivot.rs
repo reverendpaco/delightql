@@ -8,6 +8,7 @@
 use super::Elaborator;
 use crate::pipeline::middle::core::decide::grade::CallPosition;
 use crate::pipeline::middle::core::decide::pivot;
+use crate::pipeline::middle::core::instance::Actual;
 use crate::pipeline::middle::core::node::rel::referenced_cell;
 use crate::pipeline::middle::core::node::{Consumer, Item, Naming};
 use crate::pipeline::middle::core::refuse::{self, Refusal};
@@ -59,7 +60,17 @@ impl Elaborator<'_, '_> {
         let run = &self.scopes[stage].run;
         let guards: Vec<_> = run.guards().collect();
         let members = run.bound();
-        let values = pivot::witness(&self.b, &guards, key, &self.call_literals)?;
+        let stand_ins: Vec<_> = self
+            .building
+            .iter()
+            .filter(|b| b.stands_in)
+            .flat_map(|b| b.actuals.iter())
+            .filter_map(|a| match a {
+                Actual::Relation { rel, .. } => Some(*rel),
+                _ => None,
+            })
+            .collect();
+        let values = pivot::witness(&self.b, &guards, key, &self.written_literals, &stand_ins)?;
         let names = pivot::columns(&values, taken, &key_name, naming.as_deref())?;
         let mut identifying: Vec<_> = keys.iter().map(|k| k.expr).collect();
         identifying.push(key);

@@ -185,9 +185,14 @@ impl Realizer<'_, '_> {
                 (self.local(*body, outer)?, displayed, hidden)
             }
             ReadSource::Frontier(b) => {
+                // The working table's columns are the frontier's heading,
+                // then the carrier columns it carries: a positional access
+                // counts the displayed ones and keeps every other.
                 let table = self.frontier_table(*b)?;
-                let n = table.cols.len();
-                (table, (0..n).collect(), Vec::new())
+                let h = graph.binder(*b).heading();
+                let displayed: Vec<usize> = h.displayed().map(|(i, _)| i).collect();
+                let hidden = (0..table.cols.len()).filter(|i| !displayed.contains(i)).collect();
+                (table, displayed, hidden)
             }
             ReadSource::Created { name, columns, physical, .. } => {
                 let entity = self.out.entity(name, physical.schema.as_deref());
@@ -477,7 +482,7 @@ impl Realizer<'_, '_> {
                 // A header constraint is a slot constraint: the run places it
                 // as a condition when it reads the run, and it filters here
                 // otherwise.
-                HeaderSlot::Constraint { value, class } => {
+                HeaderSlot::Constraint { value, class, .. } => {
                     if lift {
                         let col = self.out.column(outer_at, None);
                         extra.push(SelectItem::expression_with_alias(SqlExpr::Column(cells[k]), col));
@@ -1027,27 +1032,25 @@ impl Realizer<'_, '_> {
         self.compound_affinity_holds(&aligned)?;
         let at = self.out.scope(None);
         let cols: Vec<ColId> = (0..width).map(|_| self.out.column(at, None)).collect();
-        let mut arms = Vec::with_capacity(clauses.len());
-        for (ci, (clause, d)) in clauses.iter().zip(&displayed).enumerate() {
-            let t = self.table(clause.body, outer)?;
+        let union = self.bounded_union(at, &cols, clauses.len(), |this, scope, publish, ci| {
+            let (clause, d) = (&clauses[ci], &displayed[ci]);
+            let t = this.table(clause.body, outer)?;
             let items = (0..width)
                 .map(|k| {
                     let v = SqlExpr::Column(t.cols[d[k]]);
-                    if ci == 0 {
-                        SelectItem::expression_with_alias(v, cols[k])
-                    } else {
-                        SelectItem::scaffolding_value(v, self.out.scaffolding())
+                    match publish {
+                        Some(published) => SelectItem::expression_with_alias(v, published[k]),
+                        None => SelectItem::scaffolding_value(v, this.out.scaffolding()),
                     }
                 })
                 .collect();
             let mut filter = Vec::new();
             if let Some(g) = clause.guard {
                 let local = Env::fresh();
-                filter.push(self.truth(g, Consumer::Filter, At { local: &local, outer })?);
+                filter.push(this.truth(g, Consumer::Filter, At { local: &local, outer })?);
             }
-            arms.push(self.select_at(at, items, vec![t.from], filter, None, Vec::new(), None, false)?);
-        }
-        let union = union_all(arms).ok_or_else(|| self.contract("a clause family with no clause"))?;
+            this.select_at(scope, items, vec![t.from], filter, None, Vec::new(), None, false)
+        })?;
         Ok(Table {
             from: TableExpression::subquery(union, at),
             cols,
@@ -1747,9 +1750,29 @@ impl Realizer<'_, '_> {
         at: ScopeId,
         cols: &[ColId],
         n: usize,
+        arm: impl FnMut(&mut Self, ScopeId, Option<&[ColId]>, usize) -> Result<QueryExpression>,
+    ) -> Result<QueryExpression> {
+        self.bounded_union_beside(at, cols, n, 0, arm)
+    }
+
+    /// [`Self::bounded_union`] where `beside` further terms join the same
+    /// compound: the bag leaves them room within the bound.
+    pub(super) fn bounded_union_beside(
+        &mut self,
+        at: ScopeId,
+        cols: &[ColId],
+        n: usize,
+        beside: usize,
         mut arm: impl FnMut(&mut Self, ScopeId, Option<&[ColId]>, usize) -> Result<QueryExpression>,
     ) -> Result<QueryExpression> {
-        let limit = self.out.dialect().compound_term_limit().unwrap_or(usize::MAX).max(1);
+        let bound = self.out.dialect().compound_term_limit().unwrap_or(usize::MAX).max(1);
+        if n.saturating_add(beside) > bound && beside >= bound {
+            return Err(self.uncovered("more recursive clauses than the target's compound bound"));
+        }
+        let limit = match n.saturating_add(beside) > bound {
+            true => bound - beside,
+            false => bound,
+        };
         if n <= limit {
             let mut arms = Vec::with_capacity(n);
             for i in 0..n {
@@ -1757,15 +1780,15 @@ impl Realizer<'_, '_> {
             }
             return union_all(arms).ok_or_else(|| self.uncovered("an anonymous table with no rows"));
         }
-        if n.div_ceil(limit) > limit {
+        if n.div_ceil(bound) > limit {
             return Err(self.uncovered("a bag of rows longer than the target's compound bound squared"));
         }
         let mut outer_arms = Vec::new();
-        for (c, start) in (0..n).step_by(limit).enumerate() {
+        for (c, start) in (0..n).step_by(bound).enumerate() {
             let chunk_at = self.out.scope(None);
             let chunk_cols: Vec<ColId> = cols.iter().map(|_| self.out.column(chunk_at, None)).collect();
             let mut arms = Vec::new();
-            for i in start..(start + limit).min(n) {
+            for i in start..(start + bound).min(n) {
                 arms.push(arm(self, chunk_at, (i == start).then_some(chunk_cols.as_slice()), i)?);
             }
             let chunk = union_all(arms).ok_or_else(|| self.contract("an empty compound term"))?;

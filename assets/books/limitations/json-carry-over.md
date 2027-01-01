@@ -2,7 +2,7 @@
 
 ```delightql
 partner_sale(*)
-  |> (sale_id, payload:{.buyer} as buyer)
+  |> (sale_id, payload:.buyer as buyer)
   |> %(sale_id ~> max:(buyer) as buyer)
   |> (sale_id, {"buyer": buyer} as packet)
 ```

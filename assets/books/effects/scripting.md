@@ -39,6 +39,6 @@ main!(*) :-
     staged(*), (\+track(*.(track_id)) or \+customer(, email = buyer_email))
       |> quarantine!(*) : q!
     staged(*) |> load!(*) : l!
-
+    =====
     s!(*) ; q!(*) ; l!(*)
 ```

@@ -107,6 +107,7 @@ spine:
     - dql/fundamentals/lvars.md
     - dql/fundamentals/identifier-syntax-mirrors-call.md
     - dql/fundamentals/null-semantics.md
+    - dql/fundamentals/numbers.md
     - dql/fundamentals/the-meaning-is-sql.md
     - dql/fundamentals/the-meaning-is-not-sql.md
     - dql/fundamentals/entity-scoping.md

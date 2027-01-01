@@ -2,7 +2,7 @@
 // Copyright 2026 Daniel Eklund
 //! `sys::execution.explain_run()` bin relation.
 //!
-//! Syntax: `sys::execution.explain_run("runfile.dql")`
+//! Syntax: `sys::execution.explain_run("runfile.dql")(*)`
 //!
 //! Consult the file (exactly as `run!` would: liminal directives execute
 //! at load, rules register, an existing namespace reconsults), COMPILE its

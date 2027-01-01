@@ -12,8 +12,8 @@
 //! The DDL AST itself is NOT phase-parameterized. It's a static structural
 //! container. Only the DQL expressions it references carry the phase marker.
 //!
-//! The head is `core::definitions::Head` — the same type the `:` neck
-//! carries. There is no DDL-side head family: what differs between a
+//! The head is `core::definitions::Head` — the same type a query's
+//! definition carries. There is no DDL-side head family: what differs between a
 //! function, a view, an effect rule, and an edge is the DECLARED kind and
 //! the subject, never the shape of the head.
 //!

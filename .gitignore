@@ -55,6 +55,7 @@
 !/Makefile
 !/LICENSE
 !/README.md
+!/RELEASE-NOTES.md
 !/assets/books/publication.toml
 !/assets/books/annotations/_index.md
 !/assets/books/annotations/assertions.md
@@ -136,6 +137,7 @@
 !/assets/books/dql/fundamentals/nominalization/minting.md
 !/assets/books/dql/fundamentals/nominalization/the-postfix-operators.md
 !/assets/books/dql/fundamentals/null-semantics.md
+!/assets/books/dql/fundamentals/numbers.md
 !/assets/books/dql/fundamentals/scoping/_index.md
 !/assets/books/dql/fundamentals/scoping/interior-relations.md
 !/assets/books/dql/fundamentals/scoping/left-to-right.md

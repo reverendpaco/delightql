@@ -157,6 +157,14 @@ impl SelectStatement {
         self.where_clause.as_mut()
     }
 
+    /// Narrow the statement's rows by one more condition.
+    pub(in crate::pipeline) fn and_where(&mut self, condition: DomainExpression) {
+        self.where_clause = Some(match self.where_clause.take() {
+            Some(held) => DomainExpression::and(vec![held, condition]),
+            None => condition,
+        });
+    }
+
     pub(in crate::pipeline) fn group_by_mut(&mut self) -> Option<&mut [DomainExpression]> {
         self.group_by.as_deref_mut()
     }

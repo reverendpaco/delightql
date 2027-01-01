@@ -231,6 +231,11 @@ impl Census {
         for sigma in query.sigmas() {
             self.in_scoped_sigma(sigma);
         }
+        for fact in query.facts() {
+            for clause in fact.group().clauses() {
+                self.in_clause(clause);
+            }
+        }
         for cte in query.ctes() {
             walk_relational(cte.body(), self);
         }
@@ -266,7 +271,7 @@ impl Census {
         // assembler makes sibling clauses agree on parameter COUNT and
         // deliberately lets each ground different positions, so a name
         // bound in one clause's head is not a declaration in another's:
-        // `f(T(*))(*) : T(*)` declares `T`, and `f("k")(*) : T(*)` reads the
+        // `f(T(*))(*) :- T(*)` declares `T`, and `f("k")(*) :- T(*)` reads the
         // relation `T`. Taking the family's names from the first clause
         // would make the recorded dependencies depend on authored order.
         self.scopes.push(Declarations::parameters(&clause.head));
@@ -1042,7 +1047,7 @@ mod tests {
     /// handed one.
     #[test]
     fn a_clause_local_relation_binding_is_not_a_reference() {
-        let refs = census("v(id) :- low(id) : users(*) |> (id)\n  low(id), orders(*) |> (id)");
+        let refs = census("v(id) :- low(id) :- users(*) |> (id)\n  =====\n  low(id), orders(*) |> (id)");
         let names = names(&refs);
         assert!(
             names.contains(&"users"),
@@ -1063,7 +1068,7 @@ mod tests {
     /// had to be told about separately.
     #[test]
     fn a_clause_local_parameterized_binding_is_not_a_reference() {
-        let refs = census("v(id) :- pass(T(*))(*) : T(*)\n  pass(users(*))(*) |> (id)");
+        let refs = census("v(id) :- pass(T(*))(*) :- T(*)\n  =====\n  pass(users(*))(*) |> (id)");
         let names = names(&refs);
         assert!(
             names.contains(&"users"),
@@ -1082,7 +1087,7 @@ mod tests {
     #[test]
     fn a_dependency_named_only_in_a_scoped_parameterized_body_is_a_reference() {
         let refs = census(
-            "v(id) :- wrap(T(*))(*) : T(*), missing(id) |> (id)\n  wrap(users(*))(*) |> (id)",
+            "v(id) :- wrap(T(*))(*) :- T(*), missing(id) |> (id)\n  =====\n  wrap(users(*))(*) |> (id)",
         );
         let names = names(&refs);
         assert!(
@@ -1097,7 +1102,7 @@ mod tests {
     #[test]
     fn a_scoped_parameterized_definitions_name_and_formal_are_not_references() {
         let refs = census(
-            "v(id) :- wrap(T(*))(*) : T(*), missing(id) |> (id)\n  wrap(users(*))(*) |> (id)",
+            "v(id) :- wrap(T(*))(*) :- T(*), missing(id) |> (id)\n  =====\n  wrap(users(*))(*) |> (id)",
         );
         let names = names(&refs);
         assert!(
@@ -1116,7 +1121,7 @@ mod tests {
     #[test]
     fn an_enclosing_blocks_binding_is_lexical_inside_a_scoped_body() {
         let refs = census(
-            "v(id) :- low(id) : users(*) |> (id)\n  wrap(T(*))(*) : T(*), low(id) |> (id)\n  wrap(orders(*))(*) |> (id)",
+            "v(id) :- low(id) :- users(*) |> (id)\n  wrap(T(*))(*) :- T(*), low(id) |> (id)\n  =====\n  wrap(orders(*))(*) |> (id)",
         );
         let names = names(&refs);
         assert!(

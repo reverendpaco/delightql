@@ -74,13 +74,17 @@ The **ATOP** sigil `@`{.delightql .sigil} separates column names
 that follows. This three-row, two-column table now has columns named `first` and
 `second`.
 
-**ATOP** has an alternate form: three or more dashes. The following are all equivalent:
+**ATOP** has an alternate form: a line of three or more dashes, standing
+on a line of its own under the column names. The length does not matter:
 
 
-  - `@`{.delightql .sigil}
   - `---`{.delightql .sigil}
   - `--------`{.delightql .sigil}
   - `----------------------`{.delightql .sigil}
+
+On one line, write `@`{.delightql .sigil}: a run of dashes that shares its
+line with anything but a trailing comment is refused, so dashes are never
+mistaken for a minus sign.
 
 The dashed form enables formatted table literals:
 
@@ -106,10 +110,10 @@ in the header, then fill only the ones you need per row.
 ```delightql
 _(column, type, nullable?, default?, check?, primary_key?, unique?
   ---------------------------------------------------------------
-  "id",     "INT",    _(primary_key @ "true") ;
+  "id",     "INT",     primary_key@"true" ;
   "name",   "TEXT" ;
-  "email",  "TEXT",   _(unique @ "true") ;
-  "salary", "DECIMAL",_(check @ "salary>0"))
+  "email",  "TEXT",    unique@"true" ;
+  "salary", "DECIMAL", check@"salary>0")
 ```
 
 Columns without `?` are **positional** -- every row must supply them, in order.
@@ -118,24 +122,37 @@ If sparse columns are used, they must come after the required columns.
 
 ### Sparse fills {.dqlh}
 
-A sparse fill uses anonymous table syntax `_(col @ val)` to assign a value to
-a named sparse column. Fills appear after the positional values in a data row:
+A sparse fill, `col@val`, gives a value to one named sparse column. Fills
+come after the positional values of a row:
 
 ```delightql
 _(column, type, nullable?, primary_key?
   -------------------------------------
-  // Single fill
-  "id", "INT", _(primary_key @ "true") ;
+  // One fill
+  "id", "INT", primary_key@"true" ;
 
-  // Multiple separate fills
-  "id", "INT", _(primary_key @ "true"), _(nullable @ "false") ;
+  // Several fills
+  "id", "INT", primary_key@"true", nullable@"false" ;
 
-  // Combined fill: multiple sparse columns in one expression
+  // One wrapped fill for several columns
   "id", "INT", _(primary_key, nullable @ "true", "false"))
 ```
 
-In a combined fill, column names and values are matched positionally:
-`primary_key` gets `"true"`, `nullable` gets `"false"`.
+The wrapped form `_(cols @ vals)` names several columns and then their values,
+matched in order: `primary_key` gets `"true"`, `nullable` gets `"false"`. With
+one column, `_(primary_key @ "true")` and `primary_key@"true"` are the same
+fill.
+
+A fill's value is anything a positional cell may be, a computation or a column
+of the row the table stands in:
+
+```delightql
+_(n @ 5), _(a, b?, c? @ 1, b@n + 1, c@[1, 2])
+```
+
+A fill needs a heading above it with a `?` column to name. A column is
+supplied once in a row, by position or by a fill, and a fill names its column
+without a qualifier.
 
 ### No fills {.dqlh}
 
@@ -158,7 +175,7 @@ A table may have no positional columns at all:
 ```delightql
 _(x?, y?
   ------
-  _(x @ 1) ;
-  _(y @ 2) ;
+  x@1 ;
+  y@2 ;
   _(x, y @ 3, 4))
 ```

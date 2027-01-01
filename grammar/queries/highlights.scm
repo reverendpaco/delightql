@@ -23,6 +23,7 @@
 (unwrap_pipe_operator) @operator
 (function_pipe_operator) @operator
 (definition_neck) @operator
+(let_divider) @punctuation.delimiter
 (goal_marker) @keyword.directive
 ; The utility file's own header — a reader directive, not DelightQL, and the
 ; one thing in a source that tells an editor which world the file is in.
@@ -71,9 +72,7 @@
 (minus_sigil) @operator
 (edge_sigil) @operator
 (transitive_edge_sigil) @operator
-(lift_sigil) @operator
 (separator) @punctuation.special
-(singleton_sigil) @punctuation.special
 (binary_op) @operator
 (unary_negation "-" @operator)
 (cmp_op) @operator

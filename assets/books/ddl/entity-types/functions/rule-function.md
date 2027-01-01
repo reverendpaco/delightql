@@ -79,3 +79,44 @@ next_hailstone:(x)             :- (x * 3) + 1
 
 The `@` marks where the piped value is inserted when the function takes multiple arguments.
 
+
+## Literals in the Head {.dqlh}
+
+A literal in the head selects the clause for that one value. `fizz:(7)` is
+shorthand for the guard `fizz:(n | n = 7)`:
+
+```delightql
+fizz:(n | (n % 3) = 0) :- "fizz"
+fizz:(7)               :- "lucky"
+fizz:(n)               :- n
+=====
+_(n @ 6; 7; 8) |> (n, fizz:(n) as say)
+```
+
+A clause with a literal is a guarded clause: clauses are still tried
+top-to-bottom, the first that fits wins, and the one clause without a guard
+or a literal goes last. If no clause fits, the value is null.
+
+Literals and names mix, and a name may still carry a guard:
+
+```delightql
+rate:("gold", n)          :- n * 0.8
+rate:("silver", n | n > 100) :- n * 0.9
+rate:(tier, n)            :- n
+=====
+_(tier, n @ "gold", 50; "silver", 200; "silver", 50)
+  |> (tier, n, rate:(tier, n) as price)
+```
+
+The literal is a number, a string, `true`, `false` or `null`. The test is the
+guard's `=`, so `f:(null)` selects null:
+
+```delightql
+label:(null) :- "missing"
+label:(x)    :- x
+=====
+_(x @ "a"; null) |> (label:(x) as shown)
+```
+
+To name a parameter `null`, `true` or `false`, write it in backticks:
+``f:(`null`) :- `null` ``.

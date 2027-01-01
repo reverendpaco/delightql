@@ -226,9 +226,8 @@ impl<'t> Normalizer<'t> {
         let target = self.require(naming.name(), "a naming carries a name")?;
         // The target is an ADDRESS. A qualifier says which live scope holds
         // the column being redefined, and a self-join is where the bare name
-        // cannot say it. Both travel AS WRITTEN: a strop is what makes an
-        // address case-sensitive, so folding either here would address a
-        // column nobody named.
+        // cannot say it. Both travel AS WRITTEN: the spelling is what is
+        // published and re-quoted, and comparison folds it wherever it goes.
         let target = self.authored_column(target)?;
         Ok(NamedOutItem::authored(expr, target.name, target.qualifier))
     }
@@ -615,7 +614,7 @@ impl<'t> Normalizer<'t> {
                         _ => {
                             return Err(DelightQLError::from(Expansion::ShapingInterior {
                                 message: format!(
-                                    "`.{column}( … )` names the interior columns to expand; \
+                                    "`.{column}( … )` names the nested columns to expand; \
                                      this one shapes them"
                                 ),
                             }))
@@ -742,13 +741,8 @@ impl<'t> Normalizer<'t> {
         let column = match source {
             cst::RepositionPairSource::Reference(reference) => self.column_reference(reference)?,
             cst::RepositionPairSource::Number(number) => {
-                let text = self.text(number);
-                let value: i64 = text.parse().map_err(|_| {
-                    Internal::invariant(
-                        "normalize::spec",
-                        format!("'{text}' is not a column position"),
-                    )
-                })?;
+                let value =
+                    super::ground::whole_number(self.text(number), "a column position")?;
                 Reference::Ordinal(crate::pipeline::asts::core::ColumnOrdinal {
                     position: crate::pipeline::asts::core::CompileTimeInteger::Number(value),
                     qualifier: None,
@@ -759,13 +753,13 @@ impl<'t> Normalizer<'t> {
         };
         let position = self.require(node.position(), "a reposition names a position")?;
         let text = self.text(position);
+        let position = super::ground::whole_number(text, "a target position")?;
         Ok(RepositionSpec {
             column,
-            position: text.parse().map_err(|_| {
-                Internal::invariant(
-                    "normalize::spec",
-                    format!("'{text}' is not a target position"),
-                )
+            position: i32::try_from(position).map_err(|_| {
+                DelightQLError::from(crate::diagnostic::Parse::Number {
+                    message: format!("`{text}` is too large for a target position"),
+                })
             })?,
         })
     }
@@ -810,7 +804,7 @@ impl<'t> Normalizer<'t> {
     /// The name a reference addresses, for the operators that take a column
     /// by spelling. A qualified name in these positions reaches the same
     /// carrier the operator already stores.
-    fn reference_name(&mut self, node: cst::Reference<'t>) -> Result<String> {
+    pub(super) fn reference_name(&mut self, node: cst::Reference<'t>) -> Result<String> {
         match node {
             cst::Reference::NamedReference(reference) => {
                 let name = self.require(reference.name(), "a reference has a name")?;

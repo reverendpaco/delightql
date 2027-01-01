@@ -10,7 +10,8 @@ correspond to constant and symbols in other languages.
 A citation is a special calling syntax for any function of zero arity.
 
 ```delightql
-version:() :  "v1.2.8"
+version:() :-  "v1.2.8"
+=====
 employee(*)
   |> ( :version as vrs)
 ```

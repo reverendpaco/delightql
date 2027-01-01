@@ -25,8 +25,8 @@ use crate::pipeline::asts::core::definitions::Head;
 use crate::pipeline::asts::core::operators::HoArgument;
 use crate::pipeline::asts::core::Step;
 use crate::pipeline::asts::core::{
-    Access, Chain, Continuation, FunctorCall, GroundMention, GroupSpec, OutItem, PipeOp, Query,
-    ReductionItem, Relation, SealedCall, SetOperator, Unresolved,
+    Access, Chain, Continuation, FunctorCall, GroundMention, PipeOp, Query,
+    Relation, SealedCall, SetOperator, Unresolved,
 };
 use crate::pipeline::syntax::cst;
 use delightql_types::SqlIdentifier;
@@ -141,7 +141,7 @@ impl<'t> Normalizer<'t> {
             let source = match source {
                 cst::EffectChainSource::LetFreeRelex(relex) => self.let_free_relex(relex)?,
                 cst::EffectChainSource::EffectChain(chain) => self.effect_chain(chain)?,
-                cst::EffectChainSource::DmlForm(dml) => self.dml_form(dml)?,
+                cst::EffectChainSource::MutationSource(source) => self.mutation_source(source)?,
             };
             let mut chain = match terminal {
                 cst::EffectChainTerminal::PostPipeEffrelex(terminal) => {
@@ -229,35 +229,12 @@ impl<'t> Normalizer<'t> {
         for step in steps {
             match step {
                 EffectToken::Continuation(continuation) => {
-                    chain = self.effect_continuation(continuation, chain)?
+                    chain = self.continuation(continuation, chain)?
                 }
                 EffectToken::Annotation(annotation) => self.annotation(annotation, &chain)?,
             }
         }
         Ok(chain)
-    }
-
-    /// Effect chains use the same singleton-reduction surface as pure chains.
-    /// Tree-sitter can otherwise split `~> count:(*) as n` into an unnamed
-    /// reduction followed by a stage label because an effect chain also admits
-    /// stage names as continuations. In the singleton grammar the `as` belongs
-    /// to the one reduction value, so consume that authored name at this
-    /// construction boundary before the generic stage-name road sees it.
-    fn effect_continuation(
-        &mut self,
-        node: cst::Continuation<'t>,
-        chain: Chain<Unresolved>,
-    ) -> Result<Chain<Unresolved>> {
-        match node {
-            cst::Continuation::OperatorContinuation(cst::OperatorContinuation::StageName(
-                stage,
-            )) if chain_is_unnamed_singleton_reduction(&chain) => {
-                let name = self.require(stage.name(), "a stage name carries a name")?;
-                let name = self.admit_stage(self.identifier(name))?;
-                name_singleton_reduction(chain, name)
-            }
-            other => self.continuation(other, chain),
-        }
     }
 
     fn join(
@@ -437,41 +414,30 @@ impl<'t> Normalizer<'t> {
     /// ONE production for the mutation source; the CONSUMING terminal
     /// (`update!`/`delete!`) classifies it. A per-terminal pair would be
     /// byte-identical definitions.
-    pub(crate) fn dml_form(&mut self, node: cst::DmlForm<'t>) -> Result<Chain<Unresolved>> {
-        match node {
-            cst::DmlForm::InsertSource(source) => {
-                let relex = self.require(source.child(), "an insert source is a relex")?;
-                let body = self.require(relex.body(), "a relex has a body")?;
-                self.hoist_let_block(relex.let_block())?;
-                self.let_free_relex(body)
-            }
-            cst::DmlForm::MutationSource(source) => {
-                let mut chain = None;
-                let mut steps = Vec::new();
-                let mut annotations = Vec::new();
-                for child in source.children() {
-                    match child {
-                        cst::MutationSourceChild::MarkedTarget(target) => {
-                            chain = Some(self.marked_target(target)?)
-                        }
-                        cst::MutationSourceChild::Continuation(continuation) => {
-                            steps.push(continuation)
-                        }
-                        cst::MutationSourceChild::Annotation(annotation) => {
-                            annotations.push(annotation)
-                        }
-                    }
+    pub(crate) fn mutation_source(
+        &mut self,
+        source: cst::MutationSource<'t>,
+    ) -> Result<Chain<Unresolved>> {
+        let mut chain = None;
+        let mut steps = Vec::new();
+        let mut annotations = Vec::new();
+        for child in source.children() {
+            match child {
+                cst::MutationSourceChild::MarkedTarget(target) => {
+                    chain = Some(self.marked_target(target)?)
                 }
-                let mut chain = self.require(chain, "a mutation source names its target")?;
-                for continuation in steps {
-                    chain = self.continuation(continuation, chain)?;
-                }
-                for annotation in annotations {
-                    self.annotation(annotation, &chain)?;
-                }
-                Ok(chain)
+                cst::MutationSourceChild::Continuation(continuation) => steps.push(continuation),
+                cst::MutationSourceChild::Annotation(annotation) => annotations.push(annotation),
             }
         }
+        let mut chain = self.require(chain, "a mutation source names its target")?;
+        for continuation in steps {
+            chain = self.continuation(continuation, chain)?;
+        }
+        for annotation in annotations {
+            self.annotation(annotation, &chain)?;
+        }
+        Ok(chain)
     }
 
     /// `!!` is call-site EVIDENCE written on the mention, not part of the
@@ -514,11 +480,39 @@ impl<'t> Normalizer<'t> {
             cst::EffectCte::EffectStandardCte(standard) => {
                 let head = self.require(standard.head(), "a binding has a head")?;
                 let body = self.require(standard.body(), "a binding has a body")?;
+                let block = match body {
+                    cst::EffectStandardCteBody::Relex(relex) => relex.let_block(),
+                    cst::EffectStandardCteBody::Effrelex(relex) => relex.let_block(),
+                };
+                // THE INNER DEFINITIONS ARE THE BODY'S: a binding's chain
+                // holds no block, so a body that opens with one is kept as
+                // the whole query a parameterless effect rule's body is.
+                if block.is_some() {
+                    let cst::EffectStandardCteHead::EffectGlobHead(glob) = head else {
+                        return Err(DelightQLError::from(crate::diagnostic::Parse::General {
+                            message: "An effect definition whose body opens with definitions \
+                                      of its own is written with a `(*)` head: its receipt is \
+                                      the body's, and a listed head has nothing to select from."
+                                .to_string(),
+                        }));
+                    };
+                    let name = self.require(glob.name(), "a head names its subject")?;
+                    return self.effect_clause(name, Vec::new(), self.text(standard), |n| {
+                        match body {
+                            cst::EffectStandardCteBody::Relex(relex) => n.relex_query(relex),
+                            cst::EffectStandardCteBody::Effrelex(relex) => n.effrelex_query(relex),
+                        }
+                    });
+                }
                 let expression = match body {
-                    cst::EffectStandardCteBody::LetFreeRelex(relex) => {
-                        self.let_free_relex(relex)?
+                    cst::EffectStandardCteBody::Relex(relex) => {
+                        let inner = self.require(relex.body(), "a relex has a body")?;
+                        self.let_free_relex(inner)?
                     }
-                    cst::EffectStandardCteBody::EffectChain(chain) => self.effect_chain(chain)?,
+                    cst::EffectStandardCteBody::Effrelex(relex) => {
+                        let chain = self.require(relex.chain(), "an effect relex has a chain")?;
+                        self.effect_chain(chain)?
+                    }
                 };
                 match head {
                     cst::EffectStandardCteHead::EffectGlobHead(head) => {
@@ -559,7 +553,7 @@ impl<'t> Normalizer<'t> {
         .map(super::relex::LetBinding::Relation)
     }
 
-    /// `name!(params)(*) : body` — one clause of the EFFECT MIRROR of a
+    /// `name!(params)(*) :- body` — one clause of the EFFECT MIRROR of a
     /// common higher-order expression: a query-local parameterized effect
     /// rule. Its body normalizes now, as an effect rule's does — the demand
     /// walk binds its relation formal to the piped input and its scalar
@@ -567,29 +561,45 @@ impl<'t> Normalizer<'t> {
     /// assertion it is on every effect binding.
     fn effect_ho_cte(&mut self, node: cst::EffectHoCte<'t>) -> Result<super::relex::LetBinding> {
         use crate::pipeline::asts::core::definitions::HoParam;
-        use crate::pipeline::asts::ddl::{DdlBody, DefKind, DefSubject};
 
         let name = self.require(node.name(), "a head names its subject")?;
         let body = self.require(node.body(), "a binding has a body")?;
-        let subject = self.effect_subject(name)?;
-        let name = self.admit_cte(subject)?;
         let params: Vec<HoParam> = node
             .children()
             .filter_map(|child| match child {
                 cst::EffectHoCteChild::HoParam(param) => Some(param),
-                cst::EffectHoCteChild::Glob(_) | cst::EffectHoCteChild::CommaSigil(_) => None,
+                cst::EffectHoCteChild::Glob(_)
+                | cst::EffectHoCteChild::CommaSigil(_)
+                | cst::EffectHoCteChild::DefinitionNeck(_) => None,
             })
             .map(|param| self.ho_param(param))
             .collect::<Result<_>>()?;
-        // The body is read now, within its own clause's marked scope, with no
-        // actual in hand: an invocation spends its selections by position.
+        self.effect_clause(name, params, self.text(node), |n| match body {
+            cst::EffectHoCteBody::Relex(relex) => n.relex_query(relex),
+            cst::EffectHoCteBody::Effrelex(relex) => n.effrelex_query(relex),
+        })
+    }
+
+    /// One query-local effect clause that keeps a WHOLE QUERY as its body:
+    /// the parameterized mirror's, and a glob-headed binding's whose body
+    /// opens with definitions of its own. The body is read now, within its
+    /// own clause's marked scope, with no actual in hand: an invocation
+    /// spends its selections by position.
+    fn effect_clause(
+        &mut self,
+        name: cst::EffectIdentifier<'t>,
+        params: Vec<crate::pipeline::asts::core::definitions::HoParam>,
+        text: &str,
+        read: impl FnOnce(&mut Self) -> Result<Query<Unresolved>>,
+    ) -> Result<super::relex::LetBinding> {
+        use crate::pipeline::asts::ddl::{DdlBody, DefKind, DefSubject};
+
+        let subject = self.effect_subject(name)?;
+        let name = self.admit_cte(subject)?;
         let scope = Self::declared_scope(&params);
         let own = scope.id();
-        let expression = self.within_scope(scope, |n| match body {
-            cst::EffectHoCteBody::LetFreeRelex(relex) => n.let_free_relex(relex),
-            cst::EffectHoCteBody::EffectChain(chain) => n.effect_chain(chain),
-        })?;
-        if !crate::pipeline::asts::effects::expression_demands_directive(&expression) {
+        let mut query = self.within_scope(scope, read)?;
+        if !crate::pipeline::asts::effects::expression_demands_directive(&query.body) {
             return Err(DelightQLError::from(EffectCte::PureMark {
                 message: format!(
                     "the binding '{name}' is marked '!' but its body demands no directive. \
@@ -600,7 +610,6 @@ impl<'t> Normalizer<'t> {
         }
         // THE SUBJECT CARRIES THE MARK, as a consulted effect rule's does:
         // the demand that opens it names `p!`.
-        let mut query = Query::relational(expression);
         query.locals.clause_formals =
             crate::pipeline::asts::core::definitions::ClauseFormals::Marked(own);
         let decl = self.clause(
@@ -608,7 +617,7 @@ impl<'t> Normalizer<'t> {
             DefSubject::Named(SqlIdentifier::new(format!("{}!", name.as_str()))),
             Head::signature(params),
             DdlBody::Relational(query),
-            self.text(node),
+            text,
             None,
         )?;
         Ok(super::relex::LetBinding::HigherOrder {
@@ -633,94 +642,4 @@ impl<'t> Normalizer<'t> {
             "an effect identifier has a predicate identifier",
         ))
     }
-}
-
-/// Whether the last effect-chain continuation is exactly the zero-key,
-/// one-position reduction whose trailing name is its output baptism. A keyed
-/// group or a multi-position group still has a stage-level name and follows
-/// the ordinary stage naming authority.
-fn chain_is_unnamed_singleton_reduction(chain: &Chain<Unresolved>) -> bool {
-    let Some(Continuation::Pipe {
-        operator: PipeOp::Group(GroupSpec::Reduce {
-            keys, reductions, ..
-        }),
-        named: None,
-    }) = chain.continuations().last().map(|step| step.form())
-    else {
-        return false;
-    };
-    if !keys.is_empty() || reductions.len() != 1 {
-        return false;
-    }
-    match reductions.first() {
-        ReductionItem::Out(OutItem::One(item)) => item.naming.is_none(),
-        ReductionItem::Metadata(item) => item.naming.is_none(),
-        ReductionItem::Out(OutItem::Many(_))
-        | ReductionItem::Out(OutItem::Whole)
-        | ReductionItem::Delegate(_)
-        | ReductionItem::Pivot(_) => false,
-    }
-}
-
-/// Spend an effect-chain singleton's trailing name on its one reduction
-/// position. The shape predicate above proves the mutable path is exhaustive;
-/// a second arm would mean the caller changed the construction without
-/// updating the law.
-fn name_singleton_reduction(
-    mut chain: Chain<Unresolved>,
-    name: SqlIdentifier,
-) -> Result<Chain<Unresolved>> {
-    let Some(Continuation::Pipe {
-        operator: PipeOp::Group(GroupSpec::Reduce {
-            keys, reductions, ..
-        }),
-        named,
-    }) = chain
-        .continuations_mut()
-        .last_mut()
-        .map(|step| step.form_mut())
-    else {
-        return Err(Internal::invariant(
-            "normalize::effects",
-            "singleton reduction name lost its construction carrier",
-        ));
-    };
-    if !keys.is_empty() || reductions.len() != 1 || named.is_some() {
-        return Err(Internal::invariant(
-            "normalize::effects",
-            "singleton reduction name reached a different stage shape",
-        ));
-    }
-    let result = match reductions.iter_mut().next() {
-        Some(ReductionItem::Out(OutItem::One(item))) => {
-            if item.naming.is_some() {
-                return Err(Internal::invariant(
-                    "normalize::effects",
-                    "singleton reduction name would replace an authored name",
-                ));
-            }
-            item.naming = Some(name);
-            Ok(())
-        }
-        Some(ReductionItem::Metadata(item)) => {
-            if item.naming.is_some() {
-                return Err(Internal::invariant(
-                    "normalize::effects",
-                    "singleton reduction name would replace an authored name",
-                ));
-            }
-            item.naming = Some(name);
-            Ok(())
-        }
-        Some(ReductionItem::Out(OutItem::Many(_)))
-        | Some(ReductionItem::Out(OutItem::Whole))
-        | Some(ReductionItem::Delegate(_))
-        | Some(ReductionItem::Pivot(_))
-        | None => Err(Internal::invariant(
-            "normalize::effects",
-            "singleton reduction name reached a non-singleton reduction",
-        )),
-    };
-    result?;
-    Ok(chain)
 }

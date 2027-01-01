@@ -87,7 +87,7 @@ assert!(P(... T(*))(*), label, I(*))(*) :-
     witness(*) + : judgment
     judgment(*), met=1 |> returning_other!(I(*))(*) : pass!
     judgment(*), met!=1, abort!($.label) : fail!
-
+    =====
     fail!(*); pass!(*)
 ```
 

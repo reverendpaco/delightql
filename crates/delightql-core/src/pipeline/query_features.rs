@@ -81,13 +81,6 @@ impl FeatureCollector {
         self.ddl_blocks.push(spec);
     }
 
-    /// Add a block from a preamble reached after the body began: an insert
-    /// source's own let block, which stands at the chain's leftmost operand
-    /// and so before every other part of the statement.
-    pub fn add_preamble_block(&mut self, spec: crate::pipeline::asts::core::InlineDdlSpec) {
-        self.preamble_blocks.push(spec);
-    }
-
     /// The body begins: every block collected so far stood before it.
     pub fn seal_preamble(&mut self) {
         let written = std::mem::take(&mut self.ddl_blocks);

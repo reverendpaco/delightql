@@ -114,6 +114,7 @@ partner_sale_2025_07_31(*), quantity > 0 |> temp_table!(etl.partner_sale_2025_07
 (~~ddl partner_sale_2025_07_31(*) :- _(sale_id @ 4; 5; 6) ~~)
 
 invoice(*), total > 20 : partner_sale_2025_07_31
+=====
 media_type(*) as partner_sale_2025_07_31 |> (partner_sale_2025_07_31.name)
 ```
 

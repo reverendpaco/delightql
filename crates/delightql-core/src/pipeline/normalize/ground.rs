@@ -11,7 +11,12 @@
 
 use super::Normalizer;
 use crate::error::Result;
-use crate::pipeline::asts::core::{DomainExpression, LiteralValue, Unresolved};
+use crate::pipeline::asts::core::{
+    AuthoredColumn, Comparison, DomainExpression, FunctionApplication, LiteralValue, NamedReference,
+    NamespacePath, Reference, TruthExpression, Unresolved,
+};
+use crate::pipeline::asts::vocabulary::CmpOp;
+use delightql_types::SqlIdentifier;
 use crate::pipeline::syntax::cst;
 
 impl<'t> Normalizer<'t> {
@@ -21,6 +26,33 @@ impl<'t> Normalizer<'t> {
             cst::Ground::Literal(literal) => self.literal(literal),
             cst::Ground::Mention(mention) => self.mention(mention),
         }
+    }
+
+    /// A LITERAL IN A VALUE OR TRUTH HEAD IS ITS GUARD: the formal the
+    /// position still is, and the test the literal stands for — the `n = 7`
+    /// a guard would write, null-safe as that `=` is. The formal's name is
+    /// the position's, so two literals in one head are two formals and no
+    /// authored name can be mistaken for either.
+    pub(crate) fn literal_formal(
+        &self,
+        node: cst::LiteralParam<'t>,
+        position: usize,
+    ) -> Result<(SqlIdentifier, TruthExpression<Unresolved>)> {
+        let literal = self.require(node.child(), "a literal parameter has a literal")?;
+        let value = self.literal(literal)?;
+        let name = SqlIdentifier::new(format!("_literal_{position}"));
+        let test = TruthExpression::Comparison(Comparison {
+            operator: CmpOp::NullSafeEqual,
+            left: Box::new(DomainExpression::Reference(Reference::Named(NamedReference(
+                AuthoredColumn {
+                    name: name.clone(),
+                    qualifier: None,
+                    namespace_path: NamespacePath::empty(),
+                },
+            )))),
+            right: Box::new(DomainExpression::Application(FunctionApplication::Ground(value))),
+        });
+        Ok((name, test))
     }
 
     pub(crate) fn ground_expression(
@@ -70,33 +102,8 @@ impl<'t> Normalizer<'t> {
         }
     }
 
-    /// One number token carries every radix the language spells. A radix
-    /// prefix names a value, not a rendering, so the stored digits are the
-    /// decimal the prefix names.
     fn number(&self, text: &str) -> Result<LiteralValue> {
-        if let Some(digits) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-            let value = u64::from_str_radix(digits, 16).map_err(|_| {
-                crate::diagnostic::DelightQLError::from(crate::diagnostic::Parse::General {
-                    message: format!("invalid hex literal: {text}"),
-                })
-            })?;
-            return Ok(LiteralValue::integer(value));
-        }
-        if let Some(digits) = text.strip_prefix("0o").or_else(|| text.strip_prefix("0O")) {
-            let value = u64::from_str_radix(digits, 8).map_err(|_| {
-                crate::diagnostic::DelightQLError::from(crate::diagnostic::Parse::General {
-                    message: format!("invalid octal literal: {text}"),
-                })
-            })?;
-            return Ok(LiteralValue::integer(value));
-        }
-        // The one place a spelling becomes a category: integer, decimal, or
-        // the exponent-bearing approximate form.
-        Ok(LiteralValue::Number(
-            crate::pipeline::asts::core::NumericLiteral::from_decimal_spelling(
-                text.replace('_', ""),
-            ),
-        ))
+        number(text)
     }
 
     /// `b64:"…"` — the encoding is transport, so it is spent here and the
@@ -119,6 +126,81 @@ impl<'t> Normalizer<'t> {
             },
         )?))
     }
+}
+
+/// One number token carries every radix the language spells, and every
+/// position that takes a number reads it here. A radix prefix names a value,
+/// not a rendering, so the stored digits are the decimal the prefix names.
+/// domain-expressions-grammar FN.7
+pub(crate) fn number(text: &str) -> Result<LiteralValue> {
+    use crate::pipeline::asts::core::NumericLiteral;
+    let (negative, magnitude) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let radix = match magnitude.get(..2) {
+        Some("0x" | "0X") => Some((16, &magnitude[2..])),
+        Some("0o" | "0O") => Some((8, &magnitude[2..])),
+        _ => None,
+    };
+    let is_digit = |byte: u8| match radix {
+        Some((16, _)) => byte.is_ascii_hexdigit(),
+        _ => byte.is_ascii_digit(),
+    };
+    let bytes = magnitude.as_bytes();
+    let separates = |at: usize| {
+        at > 0 && is_digit(bytes[at - 1]) && bytes.get(at + 1).is_some_and(|next| is_digit(*next))
+    };
+    if (0..bytes.len()).any(|at| bytes[at] == b'_' && !separates(at)) {
+        return Err(refused(format!(
+            "an underscore in a number goes between two digits: `23_22`; `{text}` has one that \
+             separates nothing"
+        )));
+    }
+    let Some((radix, digits)) = radix else {
+        // The one place a spelling becomes a category: integer, decimal, or
+        // the exponent-bearing approximate form.
+        return Ok(LiteralValue::Number(NumericLiteral::from_decimal_spelling(
+            text.replace('_', ""),
+        )));
+    };
+    // A radix spelling names an integer, and an integer is 64 bits signed on
+    // every target: a wider value would be a real on one engine and a
+    // wrapped negative on another.
+    let limit = i128::from(i64::MAX) + i128::from(negative);
+    let value = i128::from_str_radix(&digits.replace('_', ""), radix)
+        .ok()
+        .filter(|value| *value <= limit)
+        .ok_or_else(|| {
+            let bound = match (radix, negative) {
+                (16, false) => "the largest is `0x7fffffffffffffff`",
+                (16, true) => "the smallest is `-0x8000000000000000`",
+                (_, false) => "the largest is `0o777777777777777777777`",
+                (_, true) => "the smallest is `-0o1000000000000000000000`",
+            };
+            refused(format!("`{text}` does not fit in a 64-bit signed integer; {bound}"))
+        })?;
+    Ok(LiteralValue::integer(if negative { -value } else { value }))
+}
+
+/// The whole number written at a position that takes only one — a row
+/// bound, a column ordinal, a span end, a target position. Every spelling of
+/// an integer is one here, as it is in a value.
+pub(crate) fn whole_number(text: &str, position: &str) -> Result<i64> {
+    match number(text)? {
+        LiteralValue::Number(literal) if literal.is_integer() => {
+            literal.spelling().parse().map_err(|_| {
+                refused(format!("`{text}` does not fit in a 64-bit signed integer"))
+            })
+        }
+        _ => Err(refused(format!(
+            "{position} takes a whole number; `{text}` is not one"
+        ))),
+    }
+}
+
+fn refused(message: String) -> crate::diagnostic::DelightQLError {
+    crate::diagnostic::DelightQLError::from(crate::diagnostic::Parse::Number { message })
 }
 
 /// The characters between a string's delimiters, triple-quoted or not.

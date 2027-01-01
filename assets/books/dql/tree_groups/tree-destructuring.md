@@ -23,11 +23,11 @@ The pattern syntax mirrors construction syntax. Each `~>` level multiplies rows
 **Array vs object matching:**
 ```delightql
 // Matches an ARRAY of objects  --  multiplies rows by array length
-partner_sale(*) |> (sale_id, payload:{.items} as items)
+partner_sale(*) |> (sale_id, payload:.items as items)
   , items ~= ~> { track_id, quantity }
 
 // Matches a single OBJECT  --  extracts fields, no multiplication
-partner_sale(*) |> (sale_id, payload:{.buyer} as buyer)
+partner_sale(*) |> (sale_id, payload:.buyer as buyer)
   , buyer ~= { email, country }
 ```
 
@@ -67,7 +67,7 @@ preserve nested structure.
 
 The `:~>` syntax works symmetrically -- object keys become column values:
 ```delightql
-partner_sale(*) |> (sale_id, payload:{.payout} as payout)
+partner_sale(*) |> (sale_id, payload:.payout as payout)
   , payout ~= country: ~> _
   |> -(payout)
 ```

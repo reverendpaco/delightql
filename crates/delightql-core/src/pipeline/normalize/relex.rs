@@ -89,12 +89,22 @@ pub(crate) enum LetBinding {
         effect: crate::pipeline::asts::core::CteEffectDeclaration,
         decl: crate::pipeline::asts::ddl::ClauseDecl,
     },
+    /// A relation whose body opens with definitions of its own.
+    Scoped {
+        name: SqlIdentifier,
+        decl: crate::pipeline::asts::ddl::ClauseDecl,
+    },
     Sigma {
         name: SqlIdentifier,
         decl: crate::pipeline::asts::ddl::ClauseDecl,
     },
     /// A query function, written in a source's own preamble.
     Value(crate::pipeline::asts::core::CfeClause),
+    /// A query-scoped fact function: the consulted form's one clause.
+    Fact {
+        name: SqlIdentifier,
+        decl: crate::pipeline::asts::ddl::ClauseDecl,
+    },
 }
 
 impl<'t> Normalizer<'t> {
@@ -107,17 +117,15 @@ impl<'t> Normalizer<'t> {
         // THE BLOCK IS READ BEFORE THE BODY, because that is the order the
         // two were written. A body may declare a preamble of its own, and
         // that preamble stands where the body stands — after this block —
-        // so building the body first would give its bindings the block's
-        // own opening positions and every horizon here would be judged
-        // against an order no one wrote.
+        // which is the order a family's clauses are kept in.
         self.wrap_let_block(node.let_block(), |me| me.let_free_relex(body))
     }
 
     /// The let block is ONE block: ctes, cfes, choes, effect ctes and inline
     /// DDL intermixed. Which binding collection each kind lands in is decided
-    /// here, once, in authored order — and so is each CHOE's LEXICAL
-    /// HORIZON: a body sees the bindings declared before it, and the block
-    /// is the only place that order is written.
+    /// here, once, in authored order: the order a family's clauses keep.
+    /// It decides nothing about visibility — every body sees every
+    /// definition of its block.
     pub(crate) fn wrap_let_block(
         &mut self,
         block: Option<cst::LetBlock<'t>>,
@@ -131,22 +139,94 @@ impl<'t> Normalizer<'t> {
             LetBinding::HigherOrder { name, effect, decl } => {
                 read.admit_ho_clause(name, effect, decl)
             }
+            LetBinding::Scoped { name, decl } => read.admit_scoped_clause(name, decl),
             LetBinding::Sigma { name, decl } => read.admit_sigma_clause(name, decl),
             LetBinding::Value(cfe) => read.admit_cfe(cfe),
+            LetBinding::Fact { name, decl } => read.admit_fact(name, decl),
         };
-        // A nested preamble's bindings belong to THIS query: the source that
-        // declared them built a chain, and a chain holds no let block.
+        // A binding a chain declared belongs to THIS query: a chain holds no
+        // let block, so the definition a `{ }` block stands for waits here
+        // for the query that owns the chain.
         for hoisted in std::mem::take(&mut self.hoisted_ctes) {
             admit(&mut read, hoisted)?;
         }
+        // ONE FAMILY, ONE CARRIER. A clause whose body opens with definitions
+        // of its own is kept as a clause, so every clause of its name is:
+        // a family split across two carriers would be two declarations of
+        // one name.
+        //
+        // The facts a sequence holds directly above this statement are the
+        // first of its definitions: they were written first.
+        let leading = std::mem::take(&mut self.leading_facts);
+        let mut scoped = block.map(|block| self.scoped_families(block)).unwrap_or_default();
+        scoped.extend(
+            leading
+                .iter()
+                .filter_map(|fact| fact.name())
+                .filter_map(|subject| subject.name())
+                .map(|name| self.identifier(name)),
+        );
+        let enclosing = std::mem::replace(&mut self.scoped_families, scoped);
+        let read = leading
+            .into_iter()
+            .try_fold(read, |mut read, fact| {
+                let binding = self.fact_binding(cst::FactLike::FactForm(fact))?;
+                admit(&mut read, binding)?;
+                Ok(read)
+            })
+            .and_then(|read| self.read_let_block(block, read, &admit));
+        self.scoped_families = enclosing;
+        let mut read = read?;
+        // THE BODY, and the preamble it declares: its bindings were written
+        // where the body is, so they follow the block's own children. A
+        // block collected before this point led the body; one collected
+        // from here on trails it.
+        self.features().seal_preamble();
+        let chain = body(self)?;
+        for hoisted in std::mem::take(&mut self.hoisted_ctes) {
+            admit(&mut read, hoisted)?;
+        }
+        Ok(Query::binding(read.seal()?, chain))
+    }
+
+    /// The names in `block` that some clause keeps as a clause: a rule whose
+    /// body opens with definitions of its own, and a fact.
+    fn scoped_families(&self, block: cst::LetBlock<'t>) -> Vec<SqlIdentifier> {
+        block
+            .children()
+            .filter_map(|child| match child {
+                cst::LetBlockChild::Cte(cst::Cte::StandardCte(standard)) => standard
+                    .body()
+                    .is_some_and(|body| body.let_block().is_some())
+                    .then(|| standard.name())
+                    .flatten(),
+                cst::LetBlockChild::FactForm(fact) => fact.name(),
+                cst::LetBlockChild::Cte(
+                    cst::Cte::LabelCte(_) | cst::Cte::HoCte(_) | cst::Cte::SigmaCte(_),
+                )
+                | cst::LetBlockChild::HoFactForm(_)
+                | cst::LetBlockChild::EffectCte(_)
+                | cst::LetBlockChild::Cfe(_)
+                | cst::LetBlockChild::ConstantRule(_)
+                | cst::LetBlockChild::FactFunction(_)
+                | cst::LetBlockChild::DdlAnnotation(_) => None,
+            })
+            .filter_map(|subject| subject.name())
+            .map(|name| self.identifier(name))
+            .collect()
+    }
+
+    fn read_let_block(
+        &mut self,
+        block: Option<cst::LetBlock<'t>>,
+        mut read: crate::pipeline::asts::core::QueryLocalBlock,
+        admit: &impl Fn(&mut crate::pipeline::asts::core::QueryLocalBlock, LetBinding) -> Result<()>,
+    ) -> Result<crate::pipeline::asts::core::QueryLocalBlock> {
         if let Some(block) = block {
             for child in block.children() {
                 match child {
-                    // A MEMBER'S OWN SOURCE MAY DECLARE BINDINGS. Draining after
-                    // each member — not once before the walk — is what keeps them:
-                    // the grammar admits a preamble binding either as this block's
-                    // sibling or as the next member's source's own, and the two
-                    // derivations must reach the same block. They land BEFORE the
+                    // A MEMBER'S CHAIN MAY DECLARE BINDINGS. Draining after each
+                    // member — not once before the walk — lands them BEFORE the
                     // member that carried them, which is where they were written.
                     cst::LetBlockChild::Cte(cte) => {
                         let binding = self.cte(cte)?;
@@ -166,6 +246,22 @@ impl<'t> Normalizer<'t> {
                         let cfe = self.cfe(cfe)?;
                         read.admit_cfe(cfe)?;
                     }
+                    cst::LetBlockChild::FactFunction(fact) => {
+                        let binding = self.fact_cte(fact)?;
+                        admit(&mut read, binding)?;
+                    }
+                    cst::LetBlockChild::FactForm(fact) => {
+                        let binding = self.fact_binding(cst::FactLike::FactForm(fact))?;
+                        admit(&mut read, binding)?;
+                    }
+                    cst::LetBlockChild::HoFactForm(fact) => {
+                        let binding = self.fact_binding(cst::FactLike::HoFactForm(fact))?;
+                        admit(&mut read, binding)?;
+                    }
+                    cst::LetBlockChild::ConstantRule(constant) => {
+                        let cfe = self.constant_cfe(constant)?;
+                        read.admit_cfe(cfe)?;
+                    }
                     cst::LetBlockChild::DdlAnnotation(ddl) => {
                         let spec = self.ddl_annotation(ddl)?;
                         self.features().add_ddl_block(spec);
@@ -173,43 +269,7 @@ impl<'t> Normalizer<'t> {
                 }
             }
         }
-        // THE BODY, and the preamble it declares: its bindings were written
-        // where the body is, so they follow the block's own children. A
-        // block collected before this point led the body; one collected
-        // from here on trails it.
-        self.features().seal_preamble();
-        let chain = body(self)?;
-        for hoisted in std::mem::take(&mut self.hoisted_ctes) {
-            admit(&mut read, hoisted)?;
-        }
-        Ok(Query::binding(read.seal()?, chain))
-    }
-
-    /// A preamble declared where only a CHAIN can be built. Its bindings wait
-    /// for the form that owns the query — the same list `wrap_let_block`
-    /// drains, so there is one place a binding can come from.
-    pub(crate) fn hoist_let_block(&mut self, block: Option<cst::LetBlock<'t>>) -> Result<()> {
-        let Some(block) = block else {
-            return Ok(());
-        };
-        for child in block.children() {
-            let binding = match child {
-                cst::LetBlockChild::Cte(cte) => self.cte(cte)?,
-                cst::LetBlockChild::EffectCte(cte) => self.effect_cte(cte)?,
-                cst::LetBlockChild::DdlAnnotation(ddl) => {
-                    // AN INLINE DDL BLOCK IS NOT A RELATION BINDING. The
-                    // source carrying this preamble is the chain's leftmost
-                    // operand, so the block stands before every other part
-                    // of the statement: it leads.
-                    let spec = self.ddl_annotation(ddl)?;
-                    self.features().add_preamble_block(spec);
-                    continue;
-                }
-                cst::LetBlockChild::Cfe(cfe) => LetBinding::Value(self.cfe(cfe)?),
-            };
-            self.hoisted_ctes.push(binding);
-        }
-        Ok(())
+        Ok(read)
     }
 
     // -----------------------------------------------------------------
@@ -647,6 +707,7 @@ impl<'t> Normalizer<'t> {
         marks: FunctorMarks,
     ) -> Result<Chain<Unresolved>> {
         let ho_arguments = self.ho_arguments(part)?;
+        let marks = marks.with_blocks(part.block().count()).with_rows(part.lifted().next().is_some());
         self.higher_order_call_with(reference, ho_arguments, access, shaping, marks)
     }
 
@@ -1067,8 +1128,13 @@ impl<'t> Normalizer<'t> {
         let mut values = Vec::new();
         let mut fills = Vec::new();
         for child in node.children() {
-            let cst::DataRowChild::Datum(datum) = child else {
-                continue;
+            let datum = match child {
+                cst::DataRowChild::Datum(datum) => datum,
+                cst::DataRowChild::ShortFill(fill) => {
+                    fills.push(self.short_fill_parts(fill)?);
+                    continue;
+                }
+                cst::DataRowChild::CommaSigil(_) => continue,
             };
             match datum {
                 cst::Datum::DomainExpression(expression) => {
@@ -1106,17 +1172,74 @@ impl<'t> Normalizer<'t> {
             }));
         }
         let mut fills = Vec::with_capacity(columns.len());
-        for (column, ground) in columns.into_iter().zip(supplied) {
-            let name = self.identifier(column);
-            let value = self.ground(ground)?;
-            fills.push((
-                name.clone(),
-                DomainExpression::Application(
-                    crate::pipeline::asts::core::FunctionApplication::Ground(value),
-                ),
-            ));
+        for (column, supplied) in columns.into_iter().zip(supplied) {
+            fills.push((self.identifier(column), self.fill_value(supplied)?));
         }
         Ok(fills)
+    }
+
+    /// A fill's value. A fact's is ground and a table's is whatever a
+    /// positional cell of the same row may be; the grammar of each body
+    /// decides which arrives.
+    fn fill_value(
+        &mut self,
+        node: cst::SparseFillValue<'t>,
+    ) -> Result<DomainExpression<Unresolved>> {
+        match node {
+            cst::SparseFillValue::DomainExpression(value) => self.domain_expression(value),
+            cst::SparseFillValue::Ground(value) => Ok(DomainExpression::Application(
+                crate::pipeline::asts::core::FunctionApplication::Ground(self.ground(value)?),
+            )),
+        }
+    }
+
+    /// `name@value` IS `_(name @ value)`: one column, one value.
+    pub(crate) fn short_fill_parts(
+        &mut self,
+        fill: cst::ShortFill<'t>,
+    ) -> Result<(SqlIdentifier, DomainExpression<Unresolved>)> {
+        let column = self.require(fill.column(), "a fill names its column")?;
+        let value = self.require(fill.value(), "a fill has a value")?;
+        let column = match column {
+            cst::ShortFillColumn::NamedReference(reference) => reference,
+            cst::ShortFillColumn::Boolean(literal) => {
+                return Err(self.fill_literal(self.text(literal).to_string()))
+            }
+            cst::ShortFillColumn::Null(literal) => {
+                return Err(self.fill_literal(self.text(literal).to_string()))
+            }
+        };
+        let name = self.require(column.name(), "a fill names its column")?;
+        if column.qualifier().is_some() || column.refused_segment().is_some() {
+            let written = self.text(column).to_string();
+            let name = self.text(name).to_string();
+            return Err(DelightQLError::from(ParseAnon::SingletonQualified {
+                message: format!(
+                    "`{written}@…` qualifies the column a fill names; a fill names a `?` \
+                     column of the heading above it, and a heading's column carries no \
+                     qualifier: `{name}@…`"
+                ),
+            }));
+        }
+        let name = self.identifier(name);
+        let value = match value {
+            cst::ShortFillValue::DomainExpression(value) => self.domain_expression(value)?,
+            cst::ShortFillValue::Ground(value) => DomainExpression::Application(
+                crate::pipeline::asts::core::FunctionApplication::Ground(self.ground(value)?),
+            ),
+        };
+        Ok((name, value))
+    }
+
+    /// A heading reads `true`, `false` and `null` as values, never as column
+    /// names, so no `?` column a fill could name is spelled that way.
+    fn fill_literal(&self, word: String) -> DelightQLError {
+        DelightQLError::from(ParseAnon::SingletonLiteral {
+            message: format!(
+                "`{word}@…`: `{word}` is a value, so it names no column to fill. A column \
+                 spelled that way is stropped in the heading and in the fill"
+            ),
+        })
     }
 
     // -----------------------------------------------------------------
@@ -1160,6 +1283,27 @@ impl<'t> Normalizer<'t> {
                 if let Some(step) = postfix_access_step(postfix) {
                     let step = self.access_run_step(step)?;
                     return Ok(apply_access_run(chain, step));
+                }
+                if let cst::PostfixOperator::Drill(drill) = postfix {
+                    if !drill_may_follow(&chain) {
+                        let after_ordering = matches!(
+                            chain.continuations().last().map(Step::form),
+                            Some(Continuation::Structural(crate::pipeline::asts::core::StructuralStep {
+                                form: crate::pipeline::asts::core::StructuralForm::Ordering { .. },
+                                ..
+                            }))
+                        );
+                        let column = drill
+                            .children()
+                            .find_map(|child| match child {
+                                cst::DrillChild::Reference(node) => Some(node),
+                                cst::DrillChild::Access(_) => None,
+                            })
+                            .map(|node| self.reference_name(node))
+                            .transpose()?
+                            .unwrap_or_default();
+                        return Err(drill_placement(&column, after_ordering));
+                    }
                 }
                 let step = self.postfix_operator(postfix)?;
                 Ok(chain.then(Step::authored(step)))
@@ -1281,8 +1425,29 @@ impl<'t> Normalizer<'t> {
             Some(part) => self.ho_arguments(part)?,
             None => Vec::new(),
         };
+        let blocks = node.ho_part().map_or(0, |part| part.block().count());
+        // BLOCKS FILL THE LAST PARAMETERS, and so does a pipe that names no
+        // landing: the two claim one place, so the pipe's is written.
+        if blocks > 0
+            && !arguments.iter().any(|argument| {
+                matches!(argument, crate::pipeline::asts::core::operators::HoArgument::Landing(_))
+            })
+        {
+            return Err(DelightQLError::from(crate::diagnostic::Ho::PipeLanding {
+                message: format!(
+                    "`{}` takes the piped relation and a block, and both fill the last parameter: write `@` in \
+                     the parentheses where the piped relation goes, for example `{}(@){{ … }}(*)`",
+                    self.text(callee),
+                    self.text(callee),
+                ),
+            }));
+        }
         super::landing::land_relation(&mut arguments, source)?;
-        let call = crate::pipeline::asts::core::FunctorCall::written(reference, arguments);
+        let mut call = crate::pipeline::asts::core::FunctorCall::written(reference, arguments);
+        call.marks = call
+            .marks
+            .with_blocks(blocks)
+            .with_rows(node.ho_part().is_some_and(|part| part.lifted().next().is_some()));
         let mut chain = Chain::read(
             Relation::FunctorCall {
                 alias: None,
@@ -1349,25 +1514,10 @@ impl<'t> Normalizer<'t> {
             // judged against the callee's descriptor at resolution, never
             // here.
             cst::HoArgument::Grelex(grelex) => HoArgument::Relation(self.grelex(grelex)?),
-            cst::HoArgument::Ground(ground) => HoArgument::Value(
-                crate::pipeline::asts::core::ArgumentValue::plain(self.ground_expression(ground)?),
-            ),
-            // A FORWARDED FORMAL: the enclosing invocation's actual, passed
-            // on by its selection.
-            cst::HoArgument::ParameterReference(parameter) => HoArgument::Value(
-                crate::pipeline::asts::core::ArgumentValue::plain(DomainExpression::Reference(
-                    Reference::Argument(self.parameter_reference(parameter)?),
-                )),
-            ),
-            // AN ARGUMENT THAT ADDRESSES A COLUMN REACHES AS FAR AS ANY
-            // REFERENCE — by name or by position.
-            cst::HoArgument::HoArgumentReference(reference) => {
-                let reference =
-                    self.require(reference.child(), "an argument addresses a column")?;
-                HoArgument::Value(crate::pipeline::asts::core::ArgumentValue::plain(
-                    self.reference_expression(reference)?,
-                ))
-            }
+            // A SCALAR ACTUAL IS A DOMAIN EXPRESSION (top-grammar FN.51):
+            // one road for the value, whatever it computes. `%` rides on
+            // the value so the descriptor's judge can refuse it by name.
+            cst::HoArgument::ValueArgument(argument) => HoArgument::Value(self.value_argument(argument)?),
             // THE RELATION HOLES ARE ROW STRUCTURE, not values: the landing
             // is the formal a piped relation fills, and the skip is a
             // position the descriptor judges. Neither can stand where a
@@ -1393,34 +1543,117 @@ impl<'t> Normalizer<'t> {
                 cst::HoPartChild::HoArgument(argument) => {
                     arguments.push(self.one_ho_argument(argument)?)
                 }
-                // THE LIFT'S COST: `&` bounds arguments and `;` separates
-                // lifted rows. Both glyphs are CST-only — the lifted rows
-                // dissolve into one anonymous-table argument.
-                cst::HoPartChild::LiftSigil(_) | cst::HoPartChild::CommaSigil(_) => {}
+                cst::HoPartChild::CommaSigil(_) => {}
             }
         }
-        let lift = |rows: Vec<TabularRow<Datum<Unresolved>>>,
-                    arguments: &mut Vec<HoArgument<Unresolved>>| {
-            if let Some(rows) = Vec1::try_from_vec(rows) {
-                arguments.push(HoArgument::Relation(Chain::authored(GroundForm::Literal(
-                    AnonRelation::plain(AnonTable {
-                        body: TabularBody { header: None, rows },
-                    }),
-                ))));
-            }
-        };
+        // BARE ROWS ARE THE WHOLE OF THE PARENTHESES: with a `;`, every row
+        // lifts into one anonymous-table argument.
         let lifted: Vec<TabularRow<Datum<Unresolved>>> = node
             .lifted()
             .map(|row| self.data_row(row))
             .collect::<Result<_>>()?;
-        lift(lifted, &mut arguments);
-        // Rows right of `&` after a row-set are the SECOND lifted relation.
-        let second: Vec<TabularRow<Datum<Unresolved>>> = node
-            .second()
-            .map(|row| self.data_row(row))
-            .collect::<Result<_>>()?;
-        lift(second, &mut arguments);
+        if let Some(rows) = Vec1::try_from_vec(lifted) {
+            arguments.push(HoArgument::Relation(Chain::authored(GroundForm::Literal(
+                AnonRelation::plain(AnonTable {
+                    body: TabularBody { header: None, rows },
+                }),
+            ))));
+        }
+        for block in node.block() {
+            arguments.push(HoArgument::Relation(self.block(block)?));
+        }
         Ok(arguments)
+    }
+
+    /// A BLOCK IS A RELATION ARGUMENT: the query it holds is the chain an
+    /// argument written among the parentheses would be, so one judgment of
+    /// closedness reads both.
+    fn block(&mut self, node: cst::HoBlock<'t>) -> Result<Chain<Unresolved>> {
+        if node.row().next().is_some() {
+            return match node.let_block() {
+                // The clause's text is what the braces hold: a table is
+                // what the rows are once the braces are gone.
+                Some(block) => self.scoped_block(node, &self.rows_as_a_table(node), |reader| {
+                    reader.wrap_let_block(Some(block), |me| me.block_rows(node))
+                }),
+                None => self.block_rows(node),
+            };
+        }
+        let query = self.require(node.query(), "a block holds a query")?;
+        let body = self.require(query.body(), "a relex has a body")?;
+        if query.let_block().is_some() {
+            return self.scoped_block(node, self.text(query), |reader| reader.relex_query(query));
+        }
+        self.let_free_relex(body)
+    }
+
+    /// The interior of a block of rows under definitions, with the rows
+    /// spelled as the table they are.
+    fn rows_as_a_table(&self, node: cst::HoBlock<'t>) -> String {
+        let whole = self.text(node);
+        let start = delightql_cst::TypedNode::node(&node).start_byte();
+        let first = node.row().next().map_or(start, |row| delightql_cst::TypedNode::node(&row).start_byte());
+        let last = node.row().last().map_or(start, |row| delightql_cst::TypedNode::node(&row).end_byte());
+        format!("{}_({})", &whole[1..first - start], &whole[first - start..last - start])
+    }
+
+    /// BARE ROWS ARE THE ANONYMOUS TABLE THEY WOULD BE INSIDE `_( )`: a cell
+    /// is a cell of that table, and the rows are headerless, so the
+    /// parameter's declared pattern names the columns.
+    fn block_rows(&mut self, node: cst::HoBlock<'t>) -> Result<Chain<Unresolved>> {
+        let rows = node
+            .row()
+            .map(|row| {
+                let cells = row
+                    .children()
+                    .filter_map(|child| match child {
+                        cst::BlockRowChild::DomainExpression(cell) => Some(self.domain_expression(cell)),
+                        cst::BlockRowChild::CommaSigil(_) => None,
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                Ok((cells, Vec::new(), Vec::new()))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let rows = self.tabular_rows("block", None, &None, &[], rows)?;
+        Ok(Chain::authored(GroundForm::Literal(AnonRelation::plain(AnonTable {
+            body: TabularBody { header: None, rows },
+        }))))
+    }
+
+    /// A BLOCK WITH DEFINITIONS OF ITS OWN IS AN UNNAMED RULE: the
+    /// definitions are private to it, and the argument is what the query
+    /// under its line answers. It is kept as a clause, as a rule whose body
+    /// opens with definitions is, under a name the compiler gives it.
+    fn scoped_block(
+        &mut self,
+        node: cst::HoBlock<'t>,
+        interior: &str,
+        query: impl FnOnce(&mut Self) -> Result<Query<Unresolved>>,
+    ) -> Result<Chain<Unresolved>> {
+        use crate::pipeline::asts::ddl::{DdlBody, DefKind, DefSubject};
+
+        // NO AUTHOR CAN WRITE THIS NAME. A strop holds any character but
+        // its own delimiter, so a name holding one is denoted by no text,
+        // and the block's definition answers to this mention alone.
+        let name = SqlIdentifier::stropped(format!(
+            "{}{}",
+            crate::pipeline::asts::vocabulary::BLOCK_NAME_PREFIX,
+            delightql_cst::TypedNode::node(&node).start_byte()
+        ));
+        let text = self.body_text(interior);
+        let scope = Self::declared_scope(&[]);
+        let read = self.declared_body(false, scope, |reader| Ok(DdlBody::Relational(query(reader)?)))?;
+        let decl = self
+            .clause(DefKind::View, DefSubject::Named(name.clone()), Head::glob(), read, self.text(node), None)?
+            .with_body_text(text);
+        self.hoisted_ctes.push(LetBinding::Scoped { name: name.clone(), decl });
+        Ok(self.mention_read(
+            QualifiedName {
+                namespace_path: crate::pipeline::asts::core::NamespacePath::empty(),
+                name,
+            },
+            Access::All,
+        ))
     }
 
     fn binary_continuation(
@@ -1684,12 +1917,7 @@ impl<'t> Normalizer<'t> {
                             let index =
                                 self.require(binding.index(), "an indexed binding has an index")?;
                             let text = self.text(index);
-                            let value = text.parse::<i64>().map_err(|_| {
-                                Internal::invariant(
-                                    "normalize::relex",
-                                    format!("'{text}' is not an index"),
-                                )
-                            })?;
+                            let value = super::value::path_index(text)?;
                             let mut steps =
                                 vec![crate::pipeline::asts::core::PathStep::Index(value)];
                             if let Some(reach) = binding.reach() {
@@ -1950,7 +2178,7 @@ impl<'t> Normalizer<'t> {
             cst::Cte::HoCte(ho) => return self.ho_cte(ho),
             cst::Cte::SigmaCte(sigma) => return self.sigma_cte(sigma),
             // A query-scoped label is a BARE name, and `body : name` IS
-            // `name(*) : body` — one glob head, so the shorthand and a
+            // `name(*) :- body` — one glob head, so the shorthand and a
             // compiler-built binding say the same thing.
             cst::Cte::LabelCte(label) => {
                 let body = self.require(label.body(), "a label binds a body")?;
@@ -1960,9 +2188,7 @@ impl<'t> Normalizer<'t> {
                 // name finds it exactly where the direct spelling would.
                 let expression = match body {
                     cst::LabelCteBody::LetFreeRelex(relex) => self.let_free_relex(relex)?,
-                    cst::LabelCteBody::MutationSource(source) => {
-                        self.dml_form(cst::DmlForm::MutationSource(source))?
-                    }
+                    cst::LabelCteBody::MutationSource(source) => self.mutation_source(source)?,
                 };
                 self.binding(
                     expression,
@@ -1978,7 +2204,17 @@ impl<'t> Normalizer<'t> {
                 let name = self.require(name.name(), "a subject has a name")?;
                 let head = self.require(standard.head(), "a binding has a head")?;
                 let body = self.require(standard.body(), "a binding has a body")?;
-                let expression = self.let_free_relex(body)?;
+                if body.let_block().is_some()
+                    || self.scoped_families.contains(&self.identifier(name))
+                {
+                    return self.scoped_cte(standard, name, head, body);
+                }
+                // A query-scoped relation is not catalogued, so its
+                // documentation has no reader; the annotations beside it
+                // decorate the definition and are collected.
+                self.doc_slot(standard.children().filter_map(standard_doc))?;
+                let inner = self.require(body.body(), "a relex has a body")?;
+                let expression = self.let_free_relex(inner)?;
                 let head = self.heading(head.into())?;
                 self.binding(
                     expression,
@@ -1990,9 +2226,119 @@ impl<'t> Normalizer<'t> {
         }))
     }
 
-    /// `name(params) : truth` — one clause of a COMMON SIGMA EXPRESSION.
+    /// A binding whose body opens with definitions of its own. THE INNER
+    /// DEFINITIONS ARE THE BODY'S, so the clause keeps a whole query, as a
+    /// rule's body is one: a binding's chain holds no block, and hoisting the
+    /// inner names into the enclosing block would publish them to siblings
+    /// that were never in their scope.
+    fn scoped_cte(
+        &mut self,
+        node: cst::StandardCte<'t>,
+        name: cst::Identifier<'t>,
+        head: cst::StandardCteHead<'t>,
+        body: cst::Relex<'t>,
+    ) -> Result<LetBinding> {
+        use crate::pipeline::asts::ddl::{DdlBody, DefKind, DefSubject};
+
+        let name = self.admit_cte(self.identifier(name))?;
+        let head = self.heading(head.into())?;
+        let text = self.body_text(self.text(body));
+        let scope = Self::declared_scope(&[]);
+        let read = self.declared_body(false, scope, |reader| {
+            Ok(DdlBody::Relational(reader.relex_query(body)?))
+        })?;
+        let doc = self.doc_slot(node.children().filter_map(standard_doc))?;
+        let decl = self
+            .clause(
+                DefKind::View,
+                DefSubject::Named(name.clone()),
+                head,
+                read,
+                self.text(node),
+                doc,
+            )?
+            .with_body_text(text);
+        Ok(LetBinding::Scoped { name, decl })
+    }
+
+    /// `name(params) :- truth` — one clause of a COMMON SIGMA EXPRESSION.
     /// The body is normalized as truth at construction, while the family is
     /// assembled by the query-local block so repeated clauses disjoin.
+    /// `name(inputs -> outputs @ arms)` before a query — the consulted fact
+    /// function's production, read by the same decoder. A query-scoped
+    /// subject is a bare name: a namespace is where a consulted definition
+    /// lives, and this one lives in the query.
+    fn fact_cte(&mut self, node: cst::FactFunction<'t>) -> Result<LetBinding> {
+        let subject = self.require(node.name(), "a fact function names its subject")?;
+        let name = self.bare_subject("A fact function", subject)?;
+        let decl = self.fact_function(node)?;
+        Ok(LetBinding::Fact { name, decl })
+    }
+
+    /// A query-scoped subject is a bare name: a namespace is where a
+    /// consulted definition lives, and this one lives in the query.
+    fn bare_subject(
+        &self,
+        form: &str,
+        subject: cst::PredicateIdentifier<'t>,
+    ) -> Result<SqlIdentifier> {
+        if subject.namespace().is_some() {
+            return Err(DelightQLError::from(crate::diagnostic::Parse::General {
+                message: format!(
+                    "{form} written before a query is named by a bare name, and `{}` \
+                     carries a namespace. To store it in a namespace, declare it in a ddl block.",
+                    self.text(subject)
+                ),
+            }));
+        }
+        let name = self.require(subject.name(), "a subject has a name")?;
+        Ok(self.identifier(name))
+    }
+
+    /// `name(rows)` and `name(params)(rows)` before a query — the consulted
+    /// fact's productions, read by the same decoder. A fact is kept as a
+    /// clause, as a rule whose body opens with definitions is: the family
+    /// it joins is settled by the one assembler every fact crosses.
+    fn fact_binding(&mut self, node: cst::FactLike<'t>) -> Result<LetBinding> {
+        let (subject, parameterized) = match node {
+            cst::FactLike::FactForm(fact) => (fact.name(), false),
+            cst::FactLike::HoFactForm(fact) => (fact.name(), true),
+        };
+        let subject = self.require(subject, "a fact names its subject")?;
+        let name = self.bare_subject("A fact", subject)?;
+        let decl = self.fact_like(node)?;
+        Ok(if parameterized {
+            LetBinding::HigherOrder {
+                name,
+                effect: crate::pipeline::asts::core::CteEffectDeclaration::Pure,
+                decl,
+            }
+        } else {
+            LetBinding::Scoped { name, decl }
+        })
+    }
+
+    /// `name :- value` before a query — the consulted constant's production:
+    /// a value function of no parameters, which a citation reads.
+    fn constant_cfe(
+        &mut self,
+        node: cst::ConstantRule<'t>,
+    ) -> Result<crate::pipeline::asts::core::CfeClause> {
+        let name = self.require(node.name(), "a constant names its subject")?;
+        let body = self.require(node.body(), "a constant has a body")?;
+        self.doc_slot(node.children().filter_map(super::definitions::constant_doc))?;
+        Ok(crate::pipeline::asts::core::CfeClause {
+            name: self.admit_definition(self.identifier(name))?,
+            formals: crate::pipeline::asts::core::CfeFormals::from_role_groups(
+                Vec::new(),
+                Vec::new(),
+            ),
+            context_mode: crate::pipeline::asts::core::ContextMode::None,
+            guard: None,
+            body: self.domain_expression(body)?,
+        })
+    }
+
     fn sigma_cte(&mut self, node: cst::SigmaCte<'t>) -> Result<LetBinding> {
         use crate::pipeline::asts::ddl::{DdlBody, DefKind, DefSubject, HoParam};
 
@@ -2002,30 +2348,51 @@ impl<'t> Normalizer<'t> {
         let condition = self.require(body.child(), "a sigma body is a truth expression")?;
         let condition = self.truth_expression(condition)?;
         let name = self.admit_cte(self.identifier(name))?;
-        let params = node
-            .children()
-            .filter_map(|child| match child {
-                cst::SigmaCteChild::Identifier(identifier) => Some(identifier),
-                cst::SigmaCteChild::CommaSigil(_) => None,
-            })
-            .map(|identifier| HoParam::Scalar {
-                name: self.identifier(identifier),
+        let mut params = Vec::new();
+        // A literal's test joins the body, as in a consulted predicate.
+        let mut tests = Vec::new();
+        for child in node.children() {
+            let formal = match child {
+                cst::SigmaCteChild::Identifier(identifier) => self.identifier(identifier),
+                cst::SigmaCteChild::LiteralParam(literal) => {
+                    let (formal, test) = self.literal_formal(literal, params.len() + 1)?;
+                    tests.push(test);
+                    formal
+                }
+                cst::SigmaCteChild::CommaSigil(_)
+                | cst::SigmaCteChild::DefinitionNeck(_)
+                | cst::SigmaCteChild::DocSlot(_) => continue,
+            };
+            params.push(HoParam::Scalar {
+                name: formal,
                 guard: None,
                 callable: false,
-            })
-            .collect();
+            });
+        }
+        tests.push(condition);
+        let condition = self.require(
+            crate::pipeline::asts::core::TruthExpression::all(tests),
+            "a sigma body is a truth expression",
+        )?;
+        let doc = self.doc_slot(node.children().filter_map(|child| match child {
+            cst::SigmaCteChild::DocSlot(slot) => Some(slot),
+            cst::SigmaCteChild::Identifier(_)
+            | cst::SigmaCteChild::LiteralParam(_)
+            | cst::SigmaCteChild::CommaSigil(_)
+            | cst::SigmaCteChild::DefinitionNeck(_) => None,
+        }))?;
         let decl = self.clause(
             DefKind::Sigma,
             DefSubject::Named(name.clone()),
             Head::signature(params),
             DdlBody::Truth(condition),
             self.text(node),
-            None,
+            doc,
         )?;
         Ok(LetBinding::Sigma { name, decl })
     }
 
-    /// `name(params)(head) : body` — one clause of a COMMON HIGHER-ORDER
+    /// `name(params)(head) :- body` — one clause of a COMMON HIGHER-ORDER
     /// EXPRESSION. The heading is the consulted `ho_rule`'s production and is
     /// read by the same decoder. The body is read here, where it is declared,
     /// as a consulted body is, and the clause keeps what it read beside its
@@ -2049,11 +2416,15 @@ impl<'t> Normalizer<'t> {
         let scope = Self::declared_scope(head.ho_params.as_deref().unwrap_or_default());
         let own = scope.id();
         let read = self.declared_body(head.param_count() > 0, scope, |reader| {
-            let mut query = reader.wrap_let_block(None, |reader| reader.let_free_relex(body))?;
+            let mut query = reader.relex_query(body)?;
             query.locals.clause_formals =
                 crate::pipeline::asts::core::definitions::ClauseFormals::Marked(own);
             Ok(DdlBody::Relational(query))
         })?;
+        let doc = self.doc_slot(node.children().filter_map(|child| match child {
+            cst::HoCteChild::DocSlot(slot) => Some(slot),
+            cst::HoCteChild::DefinitionNeck(_) => None,
+        }))?;
         let decl = self
             .clause(
                 DefKind::HoView,
@@ -2061,7 +2432,7 @@ impl<'t> Normalizer<'t> {
                 head,
                 read,
                 self.text(node),
-                None,
+                doc,
             )?
             .with_body_text(text);
         Ok(LetBinding::HigherOrder {
@@ -2135,7 +2506,7 @@ impl<'t> Normalizer<'t> {
     }
 
     /// A ground term SUPPLIES a constant — SUPPLY IS ELABORATION, one law for
-    /// the `:` and `:-` necks. An unlabeled ground term abstains from naming
+    /// a consulted rule and a query's definition. An unlabeled ground term abstains from naming
     /// its position; a label makes it name one.
     pub(crate) fn head_term(
         &mut self,
@@ -2178,7 +2549,6 @@ impl<'t> Normalizer<'t> {
             expression,
             crate::pipeline::asts::core::AuthoredCteSubject::Authored { name, effect },
             crate::pipeline::asts::core::CteAuthority {
-                horizon: crate::pipeline::asts::core::LexicalHorizon::all(),
                 head,
                 origin: CteOrigin::UserDefined,
             },
@@ -2194,6 +2564,10 @@ impl<'t> Normalizer<'t> {
 
         let name = self.require(node.name(), "a query function has a name")?;
         let body = self.require(node.body(), "a query function has a body")?;
+        self.doc_slot(node.children().filter_map(|child| match child {
+            cst::CfeChild::DocSlot(slot) => Some(slot),
+            cst::CfeChild::DefinitionNeck(_) => None,
+        }))?;
         let first = node.first_params();
         let second = node.second_params();
         let higher_order = second.is_some();
@@ -2268,6 +2642,20 @@ impl<'t> Normalizer<'t> {
                     scalar_names.push(self.identifier(name));
                     guards.push(self.guard(guard)?);
                 }
+                cst::CfeParam::LiteralParam(literal) => {
+                    if higher_order {
+                        return Err(DelightQLError::from(Cfe::GuardPosition {
+                            message: format!(
+                                "the curried list takes code, and `{}` tests a value — write \
+                                 the literal in the second list instead",
+                                self.text(*literal)
+                            ),
+                        }));
+                    }
+                    let (name, test) = self.literal_formal(*literal, scalar_names.len() + 1)?;
+                    scalar_names.push(name);
+                    guards.push(test);
+                }
                 cst::CfeParam::ContextMarker(_) => {}
             }
         }
@@ -2287,6 +2675,11 @@ impl<'t> Normalizer<'t> {
                     scalar_names.push(self.identifier(name));
                     guards.push(self.guard(guard)?);
                 }
+                cst::CfeParam::LiteralParam(literal) => {
+                    let (name, test) = self.literal_formal(*literal, scalar_names.len() + 1)?;
+                    scalar_names.push(name);
+                    guards.push(test);
+                }
                 cst::CfeParam::ContextMarker(_) => {}
             }
         }
@@ -2296,8 +2689,8 @@ impl<'t> Normalizer<'t> {
 
         // A duplicate formal makes its earlier namesake unreachable — every
         // binding to either lands on one frame slot. Agreement is the
-        // identifier law's: an unstropped spelling folds, a stropped one
-        // keeps its authored bytes. The declared captures share the frame,
+        // identifier law's: every spelling folds, stropped or not. The
+        // declared captures share the frame,
         // so they enter the same judgment.
         let name = self.admit_definition(self.identifier(name))?;
         let mut declared_names: Vec<&SqlIdentifier> =
@@ -2507,6 +2900,49 @@ impl<'t> Normalizer<'t> {
         }
         Ok(body)
     }
+}
+
+/// A DRILL-DOWN FOLLOWS A TABLE OR A PIPE STEP
+/// (pipe-operators-grammar: A DRILL-DOWN FOLLOWS A TABLE OR A PIPE STEP).
+/// After a condition, a limit or an ordering its dot reads as part of what
+/// precedes it (`x > 3 .items(*)`), so the postfix stands only where what
+/// it expands was just written: a relation, another drill-down, or a pipe
+/// step.
+fn drill_may_follow(chain: &Chain<Unresolved>) -> bool {
+    use crate::pipeline::asts::core::{StructuralForm, StructuralStep};
+    match chain.continuations().last().map(Step::form) {
+        None => true,
+        Some(
+            Continuation::Access { .. }
+            | Continuation::Member { .. }
+            | Continuation::ErJoin(_)
+            | Continuation::Pipe { .. }
+            | Continuation::Structural(StructuralStep {
+                form: StructuralForm::Drill { .. },
+                ..
+            }),
+        ) => true,
+        Some(_) => false,
+    }
+}
+
+fn drill_placement(column: &str, after_ordering: bool) -> DelightQLError {
+    if after_ordering {
+        // `|> #(n)` is written with a pipe and is still an ordering.
+        return DelightQLError::from(crate::diagnostic::Expansion::Placement {
+            message: format!(
+                "a drill-down comes right after a table or a pipe step, and an ordering is neither, with or \
+                 without `|>` before it. Put a pipe step between: `… #(n) |> (*).{column}(*)`"
+            ),
+        });
+    }
+    DelightQLError::from(crate::diagnostic::Expansion::Placement {
+        message: format!(
+            "a drill-down comes right after a table or a pipe step, and `.{column}( … )` follows neither. \
+             Filter inside the table (`t(, x > 3).{column}(*)`), drill first (`t(*).{column}(*), x > 3`), or \
+             put a pipe step between (`… |> (*).{column}(*)`)"
+        ),
+    })
 }
 
 /// The leading dequalifying run's steps. Anything else ends the run.
@@ -3050,7 +3486,12 @@ pub(crate) fn tabular_row(
                     crate::pipeline::asts::core::FunctionApplication::Ground(value),
                 ),
             )) => value.clone(),
-            Some(_) => unreachable!("a sparse fill is admitted only from a ground term"),
+            // A computed fill is the cell it supplies: nothing was omitted,
+            // so there is no fallback to record.
+            Some((_, value)) => {
+                values.push(Datum::Value(value.clone()));
+                continue;
+            }
             None => crate::pipeline::asts::core::LiteralValue::Null,
         };
         values.push(Datum::SparseFill {
@@ -3066,3 +3507,10 @@ pub(crate) fn tabular_row(
 /// The slot carrier a caller pattern classifies into. Named here so the
 /// classification's home is where paren groups are read.
 type _Slot = Slot<Unresolved>;
+
+fn standard_doc(child: cst::StandardCteChild<'_>) -> Option<cst::DocSlot<'_>> {
+    match child {
+        cst::StandardCteChild::DocSlot(slot) => Some(slot),
+        cst::StandardCteChild::DefinitionNeck(_) => None,
+    }
+}

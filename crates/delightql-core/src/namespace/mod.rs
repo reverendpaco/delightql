@@ -4,8 +4,8 @@
 //!
 //! The tree is the `::` segment structure of `namespace.fq_name`. A
 //! namespace is within an ancestor when the ancestor's segments are a
-//! prefix of its own, compared byte for byte: case is significant, and `_`
-//! and `%` are ordinary characters. The root row, spelled `_`, has no
+//! prefix of its own, each segment compared as a name: ASCII case never
+//! distinguishes two, and `_` and `%` are ordinary characters. The root row, spelled `_`, has no
 //! segments, so every namespace is within it.
 //!
 //! Every road that asks a hierarchy question asks here: a remover's removal
@@ -57,7 +57,13 @@ fn join(segments: Vec<&str>) -> String {
 pub(crate) fn is_within(fq: &str, ancestor: &str) -> bool {
     let path = segments(fq);
     let prefix = segments(ancestor);
-    path.len() >= prefix.len() && path[..prefix.len()] == prefix[..]
+    path.len() >= prefix.len()
+        && path.iter().zip(&prefix).all(|(segment, above)| segment.eq_ignore_ascii_case(above))
+}
+
+/// Two spellings of one namespace: case never distinguishes two names.
+pub(crate) fn same(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
 }
 
 /// `fq` lies under `ancestor` and is not `ancestor` itself.
@@ -90,7 +96,7 @@ pub(crate) fn deepest_common_ancestor<'a>(
     let mut shared = segments(fqs.next()?);
     for fq in fqs {
         let path = segments(fq);
-        let common = shared.iter().zip(&path).take_while(|(a, b)| a == b).count();
+        let common = shared.iter().zip(&path).take_while(|(a, b)| same(a, b)).count();
         shared.truncate(common);
     }
     (!shared.is_empty()).then(|| shared.join("::"))
@@ -116,11 +122,14 @@ mod tests {
     }
 
     #[test]
-    fn case_is_significant() {
-        assert!(!is_within("lib::a::x", "lib::A"));
-        assert!(!is_within("lib::A::x", "lib::a"));
-        assert!(!is_within("LIB::a", "lib"));
-        assert!(is_under("lib::A::x", "lib::A"));
+    fn case_never_distinguishes_two_namespaces() {
+        assert!(is_within("lib::a::x", "lib::A"));
+        assert!(is_within("lib::A::x", "lib::a"));
+        assert!(is_within("LIB::a", "lib"));
+        assert!(is_under("lib::A::x", "lib::a"));
+        assert!(!is_under("lib::A", "lib::a"));
+        assert!(same("Lib::A", "lib::a"));
+        assert!(!same("lib::É", "lib::é"));
     }
 
     #[test]
@@ -162,7 +171,7 @@ mod tests {
             rerooted("lib::acb::x", "lib::a_b", "data::_0_blueprint"),
             None
         );
-        assert_eq!(rerooted("lib::a::x", "lib::A", "data"), None);
+        assert_eq!(rerooted("lib::a::x", "lib::A", "data").as_deref(), Some("data::x"));
     }
 
     #[test]
@@ -181,7 +190,7 @@ mod tests {
         );
         assert_eq!(
             deepest_common_ancestor(["lib::A", "lib::a"]).as_deref(),
-            Some("lib")
+            Some("lib::A")
         );
         assert_eq!(
             deepest_common_ancestor(["tree::a"]).as_deref(),

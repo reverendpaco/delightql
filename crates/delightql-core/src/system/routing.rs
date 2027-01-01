@@ -13,6 +13,38 @@ use rusqlite::OptionalExtension;
 use std::sync::{Arc, Mutex};
 
 impl DelightQLSystem {
+    /// The spelling the catalog holds for the namespace an author wrote.
+    /// Case never distinguishes two names, and the catalog compares
+    /// namespace names so; everything past this point compares the stored
+    /// spelling with itself. The longest prefix the catalog holds takes its
+    /// stored spelling and the segments below it stay as written, so a
+    /// namespace created under `lib::A` by the spelling `LIB::a::new` is
+    /// `lib::A::new`.
+    pub(crate) fn namespace_as_stored(&self, written: &str) -> Result<String> {
+        let segments: Vec<&str> = written.split("::").collect();
+        for held in (1..=segments.len()).rev() {
+            let stored: Option<String> = self
+                .bootstrap_connection
+                .query_row(
+                    "SELECT fq_name FROM namespace WHERE fq_name = ?1",
+                    [segments[..held].join("::")],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|error| {
+                    DelightQLError::from(Runtime::General {
+                        message: format!("Failed to read namespace '{written}': {error}"),
+                        details: "Namespace catalog read failed".to_string(),
+                    })
+                })?;
+            if let Some(stored) = stored {
+                let below = &segments[held..];
+                return Ok(std::iter::once(stored.as_str()).chain(below.iter().copied()).collect::<Vec<_>>().join("::"));
+            }
+        }
+        Ok(written.to_string())
+    }
+
     /// Whether this host routes statements to `connection_id`: the runtime
     /// database, or a session the routing map holds (the primary, and every
     /// registered external session). A catalog row alone is not a route —

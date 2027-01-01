@@ -31,11 +31,12 @@ pub(super) type Windowing = (Vec<ExprId>, Vec<crate::pipeline::middle::core::nod
 
 /// What an unqualified callee selects, in the callable lookup's order: a
 /// callable formal of the body being read, a query-local value definition
-/// (of the block at its index), a visible DQL function of the catalog; else
-/// none.
+/// (of the block at its index), a query-local fact function (likewise), a
+/// visible DQL function of the catalog; else none.
 pub(super) enum Selected {
     Formal(super::calls::Callable),
     Local(usize),
+    LocalFact(usize),
     Family(crate::pipeline::middle::select::Family),
     None,
 }
@@ -158,7 +159,7 @@ impl Elaborator<'_, '_> {
                     ScalarRelation::Named { body, .. } | ScalarRelation::Sourceless { body } => body,
                 };
                 let chain = (**body).clone().attached();
-                let rel = self.chain(&chain)?;
+                let rel = self.dependent_chain(&chain)?;
                 self.read_through_copy(super::unread::Copied::Scalarized(body))?;
                 crate::pipeline::middle::core::decide::effect::fence(&self.b, rel, "a scalar subquery")?;
                 // CARDINALITY IS AUTHORED, DEGREE IS JUDGED: the relation's
@@ -639,6 +640,7 @@ impl Elaborator<'_, '_> {
             }
         }
         if name == "cast" && qualifier.is_none() {
+            placed_by_the_author(&name, &call.arguments)?;
             if under.windowed() {
                 return Err(refuse::not_a_window(&name, "a scalar function"));
             }
@@ -665,6 +667,13 @@ impl Elaborator<'_, '_> {
                     let definition = self.local_value_definition(block, &written)?;
                     return self.value_call(definition, &call.arguments, at, window);
                 }
+                Selected::LocalFact(block) => {
+                    if under.windowed() {
+                        return Err(refuse::not_a_window(&name, "a DQL fact function"));
+                    }
+                    let definition = self.local_fact_definition(block, &written)?;
+                    return self.fact_call(definition, &call.arguments, None, at);
+                }
                 Selected::Family(family) => {
                     let window = self.windowing(under)?;
                     return self.catalog_call(&family, &call.arguments, at, window);
@@ -678,6 +687,7 @@ impl Elaborator<'_, '_> {
                 return Ok(stand_in);
             }
         }
+        placed_by_the_author(&name, &call.arguments)?;
         // A context marker selects a definition's context calling mode; a
         // target function declares none.
         if matches!(&call.arguments, CallArguments::Scalar(args) if args.iter().any(|a| matches!(a, ScalarArgument::Context(_)))) {
@@ -717,7 +727,7 @@ impl Elaborator<'_, '_> {
         } = self.b.expr(e).kind()
         {
             if self.interiors == 0 {
-                return Err(crate::pipeline::middle::core::decide::admission::grade_refusal(&name, *c));
+                return Err(self.grade_refusal(&name, *c));
             }
         }
         Ok(e)
@@ -749,8 +759,11 @@ impl Elaborator<'_, '_> {
         if let Some(callable) = self.callable_formal(written) {
             return Ok(Selected::Formal(callable));
         }
-        if let Some((block, _)) = self.claim(written, facade::QueryLocalDemand::Value)? {
-            return Ok(Selected::Local(block));
+        if let Some((block, kind)) = self.claim(written, facade::QueryLocalDemand::Value)? {
+            return Ok(match kind {
+                facade::QueryLocalKind::Fact => Selected::LocalFact(block),
+                _ => Selected::Local(block),
+            });
         }
         // The callable lookup's first step: a visible DQL value function of
         // the catalog is selected before the target is called.
@@ -834,7 +847,7 @@ impl Elaborator<'_, '_> {
         } = self.b.expr(e).kind()
         {
             if self.interiors == 0 {
-                return Err(crate::pipeline::middle::core::decide::admission::grade_refusal(&name, *c));
+                return Err(self.grade_refusal(&name, *c));
             }
         }
         Ok(e)
@@ -883,6 +896,12 @@ impl Elaborator<'_, '_> {
                     "cast: a bare name is use; the type is a tag — write cast:(x, ::integer). Types: {types}"
                 )))
             }
+            DomainExpression::Application(FunctionApplication::Ground(LiteralValue::Mention(mention))) => {
+                return Err(refuse::cast(&format!(
+                    "cast: `::{mention}` is a parameterized type, and parameterized types are not yet supported. \
+                     Types: {types}"
+                )))
+            }
             DomainExpression::Application(FunctionApplication::Ground(_)) => {
                 return Err(refuse::cast(&format!(
                     "cast: takes a type symbol, not a string — write cast:(x, ::integer). Types: {types}"
@@ -891,6 +910,13 @@ impl Elaborator<'_, '_> {
             _ => return Err(refuse::cast(&symbol_expected)),
         };
         if !TYPES.contains(&type_name.as_str()) {
+            let lower = type_name.to_lowercase();
+            if TYPES.contains(&lower.as_str()) {
+                return Err(refuse::cast(&format!(
+                    "cast: unknown type '{type_name}'. Did you mean `::{lower}`? A symbol matches exactly, and \
+                     type names are lowercase. Types: {types}"
+                )));
+            }
             return Err(refuse::cast(&format!(
                 "cast: unknown type '{type_name}'. Types: {types} (date/timestamp and parameterized types are not \
                  yet supported)"
@@ -1016,8 +1042,21 @@ impl Elaborator<'_, '_> {
         )
     }
 
-    #[stacksafe::stacksafe]
     fn truth_read(&mut self, truth: &TruthExpression, consumer: Consumer, at: CallPosition) -> Result<TruthId, Refusal> {
+        match truth {
+            TruthExpression::Comparison(_)
+            | TruthExpression::Sigma(_)
+            | TruthExpression::Membership(_)
+            | TruthExpression::RelationalMembership(_) => self.condition(|e| e.truth_parts(truth, consumer, at)),
+            TruthExpression::Conjunction(_)
+            | TruthExpression::Disjunction(_)
+            | TruthExpression::Not { .. }
+            | TruthExpression::Existence(_) => self.truth_parts(truth, consumer, at),
+        }
+    }
+
+    #[stacksafe::stacksafe]
+    fn truth_parts(&mut self, truth: &TruthExpression, consumer: Consumer, at: CallPosition) -> Result<TruthId, Refusal> {
         match truth {
             TruthExpression::Comparison(c) => {
                 let l = self.value(&c.left, at)?;
@@ -1044,7 +1083,7 @@ impl Elaborator<'_, '_> {
                 Ok(self.b.not(t))
             }
             TruthExpression::Existence(existence) => {
-                let rel = self.chain(&existence.relation)?;
+                let rel = self.dependent_chain(&existence.relation)?;
                 let positive = matches!(existence.polarity, facade::Polarity::Positive);
                 crate::pipeline::middle::core::decide::effect::fence(&self.b, rel, "an existence")?;
                 Ok(self.b.exists(positive, rel))
@@ -1081,13 +1120,10 @@ impl Elaborator<'_, '_> {
         }
     }
 
-    /// MEMBERSHIP (equality-law rows 5–6): an existence over the candidate
-    /// rows, a row matching when it equals the probe component by component.
-    /// Each match is judged by the probe's source, as every comparison is: a
-    /// probe reading a row corresponds with a candidate, so NULL matches
-    /// nothing and `not in` stays two-valued; a wholly ground probe is a
-    /// local null-safe test. A literal list is an anonymous table whose
-    /// header constrains each column to the probe's component.
+    /// MEMBERSHIP OVER WRITTEN ROWS (equality-law row 6): an existence over
+    /// the candidate rows, a row matching when it equals the probe component
+    /// by component. `x in (…)` and `+_(x @ …)` are one test and differ only
+    /// in what the witness may name: it introduces no column.
     fn membership(&mut self, membership: &facade::Membership, at: CallPosition) -> Result<TruthId, Refusal> {
         let witness = membership.source == facade::MembershipSource::WitnessAnon;
         if witness {
@@ -1113,23 +1149,52 @@ impl Elaborator<'_, '_> {
             }
             rows.push(cells);
         }
-        if witness {
-            // A header's own lvar among the candidates makes the test vacuous.
-            for (component, value) in probe.iter().zip(membership.probe.values()) {
-                let cell = crate::pipeline::middle::core::node::rel::referenced_cell(&self.b, *component);
-                if cell.is_some()
-                    && rows.iter().flatten().any(|c| crate::pipeline::middle::core::node::rel::referenced_cell(&self.b, *c) == cell)
-                {
-                    return Err(refuse::header_row_lvar(&facade::bare_name(value).unwrap_or_default()));
-                }
+        use crate::pipeline::middle::core::node::rel::{listed_class, HeaderSpec};
+        // A written list is `=`, repeated, and `+_(h @ …)` is that list with
+        // `h` its probe: each candidate compares with its component as that
+        // comparison written here would. A candidate that is the component
+        // itself therefore holds for every row. The candidates
+        // stay one anonymous table per class signature, so the probe is
+        // read once by each and the membership stays an existence
+        // (two-valued under `not in`).
+        let mut groups: Vec<(Vec<(crate::pipeline::middle::core::node::EqClass, bool)>, Vec<Vec<ExprId>>)> = Vec::new();
+        for cells in rows {
+            let signature: Vec<_> = probe
+                .iter()
+                .zip(&cells)
+                .map(|(component, candidate)| {
+                    let own_row = self.reads_own_row(&[*component, *candidate]);
+                    (listed_class(&self.b, *component, *candidate, own_row, &self.switches), own_row)
+                })
+                .collect();
+            match groups.iter_mut().find(|(known, _)| *known == signature) {
+                Some((_, group)) => group.push(cells),
+                None => groups.push((signature, vec![cells])),
             }
         }
-        let header = probe
-            .into_iter()
-            .map(crate::pipeline::middle::core::node::rel::HeaderSpec::Constraint)
-            .collect();
-        let candidates = self.b.lit(header, rows, false, &self.switches)?;
-        Ok(self.b.exists(!membership.negated, candidates))
+        let single = groups.len() == 1;
+        let mut found = Vec::with_capacity(groups.len());
+        for (signature, group) in groups {
+            let header = probe
+                .iter()
+                .zip(signature)
+                .map(|(value, (class, own_row))| HeaderSpec::Listed {
+                    value: *value,
+                    class,
+                    own_row,
+                })
+                .collect();
+            let candidates = self.b.lit(header, group, false, &self.switches)?;
+            found.push(self.b.exists(!(single && membership.negated), candidates));
+        }
+        if single {
+            return found.pop().ok_or_else(|| refuse::elaboration_contract("a membership with no candidate row"));
+        }
+        let any = self.b.or(found);
+        Ok(match membership.negated {
+            true => self.b.not(any),
+            false => any,
+        })
     }
 
     /// A membership in a relation's rows: an existence over the relation, its
@@ -1299,11 +1364,10 @@ impl Elaborator<'_, '_> {
             Under::Handed(window) => return Ok(Some(window)),
             Under::Own(window) => window,
         };
-        let mut partition = Vec::new();
-        for p in &window.partition {
-            partition.push(self.value(p, CallPosition::Value)?);
-        }
-        let order = self.order_keys_of(&window.ordering)?;
+        self.window_keys += 1;
+        let keys = self.window_keys_of(window);
+        self.window_keys -= 1;
+        let (partition, order) = keys?;
         let frame = match &window.frame {
             None => None,
             Some(frame) => Some(Frame {
@@ -1313,6 +1377,28 @@ impl Elaborator<'_, '_> {
             }),
         };
         Ok(Some((partition, order, frame)))
+    }
+
+    /// A window's partition and ordering, each a value of one row of the
+    /// window's input.
+    fn window_keys_of(
+        &mut self,
+        window: &facade::WindowSpec,
+    ) -> Result<(Vec<ExprId>, Vec<crate::pipeline::middle::core::node::OrderKey>), Refusal> {
+        let mut partition = Vec::new();
+        for p in &window.partition {
+            partition.push(self.value(p, CallPosition::Value)?);
+        }
+        Ok((partition, self.order_keys_of(&window.ordering)?))
+    }
+
+    /// The refusal of a call whose grade contradicts its position, naming
+    /// the window key it stands in when it stands in one.
+    fn grade_refusal(&self, callee: &str, contradiction: grade::Contradiction) -> Refusal {
+        match contradiction {
+            grade::Contradiction::ReducingInRowWise if self.window_keys > 0 => refuse::reduction_in_window_key(callee),
+            _ => crate::pipeline::middle::core::decide::admission::grade_refusal(callee, contradiction),
+        }
     }
 
     pub(super) fn order_keys_of(
@@ -1650,6 +1736,18 @@ fn glob_naming(qualified: bool) -> Naming {
 }
 
 /// Whether an argument is a whole-operand `*`.
+/// A callee with no DQL definition declares no row, so a piped value has no
+/// final formal to take: beside written arguments its place is written
+/// (pipe-operators-grammar: A CALLEE WITH NO DECLARED ROW).
+fn placed_by_the_author(callee: &str, arguments: &CallArguments) -> Result<(), Refusal> {
+    let defaulted = matches!(arguments, CallArguments::Scalar(members)
+        if members.iter().any(|m| matches!(m, ScalarArgument::Value(value) if value.placed_by_default)));
+    if defaulted {
+        return Err(refuse::piped_into_undeclared_row(callee));
+    }
+    Ok(())
+}
+
 fn is_star(argument: &ScalarArgument) -> bool {
     match argument {
         ScalarArgument::Star => true,

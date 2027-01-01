@@ -159,28 +159,28 @@ const BINDING: &str = "semantic/directive/binding/value";
 fn malformed() -> Vec<(Vec<u8>, &'static str)> {
     vec![
         (
-            b"_(x ---- \"a\x80b\")".to_vec(),
-            "0x80 at byte offset 11 (line 1, column 12) is not a UTF-8 sequence",
+            b"_(x @ \"a\x80b\")".to_vec(),
+            "0x80 at byte offset 8 (line 1, column 9) is not a UTF-8 sequence",
         ),
         (
-            b"_(x ---- 1)\n\xe2\x82".to_vec(),
-            "it ends inside the incomplete sequence 0xE2 0x82 begun at byte offset 12 (line 2, column 1)",
+            b"_(x @ 1)\n\xe2\x82".to_vec(),
+            "it ends inside the incomplete sequence 0xE2 0x82 begun at byte offset 9 (line 2, column 1)",
         ),
         (
-            b"_(x ---- \"\xe2\x82b\")".to_vec(),
-            "0xE2 0x82 at byte offset 10 (line 1, column 11) is not a UTF-8 sequence",
+            b"_(x @ \"\xe2\x82b\")".to_vec(),
+            "0xE2 0x82 at byte offset 7 (line 1, column 8) is not a UTF-8 sequence",
         ),
         (
-            b"\xff_(x ---- 1)".to_vec(),
+            b"\xff_(x @ 1)".to_vec(),
             "0xFF at byte offset 0 (line 1, column 1) is not a UTF-8 sequence",
         ),
         (
-            b"_(x ---- \"\xc3\xa9\xfe\")".to_vec(),
-            "0xFE at byte offset 12 (line 1, column 12) is not a UTF-8 sequence",
+            b"_(x @ \"\xc3\xa9\xfe\")".to_vec(),
+            "0xFE at byte offset 9 (line 1, column 9) is not a UTF-8 sequence",
         ),
         (
-            b"_(x ---- 1)\n\xc0\xaf".to_vec(),
-            "0xC0 at byte offset 12 (line 2, column 1) is not a UTF-8 sequence",
+            b"_(x @ 1)\n\xc0\xaf".to_vec(),
+            "0xC0 at byte offset 9 (line 2, column 1) is not a UTF-8 sequence",
         ),
     ]
 }
@@ -203,7 +203,7 @@ fn every_malformed_class_refuses_from_a_file_and_from_standard_input() {
             .refused(ENCODING)
             .says(&format!("standard input is not UTF-8: {at}"));
     }
-    std::fs::write(dir.path().join("q.dql"), b"_(x ---- \"\xff\")").unwrap();
+    std::fs::write(dir.path().join("q.dql"), b"_(x @ \"\xff\")").unwrap();
     let json = dql(
         dir.path(),
         args(&["--error-format", "json", "query", "--file", "q.dql"]),
@@ -292,7 +292,7 @@ fn a_sequence_across_a_read_boundary_is_judged_whole() {
     for boundary in [8192usize, 65536] {
         let start = boundary - 1;
         let program = |sequence: &[u8]| {
-            let mut bytes = b"_(x ---- \"".to_vec();
+            let mut bytes = b"_(x @ \"".to_vec();
             bytes.resize(start, b'a');
             bytes.extend_from_slice(sequence);
             bytes.extend_from_slice(b"\")");
@@ -329,9 +329,9 @@ fn a_sequence_across_a_read_boundary_is_judged_whole() {
 fn well_formed_text_reaches_the_parser() {
     let dir = tempfile::tempdir().unwrap();
     for text in [
-        "_(x ---- \"plain\")",
-        "_(x ---- \"héllo, 世界 🌍\")",
-        "_(x ---- \"a\u{FFFD}b\")",
+        "_(x @ \"plain\")",
+        "_(x @ \"héllo, 世界 🌍\")",
+        "_(x @ \"a\u{FFFD}b\")",
     ] {
         let ran = dql(
             dir.path(),
@@ -345,11 +345,11 @@ fn well_formed_text_reaches_the_parser() {
     dql(
         dir.path(),
         args(&["query"]),
-        Some("_(x ---- \"é\") |> (".as_bytes()),
+        Some("_(x @ \"é\") |> (".as_bytes()),
     )
     .refused("parse/general");
-    dql(dir.path(), args(&["query"]), Some(b"_(x ---- \"a\0b\")")).refused("parse/general");
-    dql(dir.path(), args(&["query"]), Some(b"_(x ---- 1)\0garbage"))
+    dql(dir.path(), args(&["query"]), Some(b"_(x @ \"a\0b\")")).refused("parse/general");
+    dql(dir.path(), args(&["query"]), Some(b"_(x @ 1)\0garbage"))
         .refused("parse/general")
         .says("garbage");
 }
@@ -363,7 +363,7 @@ fn a_consulted_file_that_is_not_utf8_refuses_before_its_liminal_space_runs() {
     let here = dir.path().to_str().unwrap();
     let library = |made: &str, value: &[u8]| {
         with(
-            format!("?- mount_new!(\"{here}/{made}.sqlite\", \"{made}\")(*)\nv(*) :- _(x ---- \"")
+            format!("?- mount_new!(\"{here}/{made}.sqlite\", \"{made}\")(*)\nv(*) :- _(x @ \"")
                 .as_bytes(),
             value,
             b"\")\n",
@@ -377,13 +377,13 @@ fn a_consulted_file_that_is_not_utf8_refuses_before_its_liminal_space_runs() {
     .unwrap();
     std::fs::write(
         dir.path().join("script.dql"),
-        b"main!(*) :- _(x ---- \"a\xffb\")\n",
+        b"main!(*) :- _(x @ \"a\xffb\")\n",
     )
     .unwrap();
     std::fs::create_dir(dir.path().join("tree")).unwrap();
     std::fs::write(
         dir.path().join("tree/one.dql"),
-        b"w(*) :- _(x ---- \"\xc3\")\n",
+        b"w(*) :- _(x @ \"\xc3\")\n",
     )
     .unwrap();
 
@@ -407,7 +407,7 @@ fn a_consulted_file_that_is_not_utf8_refuses_before_its_liminal_space_runs() {
     )
     .refused(ENCODING)
     .says(&format!(
-        "'{here}/script.dql' is not UTF-8: 0xFF at byte offset 23 (line 1, column 24)"
+        "'{here}/script.dql' is not UTF-8: 0xFF at byte offset 20 (line 1, column 21)"
     ));
     dql(
         dir.path(),
@@ -419,10 +419,10 @@ fn a_consulted_file_that_is_not_utf8_refuses_before_its_liminal_space_runs() {
     )
     .refused(ENCODING)
     .says(&format!(
-        "'{here}/tree/one.dql' is not UTF-8: 0xC3 at byte offset 18 (line 1, column 19)"
+        "'{here}/tree/one.dql' is not UTF-8: 0xC3 at byte offset 15 (line 1, column 16)"
     ));
 
-    std::fs::write(dir.path().join("plain.dql"), "v(*) :- _(x ---- \"ok\")\n").unwrap();
+    std::fs::write(dir.path().join("plain.dql"), "v(*) :- _(x @ \"ok\")\n").unwrap();
     let reconsult = format!(
         "#!dql query-sequence\nconsult!(\"{here}/plain.dql\", \"rl\")(*)\n\
          reconsult!(\"rl\", \"{here}/bad.dql\")(*)\n"
@@ -463,9 +463,9 @@ fn fed_fixture() -> tempfile::TempDir {
     rusqlite::Connection::open(dir.path().join("f.sqlite"))
         .unwrap()
         .execute_batch(
-            "CREATE TABLE f_bad(stage, source);  INSERT INTO f_bad VALUES ('sql', CAST(x'5f2878202d2d2d2d2022ff2229' AS TEXT));
-             CREATE TABLE f_fffd(stage, source); INSERT INTO f_fffd VALUES ('sql', CAST(x'5f2878202d2d2d2d2022efbfbd2229' AS TEXT));
-             CREATE TABLE f_ok(stage, source);   INSERT INTO f_ok VALUES ('sql', '_(x ---- \"é\")');",
+            "CREATE TABLE f_bad(stage, source);  INSERT INTO f_bad VALUES ('sql', CAST(x'5f287820402022ff2229' AS TEXT));
+             CREATE TABLE f_fffd(stage, source); INSERT INTO f_fffd VALUES ('sql', CAST(x'5f287820402022efbfbd2229' AS TEXT));
+             CREATE TABLE f_ok(stage, source);   INSERT INTO f_ok VALUES ('sql', '_(x @ \"é\")');",
         )
         .unwrap();
     dir
@@ -496,7 +496,7 @@ fn fed_source_that_is_not_utf8_refuses_at_the_feed() {
     let dir = fed_fixture();
     for relation in [
         "f_bad(*)",
-        r#"_(stage, h ---- "sql", "5f28ff29") |> (stage, unhex:(h) ++ "" as source)"#,
+        r#"_(stage, h @ "sql", "5f28ff29") |> (stage, unhex:(h) ++ "" as source)"#,
     ] {
         compiled(dir.path(), relation).refused(BINDING).says(
             "sys::execution.compile received text that is not UTF-8 at row 1, column source of its fed relation",
@@ -526,7 +526,7 @@ fn fed_source_that_is_not_utf8_refuses_at_the_feed() {
         None,
     );
     raw.ok();
-    assert_eq!(raw.stdout, b"_(x ---- \"\xff\")");
+    assert_eq!(raw.stdout, b"_(x @ \"\xff\")");
 }
 
 /// A relation piped to a session act reaches it as its arguments: a cell
@@ -535,9 +535,9 @@ fn fed_source_that_is_not_utf8_refuses_at_the_feed() {
 #[test]
 fn a_piped_argument_that_is_not_utf8_refuses_at_the_act() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("a\u{FFFD}b.dql"), "v(*) :- _(x ---- 1)\n").unwrap();
+    std::fs::write(dir.path().join("a\u{FFFD}b.dql"), "v(*) :- _(x @ 1)\n").unwrap();
     let piped = |hex: &str| {
-        format!(r#"_(p, n ---- "x", "ns") |> (unhex:("{hex}") ++ "" as p, n) |> consult!(*)"#)
+        format!(r#"_(p, n @ "x", "ns") |> (unhex:("{hex}") ++ "" as p, n) |> consult!(*)"#)
     };
     dql(dir.path(), args(&["query", &piped("61ff622e64716c")]), None)
         .refused(BINDING)

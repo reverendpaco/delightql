@@ -21,7 +21,7 @@ fn the_block(normalized: &crate::pipeline::normalize::Normalized) -> &InlineDdlS
 #[test]
 fn a_multi_definition_body_carries_every_clause_typed() {
     let normalized =
-        queries("(~~ddl v(*) :- users(*)\nw(*) :- v(*)\nf(a, b ---- 1, 2) ~~) users(*)");
+        queries("(~~ddl v(*) :- users(*)\nw(*) :- v(*)\nf(a, b @ 1, 2) ~~) users(*)");
     let block = &normalized.queries().nth(0).expect("a goal").blocks.leading[0];
     let names: Vec<String> = block
         .body
@@ -137,7 +137,7 @@ fn malformed_inner_syntax_is_the_submission_s_parse_defect() {
 #[test]
 fn a_normalization_error_inside_the_body_is_submission_owned() {
     let tree = crate::pipeline::syntax::Parser::new()
-        .parse_query_sequence("(~~ddl w(a, b -> c ---- 1 -> \"x\") ~~) users(*)");
+        .parse_query_sequence("(~~ddl w(a, b -> c @ 1 -> \"x\") ~~) users(*)");
     assert!(
         !tree.has_defects(),
         "the width defect is semantic, not syntax"

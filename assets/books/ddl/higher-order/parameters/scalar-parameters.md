@@ -25,7 +25,8 @@ parameter, and renaming a parameter never changes which column a bare name
 reads:
 
 ```delightql
-above(total, T(*))(*) : T(*), total > $.total
+above(total, T(*))(*) :- T(*), total > $.total
+=====
 above(20, invoice(*))(*)        // invoices whose own Total column exceeds 20
 ```
 
@@ -83,8 +84,9 @@ definitions its own actuals:
 
 ```{.delightql .am}
 outer(limit)(*) :-
-    upto(s)(v) : _(v @ $.s)
-    upto(s)(v) : upto($.s)(*), v < $.limit |> (v + 1 as v)
+    upto(s)(v) :- _(v @ $.s)
+    upto(s)(v) :- upto($.s)(*), v < $.limit |> (v + 1 as v)
+    =====
     upto(1)(*)
 ```
 

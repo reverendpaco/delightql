@@ -416,8 +416,9 @@ pub enum Admission {
 }
 
 impl Admission {
-    /// Spend this admission on `demand`, which is about to execute as
-    /// `class`: a pure execution is admitted under observation; an effect
+    /// Spend this admission on `demand`, the phrase naming what is about to
+    /// execute as `class` (a quoted name, or a description of what holds
+    /// the effect): a pure execution is admitted under observation; an effect
     /// is what observation exists to keep from running.
     pub fn admit(
         self,
@@ -430,7 +431,7 @@ impl Admission {
             (Admission::Observe, crate::bin_cartridge::ExecutionClass::Effect) => {
                 Err(crate::diagnostic::Effect::Observation {
                     message: format!(
-                        "this session observes: '{demand}' would execute an effect, and an \
+                        "this session observes: {demand} would execute an effect, and an \
                      inspection must never mutate the namespace, database, filesystem, \
                      output, or session. Run it as a query to execute it."
                     ),

@@ -15,7 +15,7 @@ use crate::pipeline::middle::core::node::run::{MergeRequest, OpenRun};
 use crate::pipeline::middle::core::node::{Item, Naming, PipeOp, Route};
 use crate::pipeline::middle::core::refuse::{self, Refusal};
 use crate::pipeline::middle::facade::{
-    self, CfeDefinition, CteBinding, CteSubjectView, HeadItems, HoDefinition, LexicalHorizon,
+    self, CfeDefinition, CteBinding, CteSubjectView, FactDefinition, HeadItems, HoDefinition,
     QueryLocalDemand, QueryLocalKind, QueryLocalNames, Query, SigmaDefinition,
 };
 
@@ -26,9 +26,6 @@ pub(super) struct Block {
     /// that were open where it was declared.
     pub(super) hidden: bool,
     claims: QueryLocalNames,
-    /// The horizon judgments against this block are made at: every
-    /// declaration for the body, a clause's own for that clause.
-    pub(super) horizon: LexicalHorizon,
     /// The instance frames open where the block was declared: the formals
     /// every definition the block declares can see.
     pub(super) frames: usize,
@@ -38,6 +35,7 @@ pub(super) struct Block {
     pub(super) hos: Vec<HoDefinition>,
     pub(super) cfes: Vec<CfeDefinition>,
     pub(super) sigmas: Vec<SigmaDefinition>,
+    pub(super) facts: Vec<FactDefinition>,
 }
 
 /// A relation family of a block.
@@ -87,12 +85,12 @@ impl Elaborator<'_, '_> {
             id,
             hidden: false,
             claims: query.local_names().clone(),
-            horizon: self.input.horizon_all(),
             frames: self.frames.len(),
             families,
             hos: query.hos().to_vec(),
             cfes: query.cfes().to_vec(),
             sigmas: query.sigmas().to_vec(),
+            facts: query.facts().to_vec(),
         });
         let block = self.blocks.len() - 1;
         // Every parameterized, truth and value family the block declares
@@ -119,7 +117,7 @@ impl Elaborator<'_, '_> {
         let hos: Vec<HoDefinition> = self.blocks[block].hos.iter().filter(|h| !h.declares_effect()).cloned().collect();
         for ho in &hos {
             let definition = self.local_definition(block, ho, ho.name().to_string());
-            self.declared_heads(definition)?;
+            self.declared_heads(definition).map_err(|refusal| refuse::inside_a_block(ho.name().as_str(), refusal))?;
         }
         Ok(())
     }
@@ -166,8 +164,8 @@ impl Elaborator<'_, '_> {
 
     /// One relation family of a block, elaborated as a definition under
     /// construction: its heads judged first by the one assembler every
-    /// definition crosses, then its clauses in authored order, the first (the
-    /// anchor) before the frontier exists, then the family closed by the
+    /// definition crosses, then its clauses, a base clause (one that builds
+    /// with no frontier to read) before the others, then the family closed by the
     /// core, which judges agreement and recursion. A reference that returns
     /// to it while it is built is judged by the one re-entry judgment of
     /// every definition kind.
@@ -190,13 +188,40 @@ impl Elaborator<'_, '_> {
         });
         let result = self.family_clauses(block, name, &clauses);
         self.building.pop();
-        let rel = result?;
+        let rel = match result {
+            Ok(rel) => rel,
+            Err(refusal) => {
+                self.set_family(block, name, Family::Pending(clauses));
+                return Err(refusal);
+            }
+        };
         self.set_family(block, name, Family::Closed(rel));
         Ok(())
     }
 
     fn family_clauses(&mut self, block: usize, name: &Name, clauses: &[CteBinding]) -> Result<RelId, Refusal> {
-        let anchor = self.clause(block, &clauses[0])?;
+        // The base is the first clause that builds with no frontier to read;
+        // a clause that reads its own family there is recursive and is built
+        // once the base has opened the frontier.
+        let mut base = None;
+        let mut refused = None;
+        for (i, binding) in clauses.iter().enumerate() {
+            self.premature = None;
+            match self.clause(block, binding) {
+                Ok(body) => {
+                    base = Some((i, body));
+                    break;
+                }
+                Err(refusal) if self.tried_a_recursive_clause() => {
+                    refused.get_or_insert(refusal);
+                }
+                Err(refusal) => return Err(refusal),
+            }
+        }
+        let Some((at, anchor)) = base else {
+            let refused = refused.unwrap_or_else(|| refuse::elaboration_contract("a query-local family of no clauses"));
+            return Err(self.no_base_clause(name, true, refused));
+        };
         let frontier = match clauses.len() > 1 {
             true => Some(self.b.frontier(anchor)?),
             false => None,
@@ -204,17 +229,14 @@ impl Elaborator<'_, '_> {
         if let Some(top) = self.building.last_mut() {
             top.frontier = frontier;
         }
-        let mut all = vec![ClauseSpec {
-            guard: None,
-            body: anchor,
-            badged: clauses[0].authority().head.fixpoint.is_badged(),
-            closed: clauses[0].authority().head.items.listed().is_some(),
-            fact: false,
-        }];
-        for binding in &clauses[1..] {
+        let mut all = Vec::with_capacity(clauses.len());
+        for (i, binding) in clauses.iter().enumerate() {
             all.push(ClauseSpec {
                 guard: None,
-                body: self.clause(block, binding)?,
+                body: match i == at {
+                    true => anchor,
+                    false => self.clause(block, binding)?,
+                },
                 badged: binding.authority().head.fixpoint.is_badged(),
                 closed: binding.authority().head.items.listed().is_some(),
                 fact: false,
@@ -223,8 +245,8 @@ impl Elaborator<'_, '_> {
         self.b.close_family(name.as_str(), name.as_str(), frontier, all)
     }
 
-    /// One clause: its body read at its horizon and projected through its
-    /// head, both in the block's declaration environment.
+    /// One clause: its body read and projected through its head, both in
+    /// the block's declaration environment.
     pub(super) fn clause(&mut self, block: usize, binding: &CteBinding) -> Result<RelId, Refusal> {
         let subject = binding
             .subject()
@@ -233,14 +255,10 @@ impl Elaborator<'_, '_> {
             .ok_or_else(|| refuse::elaboration_contract("a query-local clause whose subject no author named"))?;
         Self::head_reaches(&subject, &binding.authority().head.items, binding.body())?;
         let frames = self.blocks[block].frames;
-        let horizon = binding.authority().horizon;
-        let saved = std::mem::replace(&mut self.blocks[block].horizon, horizon);
-        let body = self.apart(block + 1, frames, |e| {
+        self.apart(block + 1, frames, |e| {
             let body = e.chain(binding.body())?;
             e.head(body, &binding.authority().head.items)
-        });
-        self.blocks[block].horizon = saved;
-        body
+        })
     }
 
     /// THE REFERENCE-ONLY LAW, judged wherever a head is spent and before its
@@ -265,6 +283,7 @@ impl Elaborator<'_, '_> {
             arms: Vec::new(),
             reversed: false,
             qualified_only: false,
+            dependent: false,
             pending: Some(Term {
                 rel: body,
                 scope: None,
@@ -344,7 +363,7 @@ impl Elaborator<'_, '_> {
             if block.hidden {
                 continue;
             }
-            if let Some(kind) = self.input.query_local(&block.claims, name, block.horizon, demand)? {
+            if let Some(kind) = self.input.query_local(&block.claims, name, demand)? {
                 return Ok(Some((i, kind)));
             }
         }
@@ -386,7 +405,10 @@ impl Elaborator<'_, '_> {
                             .ok_or_else(|| refuse::elaboration_contract("a query-local family built off the definition stack"))?;
                         match self.building[at].frontier {
                             Some(frontier) => Ok(Some(Local::Frontier(frontier))),
-                            None => Err(refuse::anchor_unresolved(name.as_str())),
+                            None => {
+                                self.premature = Some(key);
+                                Err(refuse::anchor_first(name.as_str(), true))
+                            }
                         }
                     }
                     Some(Family::Pending(_)) | None => Err(refuse::elaboration_contract(
@@ -409,17 +431,54 @@ impl Elaborator<'_, '_> {
                 match self.reentry(&key, name.as_str())? {
                     Some(at) => match self.building[at].frontier {
                         Some(frontier) => Ok(Some(Local::Frontier(frontier))),
-                        None => Err(refuse::anchor_first(name.as_str(), true)),
+                        None => {
+                            self.premature = Some(key);
+                            Err(refuse::anchor_first(name.as_str(), true))
+                        }
                     },
                     None => Err(refuse::outside("a query-local definition of another kind")),
                 }
             }
             QueryLocalKind::Value
+            | QueryLocalKind::Scoped
             | QueryLocalKind::Sigma
+            | QueryLocalKind::Fact
             | QueryLocalKind::EffectRelation
             | QueryLocalKind::EffectHigherOrder => {
                 Err(refuse::outside("a query-local definition of another kind"))
             }
+        }
+    }
+
+    /// The query-local relation `name` denotes when its body opens with
+    /// definitions of its own: read as a consulted view with no parameter
+    /// row is, one instance per mention.
+    pub(super) fn local_scoped(&mut self, name: &Name) -> Result<Option<super::instances::Definition>, Refusal> {
+        if self.claimed_kind(name) != Some(QueryLocalKind::Scoped) {
+            return Ok(None);
+        }
+        let Some((i, _)) = self.claim(name, QueryLocalDemand::Relation)? else {
+            return Ok(None);
+        };
+        let ho = self.blocks[i]
+            .hos
+            .iter()
+            .find(|h| h.name() == name)
+            .ok_or_else(|| refuse::outside("a scoped relation the block does not hold"))?
+            .clone();
+        Ok(Some(self.local_definition(i, &ho, name.to_string())))
+    }
+
+    /// The fact function the innermost block claims `name` as for `demand`;
+    /// `None` when no block claims the name as one.
+    pub(super) fn local_fact(
+        &mut self,
+        name: &Name,
+        demand: QueryLocalDemand,
+    ) -> Result<Option<super::instances::Definition>, Refusal> {
+        match self.claim(name, demand)? {
+            Some((block, QueryLocalKind::Fact)) => Ok(Some(self.local_fact_definition(block, name)?)),
+            _ => Ok(None),
         }
     }
 }

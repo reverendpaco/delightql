@@ -112,7 +112,7 @@ pub(crate) fn truth_facts(arena: &impl Judging, kind: &TruthKind) -> (BinderSet,
         }
         TruthKind::Exists { rel, .. } => {
             fv.extend(arena.rel(*rel).fv().iter().copied());
-            occ.extend(arena.rel(*rel).fv().iter().map(|b| Occurrence::Binder(*b)));
+            occ.extend(super::expr::rel_occurrences(arena, *rel));
         }
         // An authored predicate is judged as its expanded truth: it reads
         // what the expansion reads, and an actual its body never reads

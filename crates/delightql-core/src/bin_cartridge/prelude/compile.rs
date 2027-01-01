@@ -2,7 +2,7 @@
 // Copyright 2026 Daniel Eklund
 //! `sys::execution.compile()` bin relation implementation
 //!
-//! Syntax: `sys::execution.compile("stage", """source""")`. The SQL is
+//! Syntax: `sys::execution.compile("stage", """source""")(*)`. The SQL is
 //! spelled for the connection the statement's reads reach (a statement with
 //! no read: the connection backing `main`), as the statement would run. No
 //! third argument names another dialect: forced-dialect transpilation is

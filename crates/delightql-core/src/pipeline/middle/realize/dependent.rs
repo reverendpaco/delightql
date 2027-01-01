@@ -1527,7 +1527,7 @@ impl Realizer<'_, '_> {
                 crate::pipeline::middle::core::node::HeaderSlot::Reuse { first, class } => {
                     self.restrict(&mut rows, super::rel::equality(v, firsts[*first].clone(), *class), owner)?;
                 }
-                crate::pipeline::middle::core::node::HeaderSlot::Constraint { value, class } => {
+                crate::pipeline::middle::core::node::HeaderSlot::Constraint { value, class, .. } => {
                     let term = self.value(*value, At { local: &rows.frame.env, outer })?;
                     let compared = self.reaffined(*value, term, |term| super::rel::equality(v.clone(), term, *class));
                     self.restrict(&mut rows, compared, owner)?;

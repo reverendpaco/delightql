@@ -54,14 +54,17 @@ cannot accept inline scalars because there is no declared arity to match
 against.
 
 
-## The `&` Rule {.dqlh}
+## Rows Beside Other Arguments {.dqlh}
 
-**`&` is required only when using scalar lifting with an argumentative
-functor alongside other parameters.**
+Bare rows written with a `;` are everything in the parentheses: they are one
+table, and nothing else can stand beside them there. When a call has other
+arguments too, write the rows as a table of their own, or as a block:
 
-When every table argument is passed as a functor expression, the
-parentheses disambiguate each argument. Commas separate parameters
-as usual -- no `&` needed.  `&` is the cost of the scalar-lifting
-shorthand: when bare scalars fill an argumentative functor, `&`
-marks where one argument ends and the next begins.
+```delightql
+foo(_("first", 2; "second", 20), 10)(*)
+bar(10){"first", 2; "second", 20}(*)
+```
 
+A block fills the last parameter, so the second form needs the table
+declared last. A single row beside other arguments needs no wrapping:
+`foo("first", 2, 10)(*)`{.delightql}.

@@ -81,6 +81,7 @@ paths = [
     "dql/fundamentals/nominalization/minting.md",
     "dql/fundamentals/nominalization/the-postfix-operators.md",
     "dql/fundamentals/null-semantics.md",
+    "dql/fundamentals/numbers.md",
     "dql/fundamentals/scoping/_index.md",
     "dql/fundamentals/scoping/interior-relations.md",
     "dql/fundamentals/scoping/left-to-right.md",

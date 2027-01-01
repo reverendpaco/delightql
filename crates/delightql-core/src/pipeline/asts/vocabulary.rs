@@ -647,16 +647,47 @@ impl crate::lispy::ToLispy for ArmIx {
     }
 }
 
-/// Call-site evidence: the mutation `!!`. A `?` written on a call is the
-/// role of the member the call stands in, and lives on that member.
+/// How the name of a block's own definition begins. The name holds a strop
+/// delimiter, which no strop can hold, so no authored name equals one.
+pub const BLOCK_NAME_PREFIX: &str = "⊥block`";
+
+/// Call-site evidence: the mutation `!!`, how many of the call's last
+/// arguments were written as blocks, and whether its parentheses hold bare
+/// rows. A `?` written on a call is the role of
+/// the member the call stands in, and lives on that member.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FunctorMarks {
     mutation: bool,
+    blocks: usize,
+    rows: bool,
 }
 
 impl FunctorMarks {
     pub fn with_evidence(mutation: bool) -> Self {
-        FunctorMarks { mutation }
+        FunctorMarks {
+            mutation,
+            blocks: 0,
+            rows: false,
+        }
+    }
+
+    pub fn with_blocks(self, blocks: usize) -> Self {
+        FunctorMarks { blocks, ..self }
+    }
+
+    pub fn with_rows(self, rows: bool) -> Self {
+        FunctorMarks { rows, ..self }
+    }
+
+    /// Whether the parentheses hold `;`-separated bare rows: they are then
+    /// one table, and the only argument written there.
+    pub fn rows(&self) -> bool {
+        self.rows
+    }
+
+    /// The arguments written as blocks: the last this many of the row.
+    pub fn blocks(&self) -> usize {
+        self.blocks
     }
 
     pub fn mutation(&self) -> bool {

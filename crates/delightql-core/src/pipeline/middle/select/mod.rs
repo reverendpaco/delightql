@@ -250,7 +250,7 @@ impl Standpoint {
     /// source reads as its derivative.
     pub(crate) fn route(&self, world: &World<'_>, qualifier: &Qualifier) -> Option<Namespace> {
         let alias = match (qualifier.route(), qualifier.segments()) {
-            (QualifierRoute::Exact, [one]) => self.aliases.iter().find(|(alias, _)| alias == one),
+            (QualifierRoute::Exact, [one]) => self.aliases.iter().find(|(alias, _)| crate::namespace::same(alias, one)),
             _ => None,
         };
         let reached = match alias {
@@ -285,7 +285,7 @@ struct Tree {
 
 impl Tree {
     fn named(&self, fq: &str) -> Option<&Row> {
-        self.rows.iter().find(|r| r.fq == fq)
+        self.rows.iter().find(|r| crate::namespace::same(&r.fq, fq))
     }
 
     fn namespace(&self, id: i64) -> Option<Namespace> {
@@ -739,7 +739,8 @@ const PRELUDE: &str = "std::prelude";
 /// `sys::target`: a virtual provider, not a namespace, reached by its exact
 /// path alone.
 fn target_provider(qualifier: &Qualifier) -> bool {
-    qualifier.route() == QualifierRoute::Exact && qualifier.segments() == ["sys", "target"]
+    qualifier.route() == QualifierRoute::Exact
+        && matches!(qualifier.segments(), [sys, target] if crate::namespace::same(sys, "sys") && crate::namespace::same(target, "target"))
 }
 
 /// THE DEPENDENTS OF A REMOVAL (namespace-law: no remover leaves a
@@ -783,6 +784,6 @@ pub(crate) fn routed_into(rows: CatalogRows<'_>, namespace: &str) -> facade::Res
             .qualifier
             .as_deref()
             .and_then(|spelled| at.route(&world, &Qualifier::from_spelled(spelled)));
-        Ok(routed.is_some_and(|reached| reached.fq == namespace))
+        Ok(routed.is_some_and(|reached| crate::namespace::same(&reached.fq, namespace)))
     })
 }

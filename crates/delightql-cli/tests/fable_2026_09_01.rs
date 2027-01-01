@@ -289,7 +289,7 @@ fn json_format_emits_no_partial_document_after_runtime_error() {
             "json",
             "--format",
             "json",
-            "j(j) |> (j:{.name} as name)",
+            "j(j) |> (j:.name as name)",
         ],
         "not json",
     );
@@ -317,7 +317,7 @@ fn json_format_commits_a_complete_document_on_success() {
             "jstruct",
             "--format",
             "json",
-            "j(j) |> (j:{.name} as name)",
+            "j(j) |> (j:.name as name)",
         ],
         "{\"name\": \"Ada\"}",
     );

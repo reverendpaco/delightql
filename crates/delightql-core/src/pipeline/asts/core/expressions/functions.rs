@@ -612,7 +612,7 @@ pub enum FunctionApplication<P: Phase = Unresolved> {
     /// where the group's clauses are read, never authored.
     #[lispy("domain_expression:function:clause_selection")]
     ClauseSelection(ClauseSelection<P>),
-    /// JSON path extraction: `x:{.path}` → `json_extract(x, '$.path')`.
+    /// JSON path extraction: `x:.path` → `json_extract(x, '$.path')`.
     /// The reach is a typed `Path`, so no consumer re-validates it.
     #[lispy("domain_expression:function:json_access")]
     JsonAccess(super::paths::JsonAccess<P>),
@@ -1118,7 +1118,7 @@ mod clause_order_tests {
     }
 }
 
-/// THE DECLARED MODE: `f(a, b -> c, d ---- 1, 2 -> "x", "y"; … ; _ -> …)`.
+/// THE DECLARED MODE: `f(a, b -> c, d @ 1, 2 -> "x", "y"; … ; _ -> …)`.
 ///
 /// One carrier for every nonempty width. The `->` in the head declares a
 /// FUNCTIONAL DEPENDENCY — the inputs determine the outputs — and that

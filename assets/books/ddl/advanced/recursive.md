@@ -27,16 +27,17 @@ superior(employee, boss) :-
 **Recursive CTEs** are defined inline in query mode, scoped to a single query:
 
 ```delightql
-superior(*) : employee(*), reports_to != null |> (employee_id as employee, reports_to as boss)
-superior(*) : employee(*) as e, superior(*) as s, e.reports_to = s.employee
+superior(*) :- employee(*), reports_to != null |> (employee_id as employee, reports_to as boss)
+superior(*) :- employee(*) as e, superior(*) as s, e.reports_to = s.employee
     |> (e.employee_id as employee, s.boss)
+=====
 superior(*)
 ```
 
 Both forms transpile to `WITH RECURSIVE`. The choice depends on whether the recursive logic is reusable (rule) or ad-hoc (CTE).
 
-A parameterized rule may be written in either place: in a rules file with
-`:-`, or in the query itself with `:` as a common higher-order expression.
+A parameterized rule may be written in either place: in a rules file, or
+above the query's divider as a common higher-order expression.
 The two recurse identically; see Higher-Order Recursive Predicates below.
 
 ## The Anatomy of Recursion {.dqlh}
@@ -47,13 +48,16 @@ Every recursive definition has two components:
 
 ```delightql
 _(n @ 1) : counter                                 // literal base case
+=====
 counter(*)
 
 employee(*), title = "General Manager" : mgmt      // filtered base case
+=====
 mgmt(*)
 
 employee(*), reports_to != null                     // projected base case
     |> (reports_to as origin, employee_id as dest) : reachable
+=====
 reachable(*)
 ```
 
@@ -62,28 +66,69 @@ reachable(*)
 ```delightql
 _(n @ 1) : counter                                 // base case
 counter(*), n < 100 |> (n + 1 as n) : counter
+=====
 counter(*)
 
 employee(*), title = "General Manager" : mgmt      // base case
 mgmt(*) as m, employee(*) as o, o.reports_to = m.employee_id |> (o.*) : mgmt
+=====
 mgmt(*)
 
 employee(*), reports_to != null                     // base case
     |> (reports_to as origin, employee_id as dest) : reachable
 reachable(*) as r, employee(*) as e, r.dest = e.reports_to
     |> (r.origin, e.employee_id as dest) : reachable
+=====
 reachable(*)
 ```
 
 
-Base clauses must precede recursive clauses in source order: names
-resolve strictly left to right, and a recursive clause reads a name the
-base clause establishes. In a recursive CTE the base clause creates the
-name, so writing the recursive clause first refuses as an unresolved name
-("Table not found"). A rule, or a parameterized rule written in the query,
-declares its name in its head, so the name can see itself; there a
-self-reference before any base clause refuses as
-`semantic/recursion/anchor_first`.
+The clauses may be written in any order. A base clause is one that does
+not read the relation being defined, and the compiler finds it by reading
+the bodies: the recursive clause may stand above it or below it, and the
+answer is the same. A relation needs at least one base clause. One whose
+every clause reads it refuses as `semantic/recursion/anchor_first`.
+
+### Reading the Self-Reference {.dqlh}
+
+A self-reference is read like any other relation. Write it whole,
+`reachable(*) as r`, and name its columns through the alias, as the
+examples above do. Or write it by position, one slot per column of the
+definition, as any table is read:
+
+```delightql
+employee(*), reports_to != null |> (employee_id as emp, reports_to as boss) : manages
+above(emp, boss) :- manages(emp, boss)
+above(emp, boss) :- above(emp, mid), manages(mid, boss)
+=====
+above(*)
+```
+
+In the recursive clause `above(emp, mid)` reads the rows found so far,
+calling their second column `mid` for this clause, and `manages(mid, boss)`
+joins on it. The clause still publishes `(emp, boss)`: a slot names what
+a clause reads, and the head names what the definition publishes.
+
+Every slot form works at a self-reference. A literal grounds a column
+(`above(8, mid)` reads only employee 8's rows), `_` skips one, and a
+name written twice requires its two columns equal.
+
+The order of a clause's terms does not matter. This spelling puts the
+self-reference last and answers the same rows:
+
+```delightql
+employee(*), reports_to != null |> (employee_id as emp, reports_to as boss) : manages
+above(emp, boss) :- manages(emp, boss)
+above(emp, boss) :- manages(emp, mid), above(mid, boss)
+=====
+above(*)
+```
+
+A reader from Prolog will recognise the first spelling as the
+left-recursive one that never terminates there. Prolog evaluates top-down
+and re-enters `above` before it has consumed anything. Delightql
+evaluates bottom-up from the base clause (next section), so both
+spellings terminate on the same data.
 
 ## Evaluation Model {.dqlh}
 
@@ -110,6 +155,7 @@ SQL's recursive model handles a well-defined class of problems:
 employee(*), reports_to = null |> (employee_id, last_name, 0 as depth) : tree
 employee(*) as e, tree(*) as t, e.reports_to = t.employee_id
     |> (e.employee_id, e.last_name, t.depth + 1 as depth) : tree
+=====
 tree(*)
 ```
 
@@ -119,6 +165,7 @@ tree(*)
 employee(*), reports_to != null |> (reports_to as origin, employee_id as dest) : reachable
 reachable(*) as r, employee(*) as e, r.dest = e.reports_to
     |> (r.origin, e.employee_id as dest) : reachable
+=====
 reachable(*) |> %(*)  // deduplicate
 ```
 
@@ -128,6 +175,7 @@ reachable(*) |> %(*)  // deduplicate
 _(d @ date:("2024-01-01")) : dates
 dates(*), d < date:("2024-12-31")
     |> (date:(d, "+1 day") as d) : dates
+=====
 dates(*)
 ```
 
@@ -137,6 +185,7 @@ dates(*)
 _(iter, x, target @ 0, 1.0, 2.0) : newton
 newton(*), abs:((x * x) - target) > 0.0001, iter < 100
     |> (iter + 1 as iter, (x + (target / x)) / 2.0 as x, target) : newton
+=====
 newton(*) |> %(target ~> (x as sqrt) <~ #(iter desc))
 ```
 
@@ -159,6 +208,7 @@ reach(*) as r, similar_artist(*) as s, s.artist_id = r.artist_id, r.strength > 0
 // But this fails:
 reach(*) as r, similar_artist(*) as s, s.artist_id = r.artist_id
     |> %(s.similar_id as artist_id ~> sum:(r.strength * s.score) as strength) : reach  // aggregation -- NOT ALLOWED
+=====
 reach(*)
 ```
 
@@ -173,6 +223,7 @@ employee(*), reports_to != null |> (reports_to as origin, employee_id as dest) :
 employee(*) as e, paths(*) as p, e.reports_to = p.dest,
     \+ paths(*, e.employee_id = dest)  // "dest not already reached" -- NOT ALLOWED
     |> (p.origin, e.employee_id as dest) : paths
+=====
 paths(*)
 ```
 
@@ -207,6 +258,7 @@ The recursive clause may reference the target exactly once:
 employee(*), reports_to != null |> (reports_to as origin, employee_id as dest) : paths
 paths(*) as p1, paths(*) as p2, p1.dest = p2.origin
     |> (p1.origin, p2.dest) : paths
+=====
 paths(*)
 ```
 
@@ -246,6 +298,7 @@ For sequence generation, always include a bound:
 ```delightql
 _(n @ 1) : nums
 nums(*), n < 1000 |> (n + 1 as n) : nums  // terminates at 1000
+=====
 nums(*)
 ```
 
@@ -257,6 +310,7 @@ similar_artist(*)
 similar_artist(*) as e, paths(*) as p, p.dest = e.artist_id,
     \+like(p.visited, :"%,{e.similar_id},%")    // not already on the path
     |> (p.origin, e.similar_id as dest, :"{p.visited}{e.similar_id}," as visited) : paths
+=====
 paths(*), origin = 22    // from Led Zeppelin: ,22,58,12, is not extended back to 22
 ```
 
@@ -266,6 +320,7 @@ For unknown depth, use `#` as a safety limit:
 employee(*), reports_to = null |> (employee_id as id, 0 as depth) : tree
 tree(*) as t, employee(*) as n, n.reports_to = t.id, # < 100
     |> (n.employee_id as id, t.depth + 1 as depth) : tree
+=====
 tree(*)
 ```
 
@@ -321,6 +376,7 @@ connected(*) as c,
   c.artist_id = e.src
   |> (e.dst as artist_id)
   : connected%
+=====
 
 // Display the connected component.
 connected(*) as c,
@@ -398,16 +454,17 @@ so it reads the rows found so far. A self-reference that changes an
 argument refuses as `semantic/recursion/parameter-widening`; state that
 changes from one step to the next belongs in the relation's columns.
 
-The same rule may be written in the query itself, as a common higher-order
-expression, with `:` in place of `:-`:
+The same rule may be written above the query's divider, as a common
+higher-order expression:
 
 ```delightql
-reports_to(boss)(employee_id, last_name) : employee(*), last_name = $.boss
-reports_to(boss)(employee_id, last_name) :
+reports_to(boss)(employee_id, last_name) :- employee(*), last_name = $.boss
+reports_to(boss)(employee_id, last_name) :-
     employee(*) as e,
     reports_to($.boss)(*) as r,
     e.reports_to = r.employee_id
     |> (e.employee_id, e.last_name)
+=====
 reports_to("Edwards")(*)
 ```
 
@@ -427,7 +484,7 @@ xaxis(*), x < 1.2
 _(y@-1.0)                                  : yaxis
 yaxis(*), y < 1.0
  |> (y + 0.1 as y)                         : yaxis
-sq:(x):
+sq:(x) :-
   x * x
 xaxis(*), yaxis(*)
  |> (0 as iter,
@@ -449,6 +506,7 @@ m2(*)
         ~>
       group_concat:(substr:(" .+*#", 1+min:(iter/7,4), 1), "") as t)
                                            : a
+=====
 a(*)
  ~> group_concat:(rtrim:(t),char:(0x0a))
 ```

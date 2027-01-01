@@ -48,6 +48,6 @@ fn scientific_notation_is_written_as_authored() {
     for spelling in ["1.25e-2", "1e3", "-4.5e-2", "2E+3"] {
         assert!(out.contains(spelling), "{spelling} missing from {out}");
     }
-    let out = round_trips("#!dql query-sequence\n_(j @ {\"n\": 1.25e2}) |> (j:{.n} as n)\n");
+    let out = round_trips("#!dql query-sequence\n_(j @ {\"n\": 1.25e2}) |> (j:.n as n)\n");
     assert!(out.contains("1.25e2"), "{out}");
 }

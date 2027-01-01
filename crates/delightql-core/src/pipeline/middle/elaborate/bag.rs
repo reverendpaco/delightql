@@ -337,6 +337,7 @@ impl Elaborator<'_, '_> {
             arms: Vec::new(),
             reversed: false,
             qualified_only: true,
+            dependent: false,
             pending: None,
         });
         // A qualifier two arms answer stands on both, naming no scope: a
@@ -380,6 +381,7 @@ impl Elaborator<'_, '_> {
             arms: Vec::new(),
             reversed: false,
             qualified_only: false,
+            dependent: false,
             pending: Some(Term {
                 rel: result,
                 scope: None,
@@ -501,6 +503,7 @@ impl Elaborator<'_, '_> {
             arms: Vec::new(),
             reversed: false,
             qualified_only: false,
+            dependent: false,
             pending: Some(term),
         });
         let written = self.materialize().and_then(|()| {

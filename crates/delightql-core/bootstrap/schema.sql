@@ -117,9 +117,9 @@ CREATE TABLE cartridge (
 CREATE TABLE entity (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
-    -- The identifier law's other half: 1 = the authored name was stropped
-    -- and keeps its exact identity; 0 = it folds. Agreement is computed
-    -- over (name, name_stropped), never by collation alone.
+    -- 1 = the authored name was stropped, which the generator re-quotes.
+    -- It takes no part in identity: agreement is lower(name), stropped or
+    -- not (ASCII case only, which is what lower() folds).
     name_stropped INTEGER NOT NULL DEFAULT 0,
     type INTEGER NOT NULL,
     cartridge_id INTEGER NOT NULL,
@@ -178,7 +178,7 @@ CREATE TABLE ho_param (
     position INTEGER NOT NULL,
     kind TEXT NOT NULL,  -- 'glob', 'argumentative', 'scalar', 'ground_scalar'
     column_name TEXT,    -- canonical name from free-var clauses (NULL for table params)
-    stropped INTEGER NOT NULL DEFAULT 0,  -- the declared identifier's strop bit: exact when set
+    stropped INTEGER NOT NULL DEFAULT 0,  -- the declared identifier's strop bit, for re-quoting; identity ignores it
     FOREIGN KEY (entity_id) REFERENCES entity(id) ON DELETE CASCADE
 );
 
@@ -208,13 +208,12 @@ CREATE TABLE join_edge (
 );
 
 -- Functional Dependency: THE DECLARED MODE of a fact function.
--- `f(a, b -> c, d ---- …)` declares that the inputs determine the outputs.
+-- `f(a, b -> c, d @ …)` declares that the inputs determine the outputs.
 -- These rows are the callable signature. The entity type separately records
 -- whether the complete definition has a finite relational face; a default-
 -- bearing family is callable-only.
--- `stropped` carries the authored identifier's identity: a stropped name
--- compares verbatim, an unstropped one folds, and the pick is by exact
--- agreement either way.
+-- `stropped` records that the authored identifier was written in
+-- backticks. It takes no part in identity: every name folds.
 CREATE TABLE functional_dependency (
     id INTEGER PRIMARY KEY,
     entity_id INTEGER NOT NULL,
@@ -274,9 +273,12 @@ END;
 -- next insert, hiding that namespace from the failure teardown.
 CREATE TABLE namespace (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL,
+    -- A namespace is a name: case never distinguishes two (ASCII case only,
+    -- which is what NOCASE folds), so every comparison of these columns
+    -- ignores it and no query has to remember to.
+    name TEXT NOT NULL COLLATE NOCASE,
     pid INTEGER,
-    fq_name TEXT,
+    fq_name TEXT COLLATE NOCASE,
     default_data_ns TEXT,
     -- The closed population `namespace::NamespaceKind` decodes; every
     -- lifecycle verb decides each of these, and no other spelling can land.
@@ -414,8 +416,8 @@ WHEN (SELECT type FROM entity WHERE id = NEW.entity_id) IN (1, 2, 3, 4, 8, 9, 16
       JOIN entity e ON e.id = ae.entity_id
       WHERE ae.namespace_id = NEW.namespace_id
         AND e.type IN (1, 2, 3, 4, 8, 9, 16, 17, 20)
-        AND (CASE WHEN e.name_stropped = 1 THEN e.name ELSE lower(e.name) END)
-            = (SELECT CASE WHEN name_stropped = 1 THEN name ELSE lower(name) END
+        AND lower(e.name)
+            = (SELECT lower(name)
                FROM entity WHERE id = NEW.entity_id))
 BEGIN
     SELECT RAISE(ABORT, 'definition_family_identity: one canonical name identifies one definition family in a namespace');

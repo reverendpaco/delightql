@@ -3,9 +3,9 @@
 Higher-order expressions may be used as common expressions.
 
 ```delightql
-above(amt,I(*))(*) : I(*), $.amt<total
-below(amt,I(*))(*) : I(*), $.amt>total
-mark_as(l,I(*))(*) : I(*) ~> count:(*) as count |> +($.l as label)
+above(amt,I(*))(*) :- I(*), $.amt<total
+below(amt,I(*))(*) :- I(*), $.amt>total
+mark_as(l,I(*))(*) :- I(*) ~> count:(*) as count |> +($.l as label)
 invoice(*)
   |> above(1)(*)
   |> below(5)(*)
@@ -17,6 +17,7 @@ invoice(*)
 invoice(*)
   |> above(10)(*)
   : ten_up
+=====
 
 one_to_five(|>mark_as("one_to_five")(*)) ;
 ten_up(|>mark_as("ten_up")(*)) ;
@@ -34,12 +35,13 @@ the previous iteration's rows until none are produced, and the clauses
 accumulate by `UNION ALL`.
 
 ```delightql
-reports_to(boss)(employee_id) : employee(*), employee_id = $.boss
-reports_to(boss)(employee_id) :
+reports_to(boss)(employee_id) :- employee(*), employee_id = $.boss
+reports_to(boss)(employee_id) :-
     employee(*) as e,
     reports_to($.boss)(*) as r,
     e.reports_to = r.employee_id
     |> (e.employee_id)
+=====
 reports_to(2)(*)
 ```
 
@@ -48,8 +50,10 @@ The argument selects one fixpoint and stays fixed while it runs:
 employee 2. The rules of recursion are the ones in the Recursion in Rules
 chapter, whichever form the definition is written in:
 
-- A base clause comes first. A self-reference before any base clause
-  refuses as `semantic/recursion/anchor_first`.
+- At least one clause is a base clause: one that does not read the
+  expression. It may be written anywhere among the clauses. An expression
+  whose every clause reads it refuses as
+  `semantic/recursion/anchor_first`.
 - A self-reference with a different argument refuses as
   `semantic/recursion/parameter-widening`. State that changes from step to
   step belongs in the relation's columns, as `v` does below.
@@ -61,10 +65,11 @@ and the expression may be handed to another rule as a rule value; it
 recurses the same way in every position.
 
 ```delightql
-n:(x | (x % 2) = 0) : x / 2
-n:(x) : (3 * x) + 1
-collatz(s)(*) : _(v @ $.s)
-collatz(s)(*) : collatz($.s)(*), v != 1 |> (n:(v) as v)
+n:(x | (x % 2) = 0) :- x / 2
+n:(x) :- (3 * x) + 1
+collatz(s)(*) :- _(v @ $.s)
+collatz(s)(*) :- collatz($.s)(*), v != 1 |> (n:(v) as v)
+=====
 collatz(10)(*)
 ```
 
@@ -73,12 +78,13 @@ instead, as it does on a rule: a row already found is not found again, so
 a traversal over a cycle ends. Every clause wears the same badge.
 
 ```delightql
-edge(*) : _(src, dst @ "a", "b"; "b", "a"; "b", "c")
-reach%(s)(node) : _(node @ $.s)
-reach%(s)(node) :
+edge(*) :- _(src, dst @ "a", "b"; "b", "a"; "b", "c")
+reach%(s)(node) :- _(node @ $.s)
+reach%(s)(node) :-
     reach($.s)(*),
     edge(*) as e,
     e.src = node
     |> (e.dst as node)
+=====
 reach("a")(*)
 ```

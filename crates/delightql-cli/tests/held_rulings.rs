@@ -270,8 +270,8 @@ fn r12_a_volatile_configured_value_compiles_without_a_promise() {
     let dir = tempfile::tempdir().unwrap();
     let got = answer(
         dir.path(),
-        "coin_gate(token, T(*))(*) : T(*), (abs:($.token) % 2) = 0\n\
-         twice(P(... T(*))(*), I(*))(*) : I(*) |> P(*) |> P(*)\n\
+        "coin_gate(token, T(*))(*) :- T(*), (abs:($.token) % 2) = 0\n\
+         twice(P(... T(*))(*), I(*))(*) :- I(*) |> P(*) |> P(*)\n=====\n\
          twice(coin_gate(random:()), _(id @ 1; 2; 3; 4; 5; 6; 7; 8))(*) ~> count:(*) as kept",
     )
     .expect("a count, any count from 0 to 8 (register U7)");
@@ -283,11 +283,11 @@ fn r12_a_volatile_configured_value_compiles_without_a_promise() {
 #[test]
 fn r22_a_correlated_population_through_an_instance_refuses() {
     refuses(
-        "idr(T(*))(*) : T(*)\no(*) : _(uid, oid @ 1, 10; 1, 11; 2, 20)\n_(uid @ 1; 2) as u, o(, o.uid = u.uid |> idr(*)) |> (u.uid, oid)",
+        "idr(T(*))(*) :- T(*)\no(*) :- _(uid, oid @ 1, 10; 1, 11; 2, 20)\n=====\n_(uid @ 1; 2) as u, o(, o.uid = u.uid |> idr(*)) |> (u.uid, oid)",
         "delightql-error://semantic/interior/correlation/support",
     );
     rows(
-        "idr(T(*))(*) : T(*)\no(*) : _(uid, oid @ 1, 10; 1, 11; 2, 20)\noi(*) : o(*) |> idr(*)\n_(uid @ 1; 2) as u, oi(, oi.uid = u.uid) |> (u.uid, oid)",
+        "idr(T(*))(*) :- T(*)\no(*) :- _(uid, oid @ 1, 10; 1, 11; 2, 20)\noi(*) :- o(*) |> idr(*)\n=====\n_(uid @ 1; 2) as u, oi(, oi.uid = u.uid) |> (u.uid, oid)",
         &[r#"{"uid": 1, "oid": 10}"#, r#"{"uid": 1, "oid": 11}"#, r#"{"uid": 2, "oid": 20}"#],
     );
 }
@@ -296,20 +296,20 @@ fn r22_a_correlated_population_through_an_instance_refuses() {
 fn r32_a_declared_contract_refuses_an_open_family() {
     refuses_with(
         &[("ddl/lib.dql", "keep_small(T(*))(*) :- T(*), n < 10\n")],
-        "consult!(\"ddl/lib.dql\", \"lib\")(*)\nenlist!(\"lib\")(*)\nnarrow(I(*), P(... T(*))(id))(id) : I(*) |> P(*)\nnarrow(_(id, n @ 1, 5; 2, 50), keep_small(*))(*)",
+        "consult!(\"ddl/lib.dql\", \"lib\")(*)\nenlist!(\"lib\")(*)\nnarrow(I(*), P(... T(*))(id))(id) :- I(*) |> P(*)\n=====\nnarrow(_(id, n @ 1, 5; 2, 50), keep_small(*))(*)",
         "delightql-error://semantic/resolution/ho/residual-contract",
     );
 }
 
 #[test]
 fn r36_an_empty_capture_refuses() {
-    refuses("`double`:(..{}, x): (x * 2)\n_(age @ 3) |> (double:(age) as doubled)", "delightql-error://semantic/constraint");
+    refuses("`double`:(..{}, x) :- (x * 2)\n=====\n_(age @ 3) |> (double:(age) as doubled)", "delightql-error://semantic/constraint");
 }
 
 #[test]
 fn r37_an_implicit_capture_called_positionally_refuses() {
     refuses(
-        "report:(.., id): :\"{id}: {first_name}\"\n_(id, first_name @ 1, \"ann\") |> (report:(first_name, id) as r)",
+        "report:(.., id) :- :\"{id}: {first_name}\"\n=====\n_(id, first_name @ 1, \"ann\") |> (report:(first_name, id) as r)",
         "delightql-error://semantic/constraint",
     );
 }
@@ -381,7 +381,7 @@ fn r11_a_row_wise_guard_makes_the_value_null_where_it_fails() {
         r#"_(name, country @ null, "US"; null, "SE"; "a", "SE") |> (ifnull:(name, "-" | country = "US") as n)"#,
         &[r#"{"n": "-"}"#, r#"{"n": null}"#, r#"{"n": null}"#],
     );
-    rows("twice:(x) : x * 2\n_(v @ 1; 5) |> (twice:(v | v > 2) as t)", &[r#"{"t": null}"#, r#"{"t": 10}"#]);
+    rows("twice:(x) :- x * 2\n=====\n_(v @ 1; 5) |> (twice:(v | v > 2) as t)", &[r#"{"t": null}"#, r#"{"t": 10}"#]);
 }
 
 #[test]
@@ -485,12 +485,12 @@ fn r26_a_qualified_use_finds_its_namespaces_edge() {
 fn r35_an_edge_over_another_relation_than_its_use_refuses() {
     refuses_with(
         &[("ddl/kinds.dql", KINDS)],
-        "consult!(\"ddl/kinds.dql\", \"lib\")(*)\nenlist!(\"lib\")(*)\nquad(*) : _(a, c @ 1, 99)\npair(*) &(::pq) quad(*) |> (pair.a, b, c)",
+        "consult!(\"ddl/kinds.dql\", \"lib\")(*)\nenlist!(\"lib\")(*)\nquad(*) :- _(a, c @ 1, 99)\n=====\npair(*) &(::pq) quad(*) |> (pair.a, b, c)",
         "delightql-error://semantic/grounding/er/term_world",
     );
     refuses_with(
         &[("ddl/kinds.dql", KINDS)],
-        "consult!(\"ddl/kinds.dql\", \"lib\")(*)\nenlist!(\"lib\")(*)\npair(*) : _(a, b @ 1, \"q\")\npair(*) &(::pq) quad(*) |> (pair.a, b, c)",
+        "consult!(\"ddl/kinds.dql\", \"lib\")(*)\nenlist!(\"lib\")(*)\npair(*) :- _(a, b @ 1, \"q\")\n=====\npair(*) &(::pq) quad(*) |> (pair.a, b, c)",
         "delightql-error://semantic/grounding/er/term_world",
     );
     let dir = with_files(&[("ddl/kinds.dql", KINDS)]);
@@ -584,12 +584,12 @@ fn r39_a_correlation_names_only_what_its_arm_publishes() {
 
 #[test]
 fn review1_r1_a_condition_routes_by_the_arms_it_reads() {
-    let prefix = "a(*) : _(k @ 9)\n_(k @ 1;2) as a ; _(k @ 3;4) as b, ";
+    let prefix = "a(*) :- _(k @ 9)\n=====\n_(k @ 1;2) as a ; _(k @ 3;4) as b, ";
     rows(&format!("{prefix}+a(, a.k = 1)"), &[]);
     rows(&format!("{prefix}\\+a(, a.k = 9)"), &[]);
     rows(&format!("{prefix}+a(, k = 1)"), &[]);
     rows(
-        "t(*) : _(k @ 9)\n_(k @ 1;2) as a ; _(k @ 3;4) as b, +t(, a.k = 1)",
+        "t(*) :- _(k @ 9)\n=====\n_(k @ 1;2) as a ; _(k @ 3;4) as b, +t(, a.k = 1)",
         &[r#"{"k": 1}"#, r#"{"k": 3}"#, r#"{"k": 4}"#],
     );
 }
@@ -608,11 +608,11 @@ fn review1_r2_the_gate_judges_a_key_written_in_several_conjuncts_whole() {
 
 #[test]
 fn review2_r1_a_local_qualifier_triggers_no_arm_check() {
-    let defs = "a(*) : _(k @ 9)\n";
-    rows(&format!("{defs}_(k @ 1;2) as a ; _(k @ 3;4) as b, (+a(, a.k = 1)) or (k = 1)"), &[r#"{"k": 1}"#]);
-    rows(&format!("{defs}_(k @ 1;2) as a ; _(k @ 3;4) as b, (+a(, k = 1)) or (k = 1)"), &[r#"{"k": 1}"#]);
-    rows(&format!("{defs}_(k @ 1;2) as a ; _(k @ 3;4) as a, +a(, a.k = 1)"), &[]);
-    rows(&format!("{defs}_(k @ 1;2) as a ; _(k @ 3;4) as a, +a(, k = 1)"), &[]);
+    let defs = "a(*) :- _(k @ 9)\n";
+    rows(&format!("{defs}=====\n_(k @ 1;2) as a ; _(k @ 3;4) as b, (+a(, a.k = 1)) or (k = 1)"), &[r#"{"k": 1}"#]);
+    rows(&format!("{defs}=====\n_(k @ 1;2) as a ; _(k @ 3;4) as b, (+a(, k = 1)) or (k = 1)"), &[r#"{"k": 1}"#]);
+    rows(&format!("{defs}=====\n_(k @ 1;2) as a ; _(k @ 3;4) as a, +a(, a.k = 1)"), &[]);
+    rows(&format!("{defs}=====\n_(k @ 1;2) as a ; _(k @ 3;4) as a, +a(, k = 1)"), &[]);
 }
 
 #[test]
@@ -626,7 +626,7 @@ fn review2_r1_an_arm_addressed_condition_keeps_its_refusals() {
 
 #[test]
 fn review3_r1_a_nested_region_keeps_the_enclosing_arms_qualified_only() {
-    let p = "a(*) : _(n @ 1)\n_(k @ 1) as x || _(z @ 2) as y, ";
+    let p = "a(*) :- _(n @ 1)\n=====\n_(k @ 1) as x || _(z @ 2) as y, ";
     let column = "delightql-error://semantic/resolution/column";
     refuses(&format!("{p}(+a(, n = 1 ; _(n @ 2), n > 0)) or (z = 2)"), column);
     refuses(&format!("{p}(z = 2) or (+a(, n = 1 ; _(n @ 2), n > 0))"), column);
@@ -637,7 +637,7 @@ fn review3_r1_a_nested_region_keeps_the_enclosing_arms_qualified_only() {
 
 #[test]
 fn review3_r1_an_inner_judgment_reaches_an_enclosing_arm_by_qualifier_only() {
-    let p = "a(*) : _(n @ 1)\n_(k @ 1) as x || _(z @ 2) as y, ";
+    let p = "a(*) :- _(n @ 1)\n=====\n_(k @ 1) as x || _(z @ 2) as y, ";
     rows(&format!("{p}+a(, n = 1 ; _(n @ 2), n = y.z)"), &[r#"{"k": 1}"#, r#"{"k": 2}"#]);
     refuses(&format!("{p}+a(, n = 1 ; _(n @ 2), n = z)"), "delightql-error://semantic/resolution/column");
 }

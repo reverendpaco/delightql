@@ -49,7 +49,7 @@ a syntactic sugar for exploding out the table within and removing the receipts c
 employee(*), title = "IT Staff" !> assert!(count_is(2), "two IT staff")(*)
 ```
 
-is exactly equivalent to the interior-drill form:
+is exactly equivalent to the drill-down form:
 
 ```delightql
 employee(*), title = "IT Staff" |> assert!(count_is(2), "two IT staff")(*) |> .returned(*)

@@ -74,6 +74,8 @@ impl EffectExecutable for UnmountPredicate {
 
         let namespace = extract_string_literal(&arguments[0], "namespace")?;
 
+        let namespace = system.namespace_as_stored(&namespace)?;
+
         if namespace.is_empty() {
             return Err(DelightQLError::from(DirectiveBinding::Value {
                 message: "unmount!() namespace cannot be empty".to_string(),

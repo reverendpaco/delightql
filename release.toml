@@ -26,13 +26,13 @@
 # extra bump is accepted, a missed dependency is not.
 
 schema = 1
-release = "alpha.1"
-sequence = 1
+release = "alpha.2"
+sequence = 2
 
 # --- components --------------------------------------------------------------
 
 [components.core]
-version = "0.1.0"
+version = "0.2.0"
 crate = "delightql-core"
 inputs = [
     "crates/delightql-core/**",
@@ -48,7 +48,7 @@ inputs = [
 pins = [{ file = "Makefile", key = "TREE_SITTER_EXPECTED_VERSION" }]
 
 [components.cabi]
-version = "0.1.0"
+version = "0.2.0"
 crate = "delightql-cabi"
 inputs = [
     "crates/delightql-cabi/**",
@@ -60,7 +60,7 @@ inputs = [
 ]
 
 [components.cli_book]
-version = "0.1.0"
+version = "0.2.0"
 crate = "delightql-cli"
 inputs = [
     "crates/delightql-cli/**",
@@ -97,8 +97,8 @@ npm = "delightql-cli"
 npm_platforms = "@delightql/cli-*"
 pypi = "delightql-cli"
 tarballs = "dql-*"
-npm_version = "0.1.0-alpha.1"
-pypi_version = "0.1.0a1"
+npm_version = "0.1.0-alpha.2"
+pypi_version = "0.1.0a2"
 components = ["cli_book", "core"]
 engine = "native"
 
@@ -106,8 +106,8 @@ engine = "native"
 npm = "delightql"
 npm_platforms = "@delightql/lib-*"
 pypi = "delightql"
-npm_version = "0.1.0-alpha.1"
-pypi_version = "0.1.0a1"
+npm_version = "0.1.0-alpha.2"
+pypi_version = "0.1.0a2"
 components = ["cabi", "core"]
 engine = "native"
 
@@ -117,8 +117,8 @@ engine = "native"
 npm = "delightql-duckdb"
 npm_platforms = "@delightql/duckdb-*"
 pypi = "delightql-duckdb"
-npm_version = "0.1.0-alpha.1"
-pypi_version = "0.1.0a1"
+npm_version = "0.1.0-alpha.2"
+pypi_version = "0.1.0a2"
 components = []
 engine = "none"
 

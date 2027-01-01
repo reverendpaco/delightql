@@ -264,12 +264,11 @@ mod tests {
     fn a_second_family_under_one_canonical_name_refuses_at_the_store() {
         let (conn, ns, cart) = definition_store();
         activate(&conn, ns, cart, "Pick", 0, 4, true).unwrap();
-        // Unstropped names fold: `pick` and `Pick` are one canonical name,
-        // and so is a stropped lowercase `pick` — same canonical bytes.
+        // Names fold, stropped or not: `pick` and `Pick` are one canonical
+        // name in either spelling.
         assert!(activate(&conn, ns, cart, "pick", 0, 4, true).is_err());
         assert!(activate(&conn, ns, cart, "pick", 1, 4, true).is_err());
-        // A stropped case survivor keeps its bytes and IS a different name.
-        activate(&conn, ns, cart, "Pick", 1, 4, true).unwrap();
+        assert!(activate(&conn, ns, cart, "Pick", 1, 4, true).is_err());
         // Category never selects among same-named definitions: a function
         // under the relation's name refuses too.
         assert!(activate(&conn, ns, cart, "pick", 0, 1, true).is_err());

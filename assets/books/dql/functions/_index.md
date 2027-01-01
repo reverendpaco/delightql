@@ -50,15 +50,27 @@ employee(*), length:(last_name) > 5
 
 
 The pipe begins with a domain expression (a column, literal, or function call).
-Each subsequent function is in curried form. The piped value fills the final
-argument unless an explicit `@` places it elsewhere.
+Each subsequent function is in curried form. A function with nothing else in
+its parentheses, like `upper:()`, has one place for the piped value to go.
 
-When the value belongs in a different argument position, use the F-PARAM sigil `@`:
+When the function takes other arguments, the F-PARAM sigil `@` marks where the
+piped value goes:
 
 ```delightql
 employee(*), length:(last_name) > 5
   |> +(  birth_date >> strftime:("%Y",@) as birth_year )
 ```
+
+For a function the database supplies, the `@` is required whenever another
+argument is written. DelightQL cannot see which argument such a function
+expects the value in, so it refuses to choose:
+
+```{.delightql .bad error="semantic/resolution/ho/pipe_landing"}
+employee(*) |> +( birth_date >> strftime:("%Y") as birth_year )
+```
+
+A function defined in DelightQL declares its arguments, so there the `@` may
+be left out: the piped value fills the final one.
 
 
 The LAMBDA sigil `:( )`{.delightql .sigil} creates an inline function. The `@` marks where the piped value is placed.
@@ -74,8 +86,8 @@ A lambda has an alternate spelling where a programmer may name the parameter com
 
 ```delightql
 employee(*), length:(last_name) > 5
-    |> +(  birth_date >> strftime:("%Y") >> :(|bday| bday + 2) as birth_year_plus_two,
-           birth_date >> strftime:("%Y") >> abs:() as abs_of_birth_year)
+    |> +(  birth_date >> strftime:("%Y",@) >> :(|bday| bday + 2) as birth_year_plus_two,
+           birth_date >> strftime:("%Y",@) >> abs:() as abs_of_birth_year)
 ```
 
 Use the **LAMBDA-PARAM** `|  |` to capture and name the input variable as the named parameter.

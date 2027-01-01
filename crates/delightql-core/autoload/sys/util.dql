@@ -21,7 +21,7 @@ tables_as_d2(*) :-
       d2 schema.d2 schema.svg
   ~~)
 
-  style_mapper:(variant) :
+  style_mapper:(variant) :-
      _:( variant
          @
         "DBPermanentTable" -> :"style.fill: \Q#f4a261\Q";
@@ -51,6 +51,7 @@ tables_as_d2(*) :-
    |> (:"{char:(34)}{ns}{char:(34)}: {char:(123)}{char:(10)}{blocks}{char:(10)}{char:(125)}"
          as container)
   : nss
+  =====
 
   nss(*)
    |> %(~> group_concat:(container, char:(10)) as d2)

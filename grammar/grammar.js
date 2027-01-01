@@ -56,6 +56,10 @@ module.exports = grammar({
 
   word: $ => $._classic_ident,
 
+  // A unit reduction here would be taken or not at every name the grammar
+  // reads, before its context is known.
+  inline: $ => [$._word],
+
   conflicts: conflicts,
 
   // Supertypes are the exhaustiveness contract. Each becomes one enum in the
@@ -75,7 +79,6 @@ module.exports = grammar({
     $.cte,
     $.effect_cte,
     $.direct_effrelex,
-    $.dml_form,
     $.post_pipe_form,
     $.pipe_operation,
     $.pipe_structural,
@@ -188,7 +191,23 @@ module.exports = grammar({
     // nothing precedes this one. The façade holds that law and teaches it.
     query_sequence_header: $ => '#!dql query-sequence',
 
-    query_sequence: $ => repeat1(choice($.relex, $.effrelex)),
+    // A FACT STANDING ALONE IS A FACT. A named relation whose arguments are
+    // all constants, with nothing after it, states a row; it is never a
+    // statement that reads one. The same bytes are also a relex, so the two
+    // readings meet in one state and the fact reading is the one kept. A
+    // statement's extent starts at the facts written directly above it.
+    query_sequence: $ => repeat1(choice(
+      $.relex,
+      $.effrelex,
+      alias($.lone_fact, $.fact_form),
+    )),
+
+    lone_fact: $ => prec.dynamic(2, seq(
+      field('name', $.predicate_identifier),
+      '(',
+      field('body', alias($.query_fact_body, $.fact_body)),
+      ')',
+    )),
 
     // The sole top-level-goal spelling; a let block is admitted — the REPL
     // wrap depends on it.
@@ -210,7 +229,7 @@ module.exports = grammar({
 
     predicate_identifier: $ => seq(
       optional(field('namespace', $.namespace_qual)),
-      field('name', $.identifier),
+      field('name', $._word),
     ),
 
     namespace_qual: $ => seq($.namespace, token.immediate('.')),
@@ -224,8 +243,8 @@ module.exports = grammar({
     // primary namespace, or of an enlisted namespace.
     namespace: $ => seq(
       optional($.self_relative),
-      $.identifier,
-      repeat(seq(token.immediate('::'), $.identifier)),
+      $._word,
+      repeat(seq(token.immediate('::'), $._word)),
     ),
 
     self_relative: $ => '.::',
@@ -238,6 +257,12 @@ module.exports = grammar({
     // precedence is that tie-break, never a lexical classification.
     identifier: $ => choice($._classic_ident, $.stropped_form, $._keyword_as_identifier),
 
+    // A name wherever a literal word may also be one: everywhere but an
+    // unqualified reference.
+    _word: $ => choice($.identifier, alias($._literal_word, $.identifier)),
+
+    _literal_word: $ => prec.dynamic(-1, choice($.null, $.boolean)),
+
     _keyword_as_identifier: $ => prec.dynamic(-1, choice(
       $.as_keyword,
       $.and_keyword,
@@ -245,8 +270,6 @@ module.exports = grammar({
       $.not_keyword,
       $.in_keyword,
       $.of_keyword,
-      $.null,
-      $.boolean,
       'has',
       'rows',
       'range',
@@ -259,7 +282,24 @@ module.exports = grammar({
     // Relex
     // =====================================================================
 
-    relex: $ => seq(optional(field('let_block', $.let_block)), field('body', $.let_free_relex)),
+    // THE DIVIDER ENDS THE DEFINITIONS. A query's definitions take the rule's
+    // own neck, so the neck does not say where they stop: the divider does,
+    // and it is required whenever a definition precedes the body. Without it
+    // a clause that lost its body would silently adopt the next rule as its
+    // own definition.
+    //
+    // A DDL BLOCK DEFINES NOTHING FOR THE QUERY. It declares into the
+    // session, the query below it is not its scope, and so a block of
+    // nothing else takes no divider.
+    relex: $ => seq(
+      optional(choice(
+        field('let_block', alias($.ddl_block, $.let_block)),
+        seq(field('let_block', $.let_block), $.let_divider),
+      )),
+      field('body', $.let_free_relex),
+    ),
+
+    ddl_block: $ => repeat1($.ddl_annotation),
 
     // `grelex | let_free_relex continuation+` unrolls to a flat chain. The
     // CHAIN is the relex with its continuations; nesting it left-recursively
@@ -362,7 +402,7 @@ module.exports = grammar({
     // `;` rows are read so that `a@1;2` arrives whole.
     bare_singleton: $ => seq(
       field('column', choice($.named_reference, $.boolean, $.null)),
-      $.singleton_sigil,
+      $.separator,
       field('value', $.domain_expression),
       repeat(seq(';', field('refused_row', $.domain_expression))),
     ),
@@ -475,41 +515,51 @@ module.exports = grammar({
     // Argument rows
     // =====================================================================
 
-    // THE LIFT'S COST: '&' BOUNDS the arguments and ';' separates lifted ROWS,
-    // so `f(users(*) & 1, 2; 10, 20)(*)` ≡ `f(users(*), _(1, 2; 10, 20))(*)`.
-    // Both glyphs are CST-only and dissolve at build into ordinary arguments.
+    // BARE ROWS ARE THE WHOLE OF THE PARENTHESES OR NONE OF THEM: with a
+    // `;`, every row lifts into one relation, `f("a"; "b")(*)` ≡
+    // `f(_("a"; "b"))(*)`. Nothing bounds rows from arguments inside one
+    // list, so rows beside other arguments are written as a table, `_( … )`,
+    // or as a block.
+    ho_part: $ => choice(
+      seq(
+        '(',
+        $._ho_rows,
+        ')',
+        repeat(field('block', $.ho_block)),
+      ),
+      // `()` IS EMPTY ONLY BEFORE A BLOCK. Alone it is the unasked access
+      // of a plain read.
+      seq('(', ')', repeat1(field('block', $.ho_block))),
+    ),
+
+    // A BLOCK IS ONE RELATION ARGUMENT, written after the parentheses: its
+    // commas, pipes and set operators belong to the query it holds, which a
+    // mixed argument list cannot say. `f(a){T}(*)` ≡ `f(a, T)(*)`; blocks
+    // fill the last parameters in order.
     //
-    // WITH NO '&' THERE IS NOTHING TO BOUND, so every row lifts:
-    // `f("a"; "b")(*)` ≡ `f(_("a"; "b"))(*)`. The bounded shape cannot absorb
-    // the first row into its argument list — one written row-set split across
-    // two roles passes a one-row relation where the author wrote several, and
-    // the surplus rows vanish with no diagnostic. The ';' is what tells the
-    // two shapes apart, and it arrives after the shared prefix.
-    ho_part: $ => seq(
-      '(',
+    // BARE ROWS IN A BLOCK ARE A TABLE: the braces say where the rows stop,
+    // so they need no `_( )` around them. A row is constants and carries no
+    // header; the parameter's declared pattern names its columns.
+    ho_block: $ => seq(
+      '{',
       choice(
-        // `;`-rows left of `&` are one lifted relation, rows right of it
-        // another: `f(1, 100; 2, 200 & 1, "x"; 2, "y")(*)` supplies two.
-        // `&` is what tells the two apart (top-grammar.md FN.9).
+        field('query', $.relex),
         seq(
-          field('lifted', $.data_row),
-          repeat1(seq(';', field('lifted', $.data_row))),
-          optional(seq(
-            $.lift_sigil,
-            field('second', $.data_row),
-            repeat(seq(';', field('second', $.data_row))),
-          )),
-        ),
-        seq(
-          commaSep1($, $.ho_argument),
-          optional(seq(
-            $.lift_sigil,
-            field('lifted', $.data_row),
-            repeat(seq(';', field('lifted', $.data_row))),
-          )),
+          optional(seq(field('let_block', $.let_block), $.let_divider)),
+          sep1(';', field('row', $.block_row)),
         ),
       ),
-      ')',
+      '}',
+    ),
+
+    block_row: $ => commaSep1($, $.domain_expression),
+
+    _ho_rows: $ => choice(
+      seq(
+        field('lifted', $.data_row),
+        repeat1(seq(';', field('lifted', $.data_row))),
+      ),
+      commaSep1($, $.ho_argument),
     ),
 
     // ONE relation carrier among ho_arguments: whether a grelex binds a
@@ -524,9 +574,7 @@ module.exports = grammar({
     ho_argument: $ => choice(
       $.residual_designator,
       $.grelex,
-      $.ho_argument_reference,
-      $.parameter_reference,
-      $.ground,
+      $.value_argument,
       $.relation_hole,
     ),
 
@@ -538,11 +586,6 @@ module.exports = grammar({
       field('relation', $.relation_name),
       field('ho_part', $.ho_part),
     ),
-
-    // AN ARGUMENT THAT ADDRESSES A COLUMN REACHES AS FAR AS ANY REFERENCE:
-    // `json_each(d.data)(*)` says which live scope holds the column being
-    // passed, and `json_each(|1|)(*)` reaches the same column by position.
-    ho_argument_reference: $ => $.reference,
 
     relation_hole: $ => choice($.landing, $.skipped),
 
@@ -566,7 +609,7 @@ module.exports = grammar({
     renamed_slot: $ => seq(
       field('slot', choice($.named_reference, $.disregarded, $.constraint_term)),
       $.as_keyword,
-      field('alias', $.identifier),
+      field('alias', $._word),
     ),
 
     constraint_term: $ => $.function_application,
@@ -575,8 +618,16 @@ module.exports = grammar({
     // Anonymous tables
     // =====================================================================
 
-    anon_body: $ => seq(
-      optional(seq(field('header', $.header_row), $.separator)),
+    // A FILL IS WRITTEN SHORT ONLY UNDER A HEADING. Before a heading's
+    // separator `b@2` ends the heading at `b`, so a headless body has no
+    // position where the short fill could stand; the rows of a headed body
+    // are their own production for that reason and no other.
+    anon_body: $ => choice(
+      seq(
+        field('header', $.header_row),
+        $.separator,
+        sep1(';', alias($.headed_row, $.data_row)),
+      ),
       sep1(';', $.data_row),
     ),
 
@@ -587,18 +638,33 @@ module.exports = grammar({
 
     data_row: $ => commaSep1($, $.datum),
 
+    headed_row: $ => commaSep1($, choice($.datum, $.short_fill)),
+
     datum: $ => choice($.domain_expression, $.sparse_fill),
 
     // ONE SHAPE FOR EVERY TABULAR INTERIOR: a fill names the columns it
-    // supplies and the constants it supplies them with, separated the way a
+    // supplies and the values it supplies them with, separated the way a
     // header is separated from its rows. A single-column fill is the one-item
-    // case of that, not a different production.
+    // case of that, not a different production. A value is whatever a
+    // positional cell of the same row may be.
     sparse_fill: $ => seq(
       '_(',
-      commaSep1Field($, 'column', $.identifier),
+      commaSep1Field($, 'column', $._word),
       $.separator,
-      commaSep1Field($, 'value', $.ground),
+      commaSep1Field($, 'value', $.domain_expression),
       ')',
+    ),
+
+    // `name@value` IS `_(name @ value)`: one column, one value.
+    //
+    // TWO REFUSAL WITNESSES, the bare singleton's: the column is read as a
+    // reference so that a qualified name arrives, and as a literal where a
+    // header would read one, each refused with teaching rather than as a
+    // syntax error.
+    short_fill: $ => seq(
+      field('column', choice($.named_reference, $.boolean, $.null)),
+      '@',
+      field('value', $.domain_expression),
     ),
 
     // =====================================================================
@@ -611,7 +677,42 @@ module.exports = grammar({
     // handful of preamble bindings exhausts them. The relex/effrelex split is
     // carried by the BODY, which is where it is decidable; whether an effect
     // CTE may stand in a pure query is a judgment over the built block.
-    let_block: $ => repeat1(choice($.cte, $.cfe, $.effect_cte, $.ddl_annotation)),
+    let_block: $ => repeat1(choice(
+      $.cte,
+      $.cfe,
+      $.constant_rule,
+      alias($.query_fact, $.fact_form),
+      $.ho_fact_form,
+      $.fact_function,
+      $.effect_cte,
+      $.ddl_annotation,
+    )),
+
+    // A FACT ABOVE A DIVIDER IS THE FILE'S FACT, with a heading of column
+    // names. A heading item there is a name and nothing else: the wider
+    // slot row a file's fact heading admits shares its items with a
+    // relation read's arguments, and above a divider the two begin with the
+    // same bytes, so admitting it here forks the parser at every argument
+    // of every statement's first read.
+    query_fact: $ => seq(
+      field('name', $.predicate_identifier),
+      '(',
+      field('body', alias($.query_fact_body, $.fact_body)),
+      ')',
+    ),
+
+    query_fact_body: $ => choice(
+      seq(
+        field('header', alias($.query_fact_header, $.header_row)),
+        $.separator,
+        sep1(';', alias($.headed_fact_row, $.fact_row)),
+      ),
+      sep1(';', $.fact_row),
+    ),
+
+    query_fact_header: $ => commaSep1($, alias($.query_fact_header_item, $.header_item)),
+
+    query_fact_header_item: $ => seq($.named_reference, optional($.sparse_mark)),
 
     cte: $ => choice($.standard_cte, $.label_cte, $.ho_cte, $.sigma_cte),
 
@@ -626,39 +727,44 @@ module.exports = grammar({
     label_cte: $ => prec.dynamic(1, seq(
       field('body', choice($.let_free_relex, $.mutation_source)),
       ':',
-      field('name', $.identifier),
+      field('name', $._word),
       optional($.fixpoint_badge),
     )),
 
+    // A DEFINITION'S BODY IS A WHOLE QUERY, as a rule's is: it may open with
+    // definitions of its own, ended by a divider of its own. A divider ends
+    // the nearest open block, so nesting needs no other mark.
     standard_cte: $ => seq(
       field('name', $.predicate_identifier),
       field('head', choice($.argumentative_heading, $.glob_heading)),
-      ':',
-      field('body', $.let_free_relex),
+      $.definition_neck,
+      optional($.doc_slot),
+      field('body', $.relex),
     ),
 
     // The COMMON HIGHER-ORDER EXPRESSION: the consulted `ho_rule`'s heading
-    // with the SHADOW-NECK — a parameterized rule that lives for the query.
+    // on the rule's own neck — a parameterized rule that lives for the query.
     // The heading is the rule's own production, so a formal admitted in a
     // file is admitted here and the badge stands where it stands there; the
-    // body is the query's own text and stays a `let_free_relex` like every
-    // other binding's.
+    // body is the rule's own too, a complete `relex`.
     ho_cte: $ => seq(
       field('name', $.predicate_identifier),
       field('head', $.ho_heading),
-      ':',
-      field('body', $.let_free_relex),
+      $.definition_neck,
+      optional($.doc_slot),
+      field('body', $.relex),
     ),
 
     // The COMMON SIGMA EXPRESSION: the consulted sigma rule's truth head
-    // with the SHADOW-NECK. Its body is truth-only, so ordinary sigma
+    // and neck. Its body is truth-only, so ordinary sigma
     // argument binding and polarity remain the only observation road.
     sigma_cte: $ => seq(
       field('name', $.predicate_identifier),
       '(',
-      commaSep1($, $.identifier),
+      commaSep1($, choice($._word, $.literal_param)),
       ')',
-      ':',
+      $.definition_neck,
+      optional($.doc_slot),
       field('body', $.sigma_body),
     ),
 
@@ -678,10 +784,10 @@ module.exports = grammar({
     ),
 
     // A ground term SUPPLIES a constant — SUPPLY IS ELABORATION; one law for
-    // the ':' and ':-' necks.
+    // a consulted rule and a query's definition.
     head_term: $ => seq(
-      choice($.identifier, $.ground),
-      optional(seq($.as_keyword, field('alias', $.identifier))),
+      choice($._word, $.ground),
+      optional(seq($.as_keyword, field('alias', $._word))),
     ),
 
     glob_heading: $ => seq(
@@ -707,12 +813,13 @@ module.exports = grammar({
     // One list: a query-scoped function. Two: HO-CFE — the first list holds
     // the curried (function-valued) params.
     cfe: $ => seq(
-      field('name', $.identifier),
+      field('name', $._word),
       ':(',
       optional(field('first_params', $.cfe_params)),
       ')',
       optional(seq('(', optional(field('second_params', $.cfe_params)), ')')),
-      ':',
+      $.definition_neck,
+      optional($.doc_slot),
       field('body', $.domain_expression),
     ),
 
@@ -721,10 +828,23 @@ module.exports = grammar({
     // A scalar parameter may carry a guard exactly as a consulted value-
     // function parameter does; repeated same-name heads form one ordered
     // clause family at the block that admits them.
-    cfe_param: $ => choice($.context_marker, $.callable_param, $.guarded_param, $.plain_param),
+    cfe_param: $ => choice(
+      $.context_marker,
+      $.callable_param,
+      $.guarded_param,
+      $.literal_param,
+      $.plain_param,
+    ),
 
-    callable_param: $ => seq(field('name', $.identifier), ':(', ')'),
-    plain_param: $ => $.identifier,
+    // A LITERAL IN A VALUE OR TRUTH HEAD IS ITS GUARD: `f:(7)` is
+    // `f:(n | n = 7)` with no name to read back. `null`, `true` and `false`
+    // derive here and as a name; the name carries the negative dynamic
+    // precedence, so the literal is the reading and backticks spell the name.
+    // A literal takes no guard of its own — a guard needs a name to test.
+    literal_param: $ => $.literal,
+
+    callable_param: $ => seq(field('name', $._word), ':(', ')'),
+    plain_param: $ => $._word,
 
     // CCAFE — the context-capturing CFE: '..' captures enclosing-row columns,
     // implicit or declared. The brace group is its own production because
@@ -733,7 +853,7 @@ module.exports = grammar({
     // apart.
     context_marker: $ => seq('..', optional($.context_capture)),
 
-    context_capture: $ => seq('{', optional(commaSep1($, $.identifier)), '}'),
+    context_capture: $ => seq('{', optional(commaSep1($, $._word)), '}'),
 
     // =====================================================================
     // Destructure patterns — a static heading witness
@@ -761,10 +881,10 @@ module.exports = grammar({
       $.disregarded,
     ),
 
-    binder: $ => $.identifier,
+    binder: $ => $._word,
 
     // Rename; nested structure kept as-is, not iterated.
-    keyed_binding: $ => seq($.key, field('name', $.identifier)),
+    keyed_binding: $ => seq($.key, field('name', $._word)),
 
     // "k": {…} nests; "k": ~> {…} iterates.
     nested_pattern: $ => seq($.key, choice($.tree_pattern, $.iteration)),
@@ -783,7 +903,7 @@ module.exports = grammar({
     // flattened spelling; `as` renames.
     path_binding: $ => seq(
       $.path,
-      optional(seq($.as_keyword, field('alias', $.identifier))),
+      optional(seq($.as_keyword, field('alias', $._word))),
     ),
 
     // KEYS become column values; `country: ~> _` binds keys and disregards
@@ -819,7 +939,7 @@ module.exports = grammar({
       // by position and then read into, which is what a record member's path
       // binding does one level down.
       optional(field('reach', $.path)),
-      optional(seq($.as_keyword, field('alias', $.identifier))),
+      optional(seq($.as_keyword, field('alias', $._word))),
     ),
 
     // =====================================================================
@@ -923,7 +1043,13 @@ module.exports = grammar({
 
     effect_identifier: $ => seq($.predicate_identifier, $.effect_marker),
 
-    effrelex: $ => seq(optional(field('let_block', $.let_block)), field('chain', $.effect_chain)),
+    effrelex: $ => seq(
+      optional(choice(
+        field('let_block', alias($.ddl_block, $.let_block)),
+        seq(field('let_block', $.let_block), $.let_divider),
+      )),
+      field('chain', $.effect_chain),
+    ),
 
     // Every effect chain contains at least one effect call with no counting
     // rule needed: the first alternative IS one, and the pipe and connective
@@ -942,10 +1068,15 @@ module.exports = grammar({
       // one's let block.
       prec.left(1, seq($.effect_chain, $.annotation)),
       // Substitution, not combination: the piped source becomes the call's
-      // first parameter. dml_form appears ONLY here — a mutation source exists
+      // first parameter. A mutation source appears ONLY here — it exists
       // solely to be fed to its terminal, never to be joined.
+      //
+      // A SOURCE IS A CHAIN, NEVER A QUERY: it opens with no definitions of
+      // its own. A source that could would let a second divider stand inside
+      // a statement, in a place that names no block, and the definitions
+      // above it would belong to nothing a reader can point at.
       seq(
-        field('source', choice($.let_free_relex, $.dml_form, $.effect_chain)),
+        field('source', choice($.let_free_relex, $.mutation_source, $.effect_chain)),
         $.pipe_operator,
         field('terminal', $.post_pipe_effrelex),
       ),
@@ -1024,10 +1155,6 @@ module.exports = grammar({
       ')',
     ),
 
-    dml_form: $ => choice($.insert_source, $.mutation_source),
-
-    insert_source: $ => $.relex,
-
     // ONE production — the consuming terminal (update!/delete!) classifies; a
     // per-terminal pair would be byte-identical definitions.
     // An annotation stands at any CONTINUATION ANCHOR, and a mutation source
@@ -1052,18 +1179,18 @@ module.exports = grammar({
     effect_label_cte: $ => prec.dynamic(1, seq(
       field('body', choice($.let_free_relex, $.effect_chain)),
       ':',
-      field('name', $.identifier),
+      field('name', $._word),
       $.effect_marker,
     )),
 
     effect_standard_cte: $ => seq(
       field('head', choice($.effect_argumentative_head, $.effect_glob_head)),
-      ':',
-      field('body', choice($.let_free_relex, $.effect_chain)),
+      $.definition_neck,
+      field('body', choice($.relex, $.effrelex)),
     ),
 
     // The effect mirror of `ho_cte`: the consulted `effect_rule`'s head with
-    // the SHADOW-NECK. Its head is a glob, as every effect rule's is.
+    // the rule's own neck. Its head is a glob, as every effect rule's is.
     effect_ho_cte: $ => seq(
       field('name', $.effect_identifier),
       '(',
@@ -1072,8 +1199,8 @@ module.exports = grammar({
       '(',
       $.glob,
       ')',
-      ':',
-      field('body', choice($.let_free_relex, $.effect_chain)),
+      $.definition_neck,
+      field('body', choice($.relex, $.effrelex)),
     ),
 
     effect_argumentative_head: $ => seq(
@@ -1134,7 +1261,7 @@ module.exports = grammar({
     // The NULLARY function rule, paren-less; the citation `:pi` is its
     // consumer.
     constant_rule: $ => seq(
-      field('name', $.identifier),
+      field('name', $._word),
       $.definition_neck,
       optional($.doc_slot),
       field('body', $.domain_expression),
@@ -1146,7 +1273,7 @@ module.exports = grammar({
     sigma_rule: $ => seq(
       field('name', $.predicate_identifier),
       '(',
-      commaSep1($, $.identifier),
+      commaSep1($, choice($._word, $.literal_param)),
       ')',
       $.definition_neck,
       optional($.doc_slot),
@@ -1195,14 +1322,14 @@ module.exports = grammar({
     // enclosing rule, so they have their own productions instead of reusing
     // `ho_param` recursively.
     rule_param: $ => seq(
-      field('name', $.identifier),
+      field('name', $._word),
       '(',
       '...',
       optional($.comma_sigil),
       commaSep1($, $.rule_mode_param),
       ')',
       '(',
-      field('head', choice(commaSep1($, $.identifier), $.glob)),
+      field('head', choice(commaSep1($, $._word), $.glob)),
       ')',
     ),
 
@@ -1212,12 +1339,12 @@ module.exports = grammar({
       $.scalar_param,
     ),
 
-    open_relation_param: $ => seq(field('name', $.identifier), '(', $.glob, ')'),
+    open_relation_param: $ => seq(field('name', $._word), '(', $.glob, ')'),
     declared_relation_param: $ => seq(
-      field('name', $.identifier),
-      '(', commaSep1($, $.identifier), ')',
+      field('name', $._word),
+      '(', commaSep1($, $._word), ')',
     ),
-    scalar_param: $ => $.identifier,
+    scalar_param: $ => $._word,
 
     // THE PARAMETER LIST MAY BE EMPTY: `pi:() :- 3.14159` and the paren-less
     // `pi :- 3.14159` define one zero-argument value function (top-grammar.md FN.28), and
@@ -1240,10 +1367,11 @@ module.exports = grammar({
       $.context_marker,
       $.callable_param,
       $.guarded_param,
+      $.literal_param,
       $.plain_param,
     ),
 
-    guarded_param: $ => seq(field('name', $.identifier), $.guard),
+    guarded_param: $ => seq(field('name', $._word), $.guard),
 
     // A CLAUSE BODY IS A COMPLETE EXPRESSION OF ITS CATEGORY. The relational
     // rule's body is a `relex` — a let block and the chain it feeds — and the
@@ -1286,9 +1414,9 @@ module.exports = grammar({
     fact_function: $ => seq(
       field('name', $.predicate_identifier),
       '(',
-      commaSep1Field($, 'inputs', $.identifier),
+      commaSep1Field($, 'inputs', $._word),
       $.arrow,
-      commaSep1Field($, 'outputs', $.identifier),
+      commaSep1Field($, 'outputs', $._word),
       $.separator,
       sep1(';', $.fact_arm),
       optional(seq(';', $.fact_default)),
@@ -1320,24 +1448,47 @@ module.exports = grammar({
     // ONCE, at definition, into an ordinary ground relational clause body.
     // header_row and separator are anon_body's: ONE shape for every tabular
     // interior.
-    fact_body: $ => seq(
-      optional(seq(field('header', $.header_row), $.separator)),
+    fact_body: $ => choice(
+      seq(
+        field('header', $.header_row),
+        $.separator,
+        sep1(';', alias($.headed_fact_row, $.fact_row)),
+      ),
       sep1(';', $.fact_row),
     ),
 
     fact_row: $ => commaSep1($, $.fact_datum),
 
+    headed_fact_row: $ => commaSep1($, choice(
+      $.fact_datum,
+      alias($.fact_short_fill, $.short_fill),
+    )),
+
+    fact_short_fill: $ => seq(
+      field('column', choice($.named_reference, $.boolean, $.null)),
+      '@',
+      field('value', $.ground),
+    ),
+
+    fact_fill: $ => seq(
+      '_(',
+      commaSep1Field($, 'column', $._word),
+      $.separator,
+      commaSep1Field($, 'value', $.ground),
+      ')',
+    ),
+
     // 'as': a heading offer. A SPARSE FILL IS A DATUM WHEREVER A HEADER MAY
     // DECLARE ONE SPARSE: `fact_body` reuses `header_row`, so a fact declares
     // sparse columns exactly as an anonymous table does, and the same fill
-    // supplies them. The fill's values are `ground`, so admitting it here
-    // leaves every fact datum a constant.
+    // supplies them. A fact's fill takes `ground` values where a table's
+    // takes any cell, so admitting it here leaves every fact datum a constant.
     fact_datum: $ => choice(
       seq(
         $.ground,
-        optional(seq($.as_keyword, field('alias', $.identifier))),
+        optional(seq($.as_keyword, field('alias', $._word))),
       ),
-      $.sparse_fill,
+      alias($.fact_fill, $.sparse_fill),
     ),
 
     // The doc slot after a definition neck.
@@ -1444,7 +1595,7 @@ module.exports = grammar({
     ),
 
     rename_source: $ => choice($.reference, $.regex, $.glob),
-    name_target: $ => choice($.identifier, $.as_name_template),
+    name_target: $ => choice($._word, $.as_name_template),
 
     embed: $ => seq('+(', commaSep1($, $.out_item), ')'),
 
@@ -1544,7 +1695,12 @@ module.exports = grammar({
 
     // ONE spelling; rename versus baptism is a classification by operand kind,
     // not two syntaxes.
-    naming: $ => seq($.as_keyword, field('name', $.identifier)),
+    // AN `as` BELONGS TO THE NEAREST VALUE THAT CAN TAKE IT. After a
+    // singleton reduction's item the same words also derive as a stage name
+    // on the chain; both readings parse the whole statement, so the item's
+    // name is ranked above it. Unranked, the survivor is whichever branch the
+    // parser happens to keep, and an extra before `~>` changes that.
+    naming: $ => prec.dynamic(1, seq($.as_keyword, field('name', $._word))),
 
     selector: $ => commaSep1($, $.selector_item),
     selector_item: $ => choice($.reference, $.spread),
@@ -1618,7 +1774,7 @@ module.exports = grammar({
 
     // `as f` on a stage names its output and removes it from `_`'s deictic
     // domain.
-    stage_name: $ => seq($.as_keyword, field('name', $.identifier)),
+    stage_name: $ => seq($.as_keyword, field('name', $._word)),
 
     // `as f(slots)` — THE ARGUMENTATIVE STAGE: names the occurrence standing
     // here and applies a total slot row to it in one act. The row is the
@@ -1626,7 +1782,7 @@ module.exports = grammar({
     // exactly the occurrence plain `as f` would name.
     argumentative_stage: $ => seq(
       $.as_keyword,
-      field('name', $.identifier),
+      field('name', $._word),
       '(',
       field('slots', $.argumentative_form),
       ')',
@@ -1657,18 +1813,25 @@ module.exports = grammar({
         token.immediate('.'),
         field('qualifier', $.qualifier),
         token.immediate('.'),
-        field('name', $.identifier),
+        field('name', $._word),
       ),
       seq(
-        optional(seq(field('qualifier', $.qualifier), token.immediate('.'))),
-        field('name', $.identifier),
+        field('qualifier', $.qualifier),
+        token.immediate('.'),
+        field('name', $._word),
       ),
+      // A LITERAL WORD ALONE IS THE LITERAL. `null`, `true` and `false`
+      // name a column only behind a qualifier, so an unqualified reference
+      // never offers that reading. Offering it and letting precedence
+      // discard it costs a parse version at every such cell, and a call
+      // whose first row holds one runs out of versions and loses the row.
+      field('name', $.identifier),
     ),
 
     // The deictic `_` names a RELATION — the unnamed stage — and disregards
     // nothing. Position distinguishes it from the anaphor.
     qualifier: $ => choice($.qualifier_name, $.deictic_stage),
-    qualifier_name: $ => $.identifier,
+    qualifier_name: $ => $._word,
 
     // Authored-only: resolution answers a position; nothing survives.
     //
@@ -1857,7 +2020,7 @@ module.exports = grammar({
     citation: $ => seq(
       optional(field('namespace', $.namespace_qual)),
       ':',
-      field('name', $.identifier),
+      field('name', $._word),
     ),
 
     // `<~` is one glyph, two carriers: the group delegate and this window
@@ -2042,7 +2205,7 @@ module.exports = grammar({
     field_select: $ => seq(
       field('call', $.standard_application),
       token.immediate('.'),
-      field('column', $.identifier),
+      field('column', $._word),
     ),
 
     // CARDINALITY IS AUTHORED, DEGREE IS JUDGED: a relation enters value
@@ -2122,16 +2285,25 @@ module.exports = grammar({
     enclyph_like: $ => choice($.record, $.tuple),
 
     // THE one accessor — exactly ONE path, a scalar reach. No path variables,
-    // no raw "$…" strings, no bracket variant.
-    json_access: $ => seq($.named_reference, $.json_accessor),
+    // no raw "$…" strings, no bracket variant, no braces: a brace is a shape
+    // (built, or matched by a pattern) and a dot goes in.
+    json_access: $ => seq(choice($.named_reference, $.parameter_reference), $.json_accessor),
 
-    json_accessor: $ => seq(':{', $.path, '}'),
+    // THE PATH ENDS WHERE ITS DOTS STOP TOUCHING. Nothing closes an accessor
+    // path, so each further step's dot is glued to the key before it:
+    // `card:.from.city` is one path, and in `card:.n .items(*)` the path is
+    // `.n` and the spaced dot begins something else.
+    json_accessor: $ => seq(
+      token.immediate(':.'),
+      $.path_key,
+      repeat(seq(token.immediate('.'), $.path_key)),
+    ),
 
     path: $ => repeat1(seq('.', $.path_key)),
 
     // "quoted" keys reach special characters.
     path_key: $ => choice($.path_name, $.string, $.number),
-    path_name: $ => $.identifier,
+    path_name: $ => $._word,
 
     // THE CROSSING — truth read as a value. It stands wherever a value
     // stands; the stratum that admits it says which truth forms may stand
@@ -2148,7 +2320,7 @@ module.exports = grammar({
       ')',
     ),
 
-    lambda_binder: $ => seq('|', $.identifier, '|'),
+    lambda_binder: $ => seq('|', $._word, '|'),
 
     // =====================================================================
     // Compound constructs
@@ -2471,12 +2643,12 @@ module.exports = grammar({
     // spelled from a table-level row.
     primary_key_sigil: $ => seq(
       $.double_percent_sigil,
-      optional(seq('(', commaSep1($, $.identifier), ')')),
+      optional(seq('(', commaSep1($, $._word), ')')),
     ),
 
     unique_key_sigil: $ => seq(
       $.percent_sigil,
-      optional(seq('(', commaSep1($, $.identifier), ')')),
+      optional(seq('(', commaSep1($, $._word), ')')),
     ),
 
     ...tokens,

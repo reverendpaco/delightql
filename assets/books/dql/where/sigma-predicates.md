@@ -60,11 +60,11 @@ from track
 ```
 
 To match a value against several patterns at once, `like_any` takes the value,
-then `&`, then the patterns as rows. Under `+` it keeps the rows whose value
+then the patterns as rows in a block. Under `+` it keeps the rows whose value
 matches at least one pattern; under `\+`, the rows whose value matches none:
 
 ```delightql
-customer(*), \+like_any(email & "%.com"; "%.org")(*)
+customer(*), \+like_any(email){"%.com"; "%.org"}(*)
 ```
 
 It is equivalent to:

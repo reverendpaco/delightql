@@ -16,10 +16,11 @@ at_least(n, T(*))(*) :- T(*) ~> count:(*) as c, c >= $.n |> exists(*)
 // its copies, that the other lacks. It answers as the existence views do.
 // No row order is read: a collected bag has no element order to compare.
 same_bag(E(*), T(*))(*) :-
-  actual(*) : T(*) |> ([*] as tuple_value) |> %(tuple_value ~> count:(*) as copies)
-  expected(*) : E(*) |> ([*] as tuple_value) |> %(tuple_value ~> count:(*) as copies)
-  surplus(*) : actual(*) - expected(*)
-  shortfall(*) : expected(*) - actual(*)
+  actual(*) :- T(*) |> ([*] as tuple_value) |> %(tuple_value ~> count:(*) as copies)
+  expected(*) :- E(*) |> ([*] as tuple_value) |> %(tuple_value ~> count:(*) as copies)
+  surplus(*) :- actual(*) - expected(*)
+  shortfall(*) :- expected(*) - actual(*)
+  =====
   surplus(\+) as over, over.met = 1, shortfall(\+) as under, under.met = 1
   |> (over.met as met)
 

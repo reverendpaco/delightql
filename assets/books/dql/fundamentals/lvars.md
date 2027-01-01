@@ -130,7 +130,7 @@ Without the `i.` prefix, no unification occurs -- the anonymous table's `billing
 
 Anonymous tables can use lvars as data values, not just in headers.
 
-**Constraint:** An lvar cannot appear both in a header and in the data rows of the same anonymous table.
+In a membership test, `+_( … )`, a header's own name in a data row means any value: `+_(country, state @ "Canada", state)` asks only that the country is Canada.
 
 ### Inverted IN Pattern {.dqlh}
 ```delightql

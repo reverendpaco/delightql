@@ -73,7 +73,7 @@ pub enum Semantic {
     #[error("Validation error: {message}")]
     Cast { message: String },
 
-    /// Pathing ('col:{.field}', 'col:[0]') reaches into a value; narrowing
+    /// Pathing ('col:.field', 'col:[0]') reaches into a value; narrowing
     /// ('|> .col{.field}') iterates one. A column declared as a plain scalar
     /// (INTEGER, REAL, BOOLEAN, dates) has no insides to reach into and no
     /// rows to iterate — aiming these tools at it is refused at compile
@@ -232,9 +232,9 @@ pub enum Semantic {
     #[error("Validation error: {message}")]
     InchoateLatentName { message: String },
 
-    /// The interior family covers relation-valued columns: drills, narrows,
-    /// and interior-scoped operations.
-    #[family("interior", summary = "An interior (nested) relation was misused.")]
+    /// The interior family covers a query continued inside a relation's
+    /// parentheses: what its correlation with the row outside can carry.
+    #[family("interior", summary = "An interior relation was misused.")]
     #[error(transparent)]
     Interior(Interior),
 

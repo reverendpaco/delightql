@@ -129,6 +129,12 @@ pub enum Ho {
     #[error("Validation error: {message}")]
     IncompleteApplication { message: String },
 
+    /// `%` decorates a bag argument of a function. A value in a parameter
+    /// row is one value per caller row and has no bag to dedupe.
+    #[leaf("distinct_actual", class = Syntax, summary = "A parameter-row value carried the distinct mark.")]
+    #[error("Validation error: {message}")]
+    DistinctActual { message: String },
+
     /// A piped relation lands at the call's first formal parameter, or at
     /// the one place an explicit `@` marks. It never searches for a table
     /// parameter elsewhere and never displaces a supplied argument. When the
@@ -165,9 +171,9 @@ pub enum Ho {
     #[error("Validation error: {message}")]
     RelationalArgument { message: String },
 
-    /// A lifted call (`f(rows & …)`) crossed the boundary of the group it
-    /// may lift within.
-    #[leaf("lifted_boundary", class = Syntax, summary = "A lift crossed its group boundary.")]
+    /// A bare row standing at a table parameter that plain-value parameters
+    /// follow: where the row ends is unstated, and it is written as a table.
+    #[leaf("lifted_boundary", class = Syntax, summary = "A bare row stood before plain-value parameters.")]
     #[error("Validation error: {message}")]
     LiftedBoundary { message: String },
 

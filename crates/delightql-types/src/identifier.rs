@@ -2,12 +2,12 @@
 // Copyright 2026 Daniel Eklund
 //! SQL Identifier newtype with case-insensitive semantics.
 //!
-//! SQL identifiers (column names, table names, schema names) are case-insensitive
-//! unless quoted (stropped). This newtype preserves the original case for display
-//! and SQL generation, but provides case-folding `PartialEq`, `Eq`, `Hash`, and
-//! `Ord` for UNstropped identifiers, and case-sensitive comparison for stropped
-//! ones. The stroppedness bit is what lets the type honor both regimes; the raw
-//! text (spelling) is always preserved verbatim for the generator to re-quote.
+//! Case never distinguishes two names (ASCII case; nothing outside ASCII
+//! folds). This newtype preserves the original spelling for display and SQL
+//! generation, and provides case-folding `PartialEq`, `Eq`, `Hash`, and `Ord`
+//! for every identifier, stropped or not. The stroppedness bit says the name
+//! was written in backticks, which the generator re-quotes; it takes no part
+//! in comparison.
 
 use serde::de::{self, Deserializer, Visitor};
 use serde::ser::Serializer;
@@ -19,8 +19,7 @@ use std::ops::Deref;
 /// A SQL identifier that compares by canonical form.
 ///
 /// Preserves the original case (for display, error messages, SQL generation)
-/// while providing case-insensitive equality/hashing/ordering when unstropped
-/// and case-sensitive when stropped.
+/// while providing case-insensitive equality/hashing/ordering.
 #[derive(Clone, Debug)]
 pub struct SqlIdentifier {
     text: String,
@@ -36,7 +35,7 @@ impl SqlIdentifier {
         }
     }
 
-    /// Create a stropped (quoted) SqlIdentifier: case-sensitive semantics.
+    /// Create a stropped (quoted) SqlIdentifier.
     pub fn stropped(s: impl Into<String>) -> Self {
         SqlIdentifier {
             text: s.into(),
@@ -44,7 +43,7 @@ impl SqlIdentifier {
         }
     }
 
-    /// Whether this identifier was stropped (quoted) and thus compares case-sensitively.
+    /// Whether this identifier was stropped (quoted).
     pub fn is_stropped(&self) -> bool {
         self.stropped
     }
@@ -59,10 +58,8 @@ impl SqlIdentifier {
         self.text
     }
 
-    /// Identifier equality between raw spellings, both treated as
-    /// UNSTROPPED (they fold). A call here marks a site whose operands are
-    /// not `SqlIdentifier`s and therefore carry no stropping bit — the
-    /// comparison cannot honour one it was never given.
+    /// Identifier equality between raw spellings: they fold, as every
+    /// identifier does.
     pub fn str_eq(a: &str, b: &str) -> bool {
         a.eq_ignore_ascii_case(b)
     }
@@ -84,14 +81,12 @@ impl SqlIdentifier {
             .expect("ASCII folding of UTF-8 text is UTF-8")
     }
 
-    /// The canonical bytes used for equality/hash/ordering: ASCII-folded iff
-    /// unstropped, verbatim iff stropped. The single source of truth so that
-    /// Eq, Hash, and Ord cannot disagree.
+    /// The canonical bytes used for equality/hash/ordering: ASCII-folded,
+    /// stropped or not. CASE NEVER DISTINGUISHES TWO NAMES; a strop admits
+    /// characters a bare name cannot hold and says nothing about case. The
+    /// single source of truth so that Eq, Hash, and Ord cannot disagree.
     fn canonical_bytes(&self) -> impl Iterator<Item = u8> + '_ {
-        let fold = !self.stropped;
-        self.text
-            .bytes()
-            .map(move |b| if fold { b.to_ascii_lowercase() } else { b })
+        self.text.bytes().map(|b| b.to_ascii_lowercase())
     }
 }
 
@@ -125,9 +120,8 @@ impl Ord for SqlIdentifier {
     }
 }
 
-// Cross-type equality: the `str`/`String` side is treated as an UNstropped
-// identifier (folds); the SqlIdentifier side uses its own canonical form.
-// These mostly serve comparisons against known-lowercase constants.
+// Cross-type equality: both sides fold. These mostly serve comparisons
+// against known-lowercase constants.
 impl PartialEq<str> for SqlIdentifier {
     fn eq(&self, other: &str) -> bool {
         self.canonical_bytes()
@@ -368,69 +362,36 @@ mod tests {
     // --- Canonical-form matrix ---
 
     #[test]
-    fn test_stropped_is_case_sensitive() {
+    fn test_a_strop_does_not_make_case_matter() {
         let a = SqlIdentifier::stropped("Daniel");
-        let b = SqlIdentifier::stropped("daniel");
-        assert_ne!(a, b);
-        assert_eq!(a, SqlIdentifier::stropped("Daniel"));
+        assert_eq!(a, SqlIdentifier::stropped("daniel"));
+        assert_eq!(a, SqlIdentifier::new("daniel"));
+        assert_eq!(SqlIdentifier::new("DANIEL"), a);
+        assert_eq!(a.as_str(), "Daniel");
         assert!(a.is_stropped());
         assert!(!SqlIdentifier::new("Daniel").is_stropped());
     }
 
     #[test]
-    fn test_mixed_stropped_unstropped_equal_when_canonical_matches() {
-        // stropped `daniel` (canonical "daniel") == unstropped DANIEL (folds to "daniel").
-        assert_eq!(
-            SqlIdentifier::stropped("daniel"),
-            SqlIdentifier::new("DANIEL")
-        );
-        assert_eq!(
-            SqlIdentifier::new("DANIEL"),
-            SqlIdentifier::stropped("daniel")
-        );
-    }
-
-    #[test]
-    fn test_mixed_stropped_unstropped_unequal_on_case() {
-        // stropped `Daniel` (canonical "Daniel") != unstropped daniel (folds to "daniel").
-        assert_ne!(
-            SqlIdentifier::stropped("Daniel"),
-            SqlIdentifier::new("daniel")
-        );
-        assert_ne!(
-            SqlIdentifier::new("daniel"),
-            SqlIdentifier::stropped("Daniel")
-        );
-    }
-
-    #[test]
     fn test_hash_and_ord_agree_with_eq_stropped() {
-        let strop_lower = SqlIdentifier::stropped("daniel");
-        let unstrop_upper = SqlIdentifier::new("DANIEL");
-        assert_eq!(strop_lower, unstrop_upper);
-        assert_eq!(strop_lower.cmp(&unstrop_upper), std::cmp::Ordering::Equal);
+        let stropped = SqlIdentifier::stropped("Daniel");
+        let bare = SqlIdentifier::new("DANIEL");
+        assert_eq!(stropped.cmp(&bare), std::cmp::Ordering::Equal);
 
-        // Equal canonical => equal hash => found in a set/map keyed either way.
         let mut set = HashSet::new();
-        set.insert(strop_lower.clone());
-        assert!(set.contains(&unstrop_upper));
+        set.insert(stropped.clone());
+        assert!(set.contains(&bare));
 
         let mut map = HashMap::new();
         map.insert(SqlIdentifier::stropped("daniel"), 7);
-        assert_eq!(map.get(&SqlIdentifier::new("DANIEL")), Some(&7));
-
-        // Case-sensitive stropped keys stay distinct.
         map.insert(SqlIdentifier::stropped("Daniel"), 9);
-        assert_eq!(map.get(&SqlIdentifier::stropped("Daniel")), Some(&9));
-        assert_eq!(map.get(&SqlIdentifier::stropped("daniel")), Some(&7));
+        assert_eq!(map.len(), 1);
+        assert_eq!(map.get(&SqlIdentifier::new("DANIEL")), Some(&9));
     }
 
     #[test]
-    fn test_ord_stropped_sensitive() {
-        // 'D' (0x44) < 'd' (0x64) as raw bytes; stropped comparison is verbatim.
-        let big = SqlIdentifier::stropped("Daniel");
-        let small = SqlIdentifier::stropped("daniel");
-        assert!(big < small);
+    fn test_only_ascii_case_folds() {
+        assert_ne!(SqlIdentifier::stropped("É"), SqlIdentifier::stropped("é"));
     }
 
     // --- Serde (string format preserved) ---

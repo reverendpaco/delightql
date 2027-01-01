@@ -55,7 +55,7 @@ fn several_rule_valued_formals_share_one_row() {
 /// so the same row is admitted there.
 #[test]
 fn the_query_scoped_neck_takes_the_same_row() {
-    let tree = admits("local(I(*), P(... T(*))(*), label)(*) : I(*) |> P(*)  local(users(*), gtzero(*), \"x\")(*)");
+    let tree = admits("local(I(*), P(... T(*))(*), label)(*) :- I(*) |> P(*) =====  local(users(*), gtzero(*), \"x\")(*)");
     assert_eq!(count::<RuleParam>(&tree), 1);
     assert_eq!(count::<HoCte>(&tree), 1);
 }

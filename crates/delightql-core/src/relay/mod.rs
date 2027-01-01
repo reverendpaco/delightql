@@ -561,10 +561,15 @@ impl<'a, T: Transport> RelayParty<'a, T> {
         let tree = match pipeline::parse::submission_attributed(dql, registry.limits().nesting()) {
             Ok(tree) => tree,
             Err(refusal) => {
-                if let Some(count) = query_count_if_a_sequence(&refusal.tree) {
-                    if count > 1 {
+                if let Some(queries) = queries_if_a_sequence(&refusal.tree) {
+                    if queries.len() > 1 {
+                        let texts: Vec<&str> = queries.iter().map(String::as_str).collect();
                         return Err(GoalRefusal::Reported(error_term(
-                            &crate::diagnostic::Parse::MultiQuery { count }.into(),
+                            &crate::diagnostic::Parse::MultiQuery {
+                                count: queries.len(),
+                                advice: pipeline::parse::divider_advice(&texts),
+                            }
+                            .into(),
                         )));
                     }
                 }
@@ -643,7 +648,7 @@ impl<'a, T: Transport> RelayParty<'a, T> {
         let Some(path) = crate::pipeline::middle::api::run_file(goal) else {
             return Ok(());
         };
-        self.admission.admit("run!", crate::bin_cartridge::ExecutionClass::Effect)?;
+        self.admission.admit("'run!'", crate::bin_cartridge::ExecutionClass::Effect)?;
         self.system.consult_for_run(&path).map(|_| ())
     }
 
@@ -1485,7 +1490,7 @@ fn judge_bytes(expected: &ErrorSelector, identity: &[u8], message: &[u8]) -> (bo
 /// The goal text is what follows the submission's leading goal marker: a host
 /// that wraps what a user typed at a prompt writes ONE marker, in front of
 /// everything typed, so two queries typed together stand behind one marker.
-fn query_count_if_a_sequence(refused: &crate::pipeline::syntax::SyntaxTree) -> Option<usize> {
+fn queries_if_a_sequence(refused: &crate::pipeline::syntax::SyntaxTree) -> Option<Vec<String>> {
     let source = refused.source();
     let goal_text = match refused.entrance() {
         crate::pipeline::syntax::Root::QuerySequence => source,
@@ -1499,5 +1504,10 @@ fn query_count_if_a_sequence(refused: &crate::pipeline::syntax::SyntaxTree) -> O
         }
     };
     let tree = pipeline::parse::query_sequence(goal_text).ok()?;
-    Some(pipeline::parse::query_spans(&tree).len())
+    Some(
+        pipeline::parse::query_spans(&tree)
+            .into_iter()
+            .map(|span| goal_text[span].to_string())
+            .collect(),
+    )
 }

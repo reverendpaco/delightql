@@ -255,7 +255,7 @@ fn f11_authored_ambiguity_control() {
     let tmp = tempfile::tempdir().unwrap();
     let out = run(
         tmp.path(),
-        &["query", "left_rows(*) : _(id @ 1)\nright_rows(*) : _(id @ 1)\nleft_rows(*), right_rows(*), left_rows.id = right_rows.id |> %(id ~> count:(*) as n)"],
+        &["query", "left_rows(*) :- _(id @ 1)\nright_rows(*) :- _(id @ 1)\n=====\nleft_rows(*), right_rows(*), left_rows.id = right_rows.id |> %(id ~> count:(*) as n)"],
         None,
     );
     let stderr = String::from_utf8_lossy(&out.stderr);

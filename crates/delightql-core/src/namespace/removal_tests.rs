@@ -183,18 +183,23 @@ fn unconsult_refuses_naming_only_true_children_and_changes_nothing() {
 }
 
 #[test]
-fn unconsult_takes_a_namespace_whose_only_neighbours_differ_in_case() {
+fn a_namespace_spelled_in_another_case_stands_beneath() {
     let mut world = World::new();
     for ns in ["lib::A", "lib::a::y"] {
         world.consult(ns);
     }
-    world
+    let namespaces = world.created();
+    let refusal = world
         .system
         .unconsult_namespace("lib::A")
-        .expect("nothing stands beneath lib::A");
-    // `lib` and `lib::a` are the structural prefixes the consults created;
-    // removing a child never prunes them.
-    assert_eq!(world.created(), set(["lib", "lib::a", "lib::a::y"]));
+        .expect_err("lib::a::y stands beneath lib::A");
+    assert!(
+        refusal
+            .to_string()
+            .contains("Cannot unconsult 'lib::A' — 'lib::a::y' stands beneath it."),
+        "{refusal}"
+    );
+    assert_eq!(world.created(), namespaces);
 }
 
 #[test]
@@ -202,7 +207,7 @@ fn unmount_refuses_naming_only_true_children_then_comes_down_bottom_up() {
     let mut world = World::new();
     world.mount("lib::A");
     world.consult("lib::A::x");
-    world.consult("lib::a::y");
+    world.consult("lib::b::y");
     world.mount("lib::Ab::d");
     let namespaces = world.created();
 
@@ -229,7 +234,7 @@ fn unmount_refuses_naming_only_true_children_then_comes_down_bottom_up() {
     // `lib` and `lib::Ab` are the structural parents the mounts created.
     assert_eq!(
         world.created(),
-        set(["lib", "lib::a", "lib::a::y", "lib::Ab", "lib::Ab::d"])
+        set(["lib", "lib::b", "lib::b::y", "lib::Ab", "lib::Ab::d"])
     );
 }
 
@@ -323,7 +328,7 @@ fn an_outside_data_borrow_of_a_member_refuses_unconsult_and_changes_nothing() {
 }
 
 #[test]
-fn an_outside_borrower_differing_only_in_case_refuses_and_changes_nothing() {
+fn a_borrower_differing_only_in_case_is_inside_and_stands_beneath() {
     let mut world = World::new();
     world.mount("lib::A");
     world.consult("lib::A::x");
@@ -334,11 +339,9 @@ fn an_outside_borrower_differing_only_in_case_refuses_and_changes_nothing() {
     let refusal = world
         .system
         .unmount_database("lib::A")
-        .expect_err("lib::a::g is outside lib::A and borrows lib::A::x");
+        .expect_err("lib::a::g is beneath lib::A");
     assert!(
-        refusal
-            .to_string()
-            .contains("lib::A::x is borrowed by grounded namespace 'lib::a::g'"),
+        refusal.to_string().contains("'lib::a::g'") && refusal.to_string().contains("beneath it"),
         "{refusal}"
     );
     assert_eq!(world.created(), namespaces);

@@ -155,7 +155,7 @@ fn an_undeclared_text_column_crosses_as_its_bytes() {
             "t.sqlite",
             "-f",
             "raw",
-            r#"_(h ---- "0001FF"; "C3") |> (unhex:(h) ++ "" as t)"#,
+            r#"_(h @ "0001FF"; "C3") |> (unhex:(h) ++ "" as t)"#,
         ],
         "",
     );
@@ -198,7 +198,7 @@ fn the_session_answers_after_reading_text_that_is_not_utf8() {
     let (ok, raw, stderr) = dql(
         dir.path(),
         &["--db", "t.sqlite", "--sequential", "-f", "raw"],
-        "tt(*)\n\ndeep(*)\n\n_(x ---- 7)\n",
+        "tt(*)\n\ndeep(*)\n\n_(x @ 7)\n",
     );
     assert!(ok, "{stderr}");
     assert_eq!(raw, b"7");

@@ -16,8 +16,13 @@ module.exports = $ => [
   [$.fact_form, $.fact_function, $.fo_rule, $.ho_fact_form, $.ho_rule, $.relation_name, $.sigma_rule],
   // A query-scoped binding's head and a relation read share the bare name;
   // the group after it — heading, or parameter group — tells them apart.
-  [$.relation_name, $.standard_cte, $.ho_cte, $.sigma_cte],
+  // A query-scoped fact function has no neck: the `->` inside its group is
+  // what tells it from the read.
+  [$.relation_name, $.standard_cte, $.ho_cte, $.sigma_cte, $.fact_function, $.query_fact, $.ho_fact_form],
   [$.standard_cte, $.sigma_cte],
+  // `f(a, …` — a sigma parameter, a head term and a fact function's input
+  // share the bare name; the `->` or the neck after the group decides.
+  [$.sigma_cte, $.head_term, $.scalar_param, $.fact_function],
   [$.rule_param, $.declared_relation_param, $.open_relation_param, $.predicate_identifier],
   [$.callee, $.relation_name],
   [$.mutation_source],
@@ -26,9 +31,14 @@ module.exports = $ => [
   [$.effect_chain, $.relex],
   [$.let_free_relex],
   [$.let_block],
-  // A definition's body may open with a let block, and a `(~~ddl …~~)` stands
+  // A block of DDL annotations alone takes no divider; with a definition
+  // among them it is a let block and takes one. The divider, or its absence,
+  // decides.
+  [$.ddl_block, $.let_block],
+  [$.ddl_block],
+  // A definition's body may open with a preamble, and a `(~~ddl …~~)` stands
   // in both the doc slot and the preamble; the token after it decides which.
-  [$.definition_annotation, $.let_block],
+  [$.ddl_block, $.let_block, $.definition_annotation],
   [$.doc_slot],
   [$.binary_connective, $.comma_continuation],
   [$.binary_connective, $.corresponding_union_continuation],
@@ -51,12 +61,6 @@ module.exports = $ => [
   // opening an argument list share `_(` and the name after it; the token after
   // THAT one decides.
   [$.named_reference, $.sparse_fill],
-  // `f(a.b)…` — an argument that names a column and a positional slot that
-  // binds one share their whole prefix; the group AFTER them tells them apart.
-  // `+f(|1|)` — an ordinal argument to a sigma application and to an
-  // existence's ho_part share their whole prefix; the group after them tells
-  // them apart.
-  [$.ho_argument_reference, $.domain_expression],
   [$.ho_argument, $.non_infix_application],
   [$.head_term, $.named_reference],
   // `f!(1 as x` — a CTE head naming its supplied constant and a slot the
@@ -85,8 +89,12 @@ module.exports = $ => [
   [$.fact_function, $.sigma_rule],
   [$.fact_function, $.sigma_cte],
   [$.named_out_item],
+  // `p(7) …` — a literal opens a fact, a table's grounded head and a
+  // predicate's head alike; the neck and the body decide.
+  [$.literal_param, $.ground],
   // `~> k:~> {…} as n` — the name belongs to what the reduction publishes,
   // not to the stage the chain is in. Both readings parse; the fork is here.
+  // `naming` carries the dynamic precedence that settles it.
   [$.metadata_group],
   [$.domain_expression, $.operand],
   [$.function_application, $.operand],
@@ -112,10 +120,8 @@ module.exports = $ => [
   [$.witness, $.existence, $.sigma_application],
   [$.constant_rule, $.probe],
   [$.out_value, $.probe],
-  [$.effect_chain, $.effect_standard_cte],
   [$.function_rule, $.probe],
   [$.cfe, $.probe],
-  [$.effect_chain, $.effect_ho_cte],
   // THE CROSSING'S TWO STRATA MEET THE CONNECTIVE TIER. After a complete
   // connective-free truth (`+f(x)`, `x > 1`) the parser does not know
   // whether it is a connective's operand or a crossed value — the left
@@ -147,4 +153,14 @@ module.exports = $ => [
   [$.conjunction_expression, $.disjunction_expression, $.mixed_connective_run],
   [$.disjunction_expression, $.mixed_connective_run, $._comma_conjunction],
   [$.conjunction_expression, $.disjunction_expression, $.mixed_connective_run, $._comma_conjunction],
+  [$.lone_fact, $.relation_name, $.query_fact, $.standard_cte, $.ho_cte, $.sigma_cte, $.ho_fact_form, $.fact_function],
+  [$.lone_fact, $.query_fact],
+  [$.predicate_identifier, $.cfe],
+  [$.predicate_identifier, $.named_reference],
+  [$._literal_word, $.literal],
+  [$.head_term, $.sigma_rule, $.scalar_param, $.fact_function],
+  // `f(a.b …` — a value argument and the first cell of rows that fill the
+  // parentheses share their whole prefix; the `;` or the `)` tells them apart.
+  [$.datum, $.value_argument],
+  [$.head_term, $.ho_param, $.non_infix_application],
 ];

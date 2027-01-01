@@ -303,9 +303,8 @@ impl ToLispy for CompileTimeInteger {
 pub struct ColumnOrdinal {
     /// The position: a number (negative from the end) or a scalar formal.
     pub position: CompileTimeInteger,
-    /// Table qualifier/reference. Held as WRITTEN: a strop is what makes the
-    /// scope name case-sensitive, so a carrier that folded it here would
-    /// search for a scope nobody named.
+    /// Table qualifier/reference. Held as WRITTEN, strop included;
+    /// comparison folds its case.
     pub qualifier: Option<SqlIdentifier>,
     /// Namespace path
     pub namespace_path: NamespacePath,

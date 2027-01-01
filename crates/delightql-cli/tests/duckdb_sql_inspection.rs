@@ -15,7 +15,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-const LITERAL: &str = r#"_(a, b, c, d ---- null, "NULL", "", "x")"#;
+const LITERAL: &str = r#"_(a, b, c, d @ null, "NULL", "", "x")"#;
 
 fn adapters() -> PathBuf {
     let dir = std::env::var_os("DQL_FATBOY_DIR")
@@ -112,9 +112,9 @@ fn sql_inspection_answers_the_duckdb_rendering() {
             source,
         )
     };
-    assert_eq!(sql("_(x ---- 1)"), "SELECT 1 AS x");
+    assert_eq!(sql("_(x @ 1)"), "SELECT 1 AS x");
     assert_eq!(
-        sql("_(x ---- 1) |> ([x, x] as j)"),
+        sql("_(x @ 1) |> ([x, x] as j)"),
         "SELECT JSON_ARRAY(1, 1) AS j"
     );
     assert_eq!(
@@ -124,7 +124,7 @@ fn sql_inspection_answers_the_duckdb_rendering() {
     // The table rendering of the same inspection, with its header.
     assert_eq!(
         answer(
-            dql(tmp.path(), &db, &["--to", "sql", "_(x ---- 1)"], None),
+            dql(tmp.path(), &db, &["--to", "sql", "_(x @ 1)"], None),
             "--to sql (table)"
         ),
         "representation\nSELECT 1 AS x\n"
@@ -190,12 +190,12 @@ fn the_compile_relation_carries_absent_fields_as_null() {
     let db = duckdb_main(tmp.path());
     let relation = |source: &str| {
         let query = format!(
-            "sys::execution.compile(\"sql\", \"{source}\") |> (representation, error, error_message)"
+            "sys::execution.compile(\"sql\", \"{source}\")(*) |> (representation, error, error_message)"
         );
         answer(dql(tmp.path(), &db, &["-f", "json", &query], None), source)
     };
     assert_eq!(
-        relation("_(x ---- 1)"),
+        relation("_(x @ 1)"),
         "[\n  {\"representation\": \"SELECT 1 AS x\", \"error\": null, \"error_message\": null}\n]\n"
     );
     assert_eq!(
@@ -223,8 +223,8 @@ fn results_keep_null_apart_from_its_spelling() {
         run(&["-f", "csv", "probe(*) |> #(id) |> (id, label, missing)"]),
         "id,label,missing\n1,alpha,\n2,beta,7\n3,,\n"
     );
-    let null_beside_text = run(&["-f", "hash", r#"_(a ---- null; "NULL"; "")"#]);
-    let text_beside_text = run(&["-f", "hash", r#"_(a ---- "NULL"; "NULL"; "")"#]);
+    let null_beside_text = run(&["-f", "hash", r#"_(a @ null; "NULL"; "")"#]);
+    let text_beside_text = run(&["-f", "hash", r#"_(a @ "NULL"; "NULL"; "")"#]);
     assert_ne!(null_beside_text, text_beside_text);
 }
 

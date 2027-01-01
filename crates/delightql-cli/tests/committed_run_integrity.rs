@@ -23,9 +23,9 @@ const INIT: &str = "CREATE TABLE log(t INTEGER);\n\
 
 /// Query-local wrappers: a `;` arm that pipes must be wrapped, since a
 /// continuation after a union applies to the whole union.
-const ONE: &str = "one!(*) : _(t @ 1) |> insert!(log(*))(*)\n";
-const TWO: &str = "two!(*) : _(t @ 2) |> insert!(log(*))(*)\n";
-const THREE: &str = "three!(*) : _(t @ 3) |> insert!(log(*))(*)\n";
+const ONE: &str = "one!(*) :- _(t @ 1) |> insert!(log(*))(*)\n";
+const TWO: &str = "two!(*) :- _(t @ 2) |> insert!(log(*))(*)\n";
+const THREE: &str = "three!(*) :- _(t @ 3) |> insert!(log(*))(*)\n";
 const ABORT: &str = "abort!(\"stop\", _(x @ 1))(*)";
 
 type Rows = Vec<Vec<Option<String>>>;
@@ -150,7 +150,7 @@ fn a_later_abort_leaves_the_committed_run_and_the_session_usable() {
     let (mut session, shipped) = live.session();
     let answer = run(
         &mut *session,
-        &format!("{ONE}one!(*) ; stdout!(_(m @ \"reached\"))(*) ; {ABORT}"),
+        &format!("{ONE}=====\none!(*) ; stdout!(_(m @ \"reached\"))(*) ; {ABORT}"),
     );
     assert_eq!(identity(answer), AUTHORED_ABORT);
     assert_eq!(*shipped.lock().unwrap(), vec![cells(&["reached"])]);
@@ -170,7 +170,7 @@ fn a_comma_run_rolls_back_whole() {
     let (mut session, shipped) = live.session();
     let answer = run(
         &mut *session,
-        &format!("{ONE}one!(*), stdout!(_(m @ \"reached\"))(*), {ABORT}"),
+        &format!("{ONE}=====\none!(*), stdout!(_(m @ \"reached\"))(*), {ABORT}"),
     );
     assert_eq!(identity(answer), AUTHORED_ABORT);
     assert_eq!(*shipped.lock().unwrap(), vec![cells(&["reached"])]);
@@ -186,7 +186,7 @@ fn each_earlier_run_commits_once_and_a_successor_is_skipped() {
     let (mut session, _) = live.session();
     let answer = run(
         &mut *session,
-        &format!("{ONE}{THREE}one!(*) ; one!(*) ; {ABORT} ; three!(*)"),
+        &format!("{ONE}{THREE}=====\none!(*) ; one!(*) ; {ABORT} ; three!(*)"),
     );
     assert_eq!(identity(answer), AUTHORED_ABORT);
     drop(session);
@@ -203,9 +203,9 @@ fn a_comma_run_after_a_semicolon_rolls_back_alone() {
     let answer = run(
         &mut *session,
         &format!(
-            "{ONE}{TWO}{THREE}g1!(*) : one!(*), two!(*)\n\
-             g2!(*) : three!(*), {ABORT}\n\
-             g1!(*) ; g2!(*)"
+            "{ONE}{TWO}{THREE}g1!(*) :- one!(*), two!(*)\n\
+             g2!(*) :- three!(*), {ABORT}\n\
+             =====\ng1!(*) ; g2!(*)"
         ),
     );
     assert_eq!(identity(answer), AUTHORED_ABORT);
@@ -221,7 +221,7 @@ fn a_demanded_wrapper_body_keeps_its_run_boundary() {
     let (mut session, _) = live.session();
     let answer = run(
         &mut *session,
-        &format!("w!(*) : _(t @ 1) |> insert!(log(*))(*) ; {ABORT}\nw!(*)"),
+        &format!("w!(*) :- _(t @ 1) |> insert!(log(*))(*) ; {ABORT}\n=====\nw!(*)"),
     );
     assert_eq!(identity(answer), AUTHORED_ABORT);
     drop(session);
@@ -265,7 +265,7 @@ fn a_later_backend_failure_leaves_the_committed_run() {
     let (mut session, _) = live.session();
     let answer = run(
         &mut *session,
-        &format!("{ONE}bad!(*) : _(t @ 5) |> insert!(uniq(*))(*)\none!(*) ; bad!(*)"),
+        &format!("{ONE}bad!(*) :- _(t @ 5) |> insert!(uniq(*))(*)\n=====\none!(*) ; bad!(*)"),
     );
     assert!(
         identity(answer).starts_with("delightql-error://target/sqlite/constraint"),
@@ -285,8 +285,8 @@ fn a_later_failed_assertion_leaves_the_committed_run() {
     let answer = run(
         &mut *session,
         &format!(
-            "{ONE}none(T(*))(*) : T(*), x = 99\n\
-             one!(*) ; assert!(none(*), \"no 99\", _(x @ 1))(*)"
+            "{ONE}none(T(*))(*) :- T(*), x = 99\n\
+             =====\none!(*) ; assert!(none(*), \"no 99\", _(x @ 1))(*)"
         ),
     );
     assert_eq!(identity(answer), AUTHORED_ABORT);
@@ -310,7 +310,7 @@ fn exit_commits_and_skips_later_runs() {
     let (mut session, _) = live.session();
     run(
         &mut *session,
-        &format!("{ONE}{TWO}one!(*) ; exit!(*) ; two!(*)"),
+        &format!("{ONE}{TWO}=====\none!(*) ; exit!(*) ; two!(*)"),
     )
     .expect("exit! is graceful");
     drop(session);
@@ -327,8 +327,8 @@ fn an_empty_abort_and_a_pure_union_are_ordinary() {
     let receipts = run(
         &mut *session,
         &format!(
-            "{ONE}{TWO}quiet!(*) : _(x @ 1), x = 99 |> abort!(\"empty\")(*)\n\
-             one!(*) ; quiet!(*) ; two!(*)"
+            "{ONE}{TWO}quiet!(*) :- _(x @ 1), x = 99 |> abort!(\"empty\")(*)\n\
+             =====\none!(*) ; quiet!(*) ; two!(*)"
         ),
     )
     .expect("an empty abort input is NO");
@@ -347,7 +347,7 @@ fn an_empty_abort_and_a_pure_union_are_ordinary() {
 fn a_compile_failure_runs_nothing() {
     let mut live = live();
     let (mut session, _) = live.session();
-    let answer = run(&mut *session, &format!("{ONE}one!(*) ; nosuch!(*)"));
+    let answer = run(&mut *session, &format!("{ONE}=====\none!(*) ; nosuch!(*)"));
     assert_eq!(
         identity(answer),
         "delightql-error://semantic/effect/transform/unsupported"
@@ -389,7 +389,7 @@ fn objects_created_by_a_committed_run_are_registered() {
     assert_eq!(read_ints(&live.db, "SELECT k FROM kept"), vec![1]);
 }
 
-const SEVEN: &str = "seven!(*) : _(t @ 7) |> insert!(log(*))(*)\n";
+const SEVEN: &str = "seven!(*) :- _(t @ 7) |> insert!(log(*))(*)\n";
 
 /// A demanded HO rule stages its input as the invocation's own step, so a
 /// body whose first arm marks no step (`returning!`) still opens its `;`
@@ -400,7 +400,7 @@ fn an_invocation_input_does_not_straddle_its_bodys_run_boundary() {
     let (mut session, _) = live.session();
     let answer = run(
         &mut *session,
-        &format!("w!(T(*))(*) : returning!(T(*))(*) ; {ABORT}\nw!(_(a @ 1))(*)"),
+        &format!("w!(T(*))(*) :- returning!(T(*))(*) ; {ABORT}\n=====\nw!(_(a @ 1))(*)"),
     );
     assert_eq!(identity(answer), AUTHORED_ABORT);
     assert_eq!(
@@ -418,9 +418,9 @@ fn a_forwarded_input_keeps_the_inner_bodys_runs() {
     let answer = run(
         &mut *session,
         &format!(
-            "{SEVEN}inner!(U(*))(*) : returning!(U(*))(*) ; seven!(*) ; {ABORT}\n\
-             outer!(T(*))(*) : T(*) |> inner!(*)\n\
-             outer!(_(a @ 1))(*)"
+            "{SEVEN}inner!(U(*))(*) :- returning!(U(*))(*) ; seven!(*) ; {ABORT}\n\
+             outer!(T(*))(*) :- T(*) |> inner!(*)\n\
+             =====\nouter!(_(a @ 1))(*)"
         ),
     );
     assert_eq!(identity(answer), AUTHORED_ABORT);
@@ -437,8 +437,8 @@ fn a_gated_off_invocation_reads_an_empty_input() {
     let rows = run(
         &mut *session,
         &format!(
-            "{SEVEN}w!(T(*))(*) : returning!(T(*))(*) ; seven!(*)\n\
-             _(g @ 1), g = 2, w!(_(a @ 1))(*)"
+            "{SEVEN}w!(T(*))(*) :- returning!(T(*))(*) ; seven!(*)\n\
+             =====\n_(g @ 1), g = 2, w!(_(a @ 1))(*)"
         ),
     )
     .expect("a closed guard answers NO");
@@ -447,8 +447,8 @@ fn a_gated_off_invocation_reads_an_empty_input() {
     assert_eq!(live.log(), Vec::<i64>::new());
 }
 
-const MAKE_AND_WRAP: &str = "make!(*) : _(a @ 1) |> temp_table!(staged(*))(*)\n\
-                             w!(T(*))(*) : returning!(T(*))(*)\n";
+const MAKE_AND_WRAP: &str = "make!(*) :- _(a @ 1) |> temp_table!(staged(*))(*)\n\
+                             w!(T(*))(*) :- returning!(T(*))(*)\n";
 
 /// Whether any cell of `rows` holds `needle`.
 fn holds(rows: &Rows, needle: &str) -> bool {
@@ -467,7 +467,7 @@ fn an_exit_skipped_creation_is_never_read_by_a_later_invocation() {
     let (mut session, _) = live.session();
     let declined = run(
         &mut *session,
-        &format!("{MAKE_AND_WRAP}exit!(*) ; make!(*) ; w!(staged(*))(*)"),
+        &format!("{MAKE_AND_WRAP}=====\nexit!(*) ; make!(*) ; w!(staged(*))(*)"),
     )
     .expect("exit! is graceful");
     assert_eq!(declined, Rows::new());
@@ -477,7 +477,7 @@ fn an_exit_skipped_creation_is_never_read_by_a_later_invocation() {
     );
     let open = run(
         &mut *session,
-        &format!("{MAKE_AND_WRAP}make!(*) ; w!(staged(*))(*)"),
+        &format!("{MAKE_AND_WRAP}=====\nmake!(*) ; w!(staged(*))(*)"),
     )
     .expect("the open demand reads the created table");
     assert_eq!(open.len(), 2, "both receipts: {open:?}");
@@ -496,7 +496,7 @@ fn a_guard_skipped_creation_is_never_read_by_its_invocation() {
     let (mut session, _) = live.session();
     let declined = run(
         &mut *session,
-        &format!("{MAKE_AND_WRAP}_(g @ 1), g = 2, make!(*), w!(staged(*))(*)"),
+        &format!("{MAKE_AND_WRAP}=====\n_(g @ 1), g = 2, make!(*), w!(staged(*))(*)"),
     )
     .expect("a closed guard answers NO");
     assert_eq!(declined, Rows::new());
@@ -506,7 +506,7 @@ fn a_guard_skipped_creation_is_never_read_by_its_invocation() {
     );
     let open = run(
         &mut *session,
-        &format!("{MAKE_AND_WRAP}_(g @ 1), g = 1, make!(*), w!(staged(*))(*)"),
+        &format!("{MAKE_AND_WRAP}=====\n_(g @ 1), g = 1, make!(*), w!(staged(*))(*)"),
     )
     .expect("an open guard reads the created table");
     assert_eq!(open.len(), 1, "{open:?}");
@@ -534,8 +534,8 @@ fn an_invocation_stages_any_source_the_ordinary_read_admits() {
         .expect("typed source");
     let (mut session, _) = live.session();
     run(&mut *session, "refresh!(\"main\")(*)").expect("refresh the catalog");
-    let wrapped = "w!(T(*))(*) : returning!(T(*))(*)\n";
-    let open = run(&mut *session, &format!("{wrapped}w!(typed(*))(*)"))
+    let wrapped = "w!(T(*))(*) :- returning!(T(*))(*)\n";
+    let open = run(&mut *session, &format!("{wrapped}=====\nw!(typed(*))(*)"))
         .expect("the open demand stages the typed source");
     assert_eq!(open.len(), 1, "{open:?}");
     for member in [
@@ -551,7 +551,7 @@ fn an_invocation_stages_any_source_the_ordinary_read_admits() {
     }
     let declined = run(
         &mut *session,
-        &format!("{wrapped}_(g @ 1), g = 2, w!(typed(*))(*)"),
+        &format!("{wrapped}=====\n_(g @ 1), g = 2, w!(typed(*))(*)"),
     )
     .expect("a closed guard answers NO");
     assert_eq!(declined, Rows::new());
@@ -576,8 +576,8 @@ fn the_cli_query_road_keeps_the_committed_run() {
         .args(["query", "--db"])
         .arg(&db)
         .arg(format!(
-            "ins!(*) : _(t @ 1) |> insert!(log(*))(*)\n\
-             ins!(*) ; stdout!(_(m @ \"reached\"))(*) ; {ABORT}"
+            "ins!(*) :- _(t @ 1) |> insert!(log(*))(*)\n\
+             =====\nins!(*) ; stdout!(_(m @ \"reached\"))(*) ; {ABORT}"
         ))
         .output()
         .expect("run dql");

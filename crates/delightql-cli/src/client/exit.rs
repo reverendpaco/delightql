@@ -171,7 +171,7 @@ repl::context.session(*) |> (\"session\" as relation, session_id, mode, started_
     terminal_columns, terminal_rows) : s
 repl::context.argument(*) |> (\"argument\" as relation, ordinal, value) : a
 repl::context.environment(*) |> (\"environment\" as relation, name, is_set, value) : e
-repl::config.`option`(*) |> (\"option\" as relation, name, value, value_kind, default_value, source, changed_at) : o
+repl::config.`option`(*) |> (\"option\" as relation, name, value, value_kind, default_value, source, changed_at) : o\n=====
 s(*) ; a(*) ; e(*) ; o(*)";
 
 const REPLAY_QUERY: &str = "repl::history.input(*) |> (id, kind, input) |> #(id)";

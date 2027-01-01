@@ -27,7 +27,7 @@ customer(*), _( Contact, Channel, channel_number
   |> (customer_id, channel_number, Channel, Contact)
 ```
 
-The anonymous table (lines 1–5) maps each source column set to a row. Joining
+The anonymous table (lines 1-5) maps each source column set to a row. Joining
 it to `customer` with no condition produces one output row per contact channel
 per customer -- three times the original cardinality. The projection (line 6)
 retains only the normalized columns.
@@ -53,7 +53,7 @@ Pivoting is a `GROUP BY` that rotates row-oriented data into columns. The group
 key defines the entity; an attribute column becomes column names; a value
 column fills them.
 
-Given `invoice` totals summed per year and billing country (lines 3–4 of
+Given `invoice` totals summed per year and billing country (lines 3-4 of
 the query below):
 
 | year | billing_country | sales  |
@@ -161,11 +161,45 @@ invoice(*),
 `tpt:#numbering_off()`
 :::::::
 
-Lines 7–8 introduce two pivot column sets. The second uses a format function to
+Lines 7-8 introduce two pivot column sets. The second uses a format function to
 distinguish column names (`USA_invoices`, `Canada_invoices`, etc.). When pivoting
 multiple value columns, the attribute expression after `of` must differ --
 here, `billing_country` versus `:"{billing_country}_invoices"`.
 
+
+### A List Written Once {.dqlh}
+
+The list may be written as facts above the query's `=====` and read by the
+`in` by name:
+
+```delightql
+markets("USA"; "Canada"; "France")
+=====
+invoice(*),
+  billing_country in markets(*)
+  |> %(strftime:("%Y", invoice_date) as year, billing_country
+         ~> round:(sum:(total), 2) as sales)
+  |> %( year ~> sales of billing_country )
+```
+
+The facts are part of the query's text, so the columns are still known before
+any data is read. Only facts written in the same query name columns. A table,
+a rule, and facts defined in another file or an earlier statement do not: the
+`in` filters by them as usual, and the pivot refuses.
+
+A definition may take the list as a table parameter. The rows the call writes
+name the columns:
+
+```delightql
+by_market(Markets(name))(*) :-
+  invoice(*),
+  billing_country in Markets(*)
+  |> %(strftime:("%Y", invoice_date) as year, billing_country
+         ~> round:(sum:(total), 2) as sales)
+  |> %( year ~> sales of billing_country )
+=====
+by_market(){"USA"; "Canada"}(*)
+```
 
 ## Pivot Syntax {.dqlh}
 

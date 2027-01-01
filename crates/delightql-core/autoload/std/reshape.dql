@@ -1,4 +1,4 @@
-`pivot`(T(*), V(v))(*) :-
+`pivot`(V(v), T(*))(*) :-
   (~~docs
     Crosstab pivot, no aggregation.
 
@@ -10,20 +10,20 @@
     Assumes one row per group+pivot pair.
     For duplicates, use pivot_sum, pivot_avg, etc.
 
-    THE PIVOT VALUES CLAIM THE ROW'S TAIL. They arrive as `&`-bounded
-    lifted rows, which are structurally last in an argument row, so the
-    subject cannot also be last and the pipe names its landing with `@`.
+    THE DATA COMES LAST, so a pipe lands it with no `@` and a direct
+    call may write it as a block. The pivot values come first.
 
     Usage:
       data(subject, score, name)
-        |> pivot(@ & "Maths";"Music")(*)
+        |> pivot("Maths";"Music")(*)
 
-      pivot(data(*) & "Maths";"Music")(*)
+      pivot("Maths";"Music"){ data(*) }(*)
+      pivot(_("Maths";"Music"), data(*))(*)
   ~~)
   T(*), |1| in V(*)
     |> %(|3:| ~> |2| of |1|)
 
-pivot_sum(T(*), V(v))(*) :-
+pivot_sum(V(v), T(*))(*) :-
   (~~docs
     Crosstab pivot with SUM aggregation.
     Same column contract as pivot.
@@ -31,7 +31,7 @@ pivot_sum(T(*), V(v))(*) :-
   T(*), |1| in V(*)
     |> %(|3:| ~> sum:(|2|) of |1|)
 
-pivot_avg(T(*), V(v))(*) :-
+pivot_avg(V(v), T(*))(*) :-
   (~~docs
     Crosstab pivot with AVG aggregation.
     Same column contract as pivot.
@@ -39,7 +39,7 @@ pivot_avg(T(*), V(v))(*) :-
   T(*), |1| in V(*)
     |> %(|3:| ~> avg:(|2|) of |1|)
 
-pivot_count(T(*), V(v))(*) :-
+pivot_count(V(v), T(*))(*) :-
   (~~docs
     Crosstab pivot with COUNT aggregation.
     Same column contract as pivot.
@@ -47,7 +47,7 @@ pivot_count(T(*), V(v))(*) :-
   T(*), |1| in V(*)
     |> %(|3:| ~> count:(|2|) of |1|)
 
-pivot_min(T(*), V(v))(*) :-
+pivot_min(V(v), T(*))(*) :-
   (~~docs
     Crosstab pivot with MIN aggregation.
     Same column contract as pivot.
@@ -55,7 +55,7 @@ pivot_min(T(*), V(v))(*) :-
   T(*), |1| in V(*)
     |> %(|3:| ~> min:(|2|) of |1|)
 
-pivot_max(T(*), V(v))(*) :-
+pivot_max(V(v), T(*))(*) :-
   (~~docs
     Crosstab pivot with MAX aggregation.
     Same column contract as pivot.

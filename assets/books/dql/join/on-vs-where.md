@@ -32,6 +32,7 @@ albums before the join: filter them in a stage of their own and make that
 stage the optional member.
 ```delightql
 album(*), title = "Greatest Hits" : hits
+=====
 artist(*), hits?(*.(artist_id))
 ```
 

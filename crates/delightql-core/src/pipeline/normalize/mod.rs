@@ -281,6 +281,10 @@ pub fn reread_body(
             "normalize::reread_body",
             "an effect body is never read again",
         )),
+        cst::QuerySequenceChild::FactForm(_) => Err(Internal::invariant(
+            "normalize::reread_body",
+            "a fact is never a body",
+        )),
     })?;
     query.locals.clause_formals =
         crate::pipeline::asts::core::definitions::ClauseFormals::Marked(own);
@@ -339,6 +343,12 @@ pub(crate) struct Normalizer<'t> {
     /// query the bindings belong to. They travel here rather than being
     /// rebuilt from the tree by whoever notices them.
     hoisted_ctes: Vec<relex::LetBinding>,
+    /// The facts a sequence holds directly above the statement being read:
+    /// that statement's first definitions, spent where its block is read.
+    leading_facts: Vec<cst::FactForm<'t>>,
+    /// The names the block being read keeps as clauses: a family with a
+    /// clause whose body opens with definitions of its own.
+    scoped_families: Vec<delightql_types::SqlIdentifier>,
     /// THE MARKED SCOPES the text now being read stands in, nearest first:
     /// every relational or effect higher-order clause around it. A `$.x` is
     /// selected here and nowhere else.
@@ -358,6 +368,8 @@ impl<'t> Normalizer<'t> {
             last_term: None,
             building: None,
             hoisted_ctes: Vec::new(),
+            leading_facts: Vec::new(),
+            scoped_families: Vec::new(),
             marked: Default::default(),
             out: Normalized::default(),
         }
@@ -639,8 +651,10 @@ impl<'t> Normalizer<'t> {
         Ok(())
     }
 
-    /// The one body a parameterized body's text holds.
-    fn sole_body(&self) -> Result<cst::QuerySequenceChild<'t>> {
+    /// The one body a parameterized body's text holds. Facts written
+    /// directly above it are its first definitions, as they are a
+    /// statement's, and its divider is what says so.
+    fn sole_body(&mut self) -> Result<cst::QuerySequenceChild<'t>> {
         let only_body = || {
             DelightQLError::from(crate::diagnostic::Constraint::General {
                 message: format!(
@@ -659,10 +673,29 @@ impl<'t> Normalizer<'t> {
                 cst::QuerySequenceRootChild::QuerySequenceHeader(_) => None,
             })
             .flat_map(|sequence| sequence.children());
-        match (bodies.next(), bodies.next()) {
-            (Some(body), None) => Ok(body),
-            _ => Err(only_body()),
+        let mut facts = Vec::new();
+        let body = loop {
+            match bodies.next() {
+                Some(cst::QuerySequenceChild::FactForm(fact)) => facts.push(fact),
+                Some(body) => break body,
+                // A fact with no body below it is the body: the reader
+                // that receives it says what it is.
+                None => match (facts.pop(), facts.is_empty()) {
+                    (Some(fact), true) => return Ok(cst::QuerySequenceChild::FactForm(fact)),
+                    _ => return Err(only_body()),
+                },
+            }
+        };
+        let divided = match body {
+            cst::QuerySequenceChild::Relex(relex) => relex.let_block().is_some(),
+            cst::QuerySequenceChild::Effrelex(effrelex) => effrelex.let_block().is_some(),
+            cst::QuerySequenceChild::FactForm(_) => false,
+        };
+        if bodies.next().is_some() || (!facts.is_empty() && !divided) {
+            return Err(only_body());
         }
+        self.leading_facts = facts;
+        Ok(body)
     }
 
     fn query_sequence(&mut self, root: cst::QuerySequenceRoot<'t>) -> Result<()> {
@@ -675,6 +708,10 @@ impl<'t> Normalizer<'t> {
         }) else {
             return Ok(());
         };
+        // A FACT STANDING ALONE IS A FACT, and the statement below it is the
+        // one it is written for: that statement's divider is what says the
+        // facts are its definitions.
+        let mut facts: Vec<cst::FactForm<'t>> = Vec::new();
         for child in sequence.children() {
             // The extent is taken BEFORE the form is built, so a refusal
             // raised anywhere inside it can be attributed to this form and
@@ -682,8 +719,26 @@ impl<'t> Normalizer<'t> {
             self.building = match child {
                 cst::QuerySequenceChild::Relex(relex) => self.tree.byte_range(relex),
                 cst::QuerySequenceChild::Effrelex(effrelex) => self.tree.byte_range(effrelex),
+                cst::QuerySequenceChild::FactForm(fact) => self.tree.byte_range(fact),
             };
+            let divided = match child {
+                cst::QuerySequenceChild::Relex(relex) => relex.let_block().is_some(),
+                cst::QuerySequenceChild::Effrelex(effrelex) => effrelex.let_block().is_some(),
+                cst::QuerySequenceChild::FactForm(fact) => {
+                    facts.push(fact);
+                    continue;
+                }
+            };
+            if !facts.is_empty() {
+                if !divided {
+                    let line = |at: usize| self.tree.source()[..at].matches('\n').count() + 1;
+                    let query = self.building.as_ref().map_or(0, |extent| extent.start);
+                    return Err(crate::pipeline::parse::facts_undivided(line(query)));
+                }
+                self.leading_facts = std::mem::take(&mut facts);
+            }
             let (query, category, spelling) = match child {
+                cst::QuerySequenceChild::FactForm(_) => continue,
                 cst::QuerySequenceChild::Relex(relex) => (
                     self.relex_query(relex)?,
                     GoalCategory::Relational,
@@ -697,6 +752,9 @@ impl<'t> Normalizer<'t> {
             };
             self.push_goal(query, category, spelling)?;
             self.building = None;
+        }
+        if let Some(fact) = facts.last() {
+            return Err(crate::pipeline::parse::fact_alone(self.text(*fact).trim()));
         }
         Ok(())
     }

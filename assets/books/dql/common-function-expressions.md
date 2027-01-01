@@ -4,13 +4,14 @@
 Create common function expressions (**CFEs**) -- functions whose name is
 created for the duration of the query -- by *pre-labeling* with a *functional
 functor*. [A functional functor is a functor with a colon separating the
-identifier from the opening parenthesis.]{.sidenote} The **SHADOW-NECK**
+identifier from the opening parenthesis.]{.sidenote} The neck `:-`{.delightql .sigil}
 separates the functional functor on the left from any valid domain expression
 on the right. CFEs may **only** be created by pre-labeling.
 
 ```delightql
-enweirden:(total) :
-  total >> :(@ - 5) >> max:(0) >> min:(10)
+enweirden:(total) :-
+  total >> :(@ - 5) >> max:(@, 0) >> min:(@, 10)
+=====
 
 invoice(*) |> (enweirden:(total) as silly, total)
 ```
@@ -27,10 +28,11 @@ FROM "invoice";
 CTEs and CFEs may be intermixed:
 
 ```delightql
-double:(x) : (x * 2)
+double:(x) :- (x * 2)
 invoice(*), total > 5 : over_five
-triple:(y) : (y * 3)
-mid_range(*): over_five(*), total < 10
+triple:(y) :- (y * 3)
+mid_range(*) :- over_five(*), total < 10
+=====
 mid_range(*)
   |> ( invoice_id,
       billing_city,
@@ -73,8 +75,9 @@ chooses its own scalar names; arity, roles and context capture must agree.
 This applies to common functions and consulted functions alike.
 
 ```delightql
-f:(x | x > 1) : x * 10
-f:(y) : y + 100
+f:(x | x > 1) :- x * 10
+f:(y) :- y + 100
+=====
 _(v @ 1; 3) |> (f:(v) as r)
 ```
 

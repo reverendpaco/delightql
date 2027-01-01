@@ -21,23 +21,11 @@ pub enum Recursion {
     #[error("Validation error: {message}")]
     LimitBound { message: String },
 
-    /// Renames and constraints on the self-reference ('c(m)' inside c's own
-    /// definition) do not bind inside a recursive definition — refused
-    /// rather than returning wrong results. Use glob binding 'c(*)' and
-    /// rename or filter in a pipe stage. recursion-contract-law:
-    /// THE FRONTIER BINDS BY ITS OWN HEADING.
-    #[leaf("argumentative_binding", class = Syntax, summary = "Argumentative binding on a recursive self-reference.")]
-    #[error("Validation error: {message}")]
-    ArgumentativeBinding { message: String },
-
-    /// A definition whose name can see itself — a CHOE or a consulted rule,
-    /// whose head declares the name before any clause body is read — reached
-    /// itself before any base clause established its fixpoint. Names resolve
-    /// left to right, so the anchor comes first: every recursive definition
-    /// has at least one base clause, and every base clause precedes the
-    /// recursive ones. Put the base (non-recursive) clause first.
-    /// recursion-contract-law: THE ANCHOR COMES FIRST.
-    #[leaf("anchor_first", class = Syntax, summary = "A self-reference stands before any base clause.")]
+    /// A definition whose every clause reads it: no clause is a base clause,
+    /// so nothing establishes the rows the others extend. Where the base
+    /// clause is written among the clauses decides nothing.
+    /// recursion-contract-law: EVERY RECURSION HAS A BASE CLAUSE.
+    #[leaf("anchor_first", class = Syntax, summary = "Every clause of a definition reads the definition: it has no base clause.")]
     #[error("Validation error: {message}")]
     AnchorFirst { message: String },
 

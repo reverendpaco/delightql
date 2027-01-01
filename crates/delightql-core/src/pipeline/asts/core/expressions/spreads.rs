@@ -17,8 +17,7 @@ use delightql_types::SqlIdentifier;
 
 /// `*` or `e.*` — every column, or every column of one scope. A glob is
 /// spelled against a SCOPE, so the qualifier is that scope's authored
-/// spelling; a stropped qualifier names a case-sensitive scope and folding
-/// it would look for one nobody named.
+/// spelling, strop included; comparison folds its case.
 ///
 /// `authored` is the phase's witness that this is an AUTHORED enumeration:
 /// uninhabited after resolution, because a spread is expanded where its

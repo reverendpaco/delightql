@@ -28,7 +28,7 @@ use crate::diagnostic::Recursion;
 use crate::error::{DelightQLError, Result};
 use crate::pipeline::generator::SqlDialect;
 use crate::pipeline::sql_ast::{
-    walk, Cte, DomainExpression, QueryExpression, SelectItem, SelectStatement, SqlStatement,
+    walk, Cte, DomainExpression, JoinType, QueryExpression, SelectItem, SelectStatement, SqlStatement,
     TableExpression,
 };
 
@@ -577,21 +577,24 @@ fn inline_aliased_self_references(q: &mut QueryExpression, cte_scope: crate::nam
         QueryExpression::Select(select) => {
             let mut wrappers = Vec::new();
             for entry in select.from_mut().into_iter().flatten() {
-                each_from_entry(entry, &mut |entry| {
-                    if let Some(pairs) = aliased_self_reference(entry, cte_scope) {
-                        wrappers.push(pairs);
+                each_from_entry(entry, true, &mut |entry, kept| {
+                    if let Some(wrapper) = aliased_self_reference(entry, cte_scope, kept) {
+                        wrappers.push(wrapper);
                     }
                 });
             }
-            let [pairs] = wrappers.as_slice() else { return };
-            let pairs: Vec<_> = pairs.clone();
+            let [wrapper] = wrappers.as_slice() else { return };
+            let SelfReference { pairs, condition } = wrapper.clone();
 
             for entry in select.from_mut().into_iter().flatten() {
-                each_from_entry(entry, &mut |entry| {
-                    if aliased_self_reference(entry, cte_scope).is_some() {
+                each_from_entry(entry, true, &mut |entry, kept| {
+                    if aliased_self_reference(entry, cte_scope, kept).is_some() {
                         *entry = TableExpression::Scope(cte_scope);
                     }
                 });
+            }
+            if let Some(condition) = condition {
+                select.and_where(condition);
             }
 
             struct Reanchor {
@@ -615,24 +618,49 @@ fn inline_aliased_self_references(q: &mut QueryExpression, cte_scope: crate::nam
 }
 
 /// Every leaf of a FROM entry's join tree — the entries a member actually
-/// stands on, as opposed to anything nested inside a subquery beneath them.
-fn each_from_entry(entry: &mut TableExpression, f: &mut impl FnMut(&mut TableExpression)) {
+/// stands on, as opposed to anything nested inside a subquery beneath them —
+/// each with whether the member keeps its every row: no join above it pads
+/// its side with NULLs, so a condition on it alone filters the member's rows
+/// the same from the member's WHERE.
+fn each_from_entry(entry: &mut TableExpression, kept: bool, f: &mut impl FnMut(&mut TableExpression, bool)) {
     match entry {
-        TableExpression::Join { left, right, .. } => {
-            each_from_entry(left, f);
-            each_from_entry(right, f);
+        TableExpression::Join { left, right, join_type, .. } => {
+            let (l, r) = kept_sides(join_type);
+            each_from_entry(left, kept && l, f);
+            each_from_entry(right, kept && r, f);
         }
-        other => f(other),
+        other => f(other, kept),
     }
 }
 
-/// `(SELECT c.a AS a, c.b AS b FROM c) AS m` — nothing but a rename of `c`.
-/// Returns each output paired with the CTE occurrence it stands for.
+/// Which operands of a join are never NULL-padded by it: (left, right).
+fn kept_sides(join_type: &JoinType) -> (bool, bool) {
+    match join_type {
+        JoinType::Inner | JoinType::Cross => (true, true),
+        JoinType::Left => (true, false),
+        JoinType::Right => (false, true),
+        JoinType::Full => (false, false),
+    }
+}
+
+/// A self-reference under an alias: each output paired with the CTE
+/// occurrence it stands for, and the condition it reads the CTE's rows under.
+#[derive(Clone)]
+struct SelfReference {
+    pairs: Vec<(crate::names::ColId, crate::names::ColId)>,
+    condition: Option<DomainExpression>,
+}
+
+/// `(SELECT c.a AS a, c.b AS b FROM c) AS m` — nothing but a rename of `c` —
+/// or the same over `WHERE <condition>`, a positional read that grounds or
+/// repeats a column, where the member keeps the entry's every row (`kept`):
+/// there the condition is the member's own.
 #[stacksafe::stacksafe]
 fn aliased_self_reference(
     entry: &TableExpression,
     cte_scope: crate::names::ScopeId,
-) -> Option<Vec<(crate::names::ColId, crate::names::ColId)>> {
+    kept: bool,
+) -> Option<SelfReference> {
     let TableExpression::Subquery { query, .. } = entry else {
         return None;
     };
@@ -640,7 +668,7 @@ fn aliased_self_reference(
     let QueryExpression::Select(select) = &inner else {
         return None;
     };
-    if select.where_clause().is_some()
+    if (select.where_clause().is_some() && !kept)
         || select.group_by().is_some()
         || select.having().is_some()
         || select.is_distinct()
@@ -655,7 +683,7 @@ fn aliased_self_reference(
     if *found != cte_scope {
         return None;
     }
-    select
+    let pairs = select
         .select_list()
         .iter()
         .map(|item| match item {
@@ -666,7 +694,11 @@ fn aliased_self_reference(
             } => Some((*output, *source)),
             _ => None,
         })
-        .collect()
+        .collect::<Option<Vec<_>>>()?;
+    Some(SelfReference {
+        pairs,
+        condition: select.where_clause().cloned(),
+    })
 }
 
 /// A member of the shape `SELECT t.b AS x, t.a AS y FROM (inner) AS t` —
@@ -913,12 +945,17 @@ fn count_references(q: &mut QueryExpression, scope: crate::names::ScopeId) -> us
 /// `inline_aliased_self_references` deliberately leaves alone — report N4
 /// burial instead of the N1 non-linearity it actually is.
 fn count_direct(table: &TableExpression, scope: crate::names::ScopeId) -> usize {
+    count_direct_at(table, scope, true)
+}
+
+fn count_direct_at(table: &TableExpression, scope: crate::names::ScopeId, kept: bool) -> usize {
     match table {
         TableExpression::Scope(found) => usize::from(*found == scope),
-        TableExpression::Join { left, right, .. } => {
-            count_direct(left, scope) + count_direct(right, scope)
+        TableExpression::Join { left, right, join_type, .. } => {
+            let (l, r) = kept_sides(join_type);
+            count_direct_at(left, scope, kept && l) + count_direct_at(right, scope, kept && r)
         }
-        other => usize::from(aliased_self_reference(other, scope).is_some()),
+        other => usize::from(aliased_self_reference(other, scope, kept).is_some()),
     }
 }
 
@@ -1508,9 +1545,9 @@ mod tests {
         expect_badge(&mut f.fixpoint_stmt(*member), "nonlinear");
     }
 
-    #[test]
-    fn a_wrapper_that_selects_rows_is_not_a_rename() {
-        let f = Fixture::new();
+    /// `(SELECT x.n AS a.n FROM x WHERE x.n) AS a`: a positional read that
+    /// grounds a column.
+    fn filtering_wrapper(f: &Fixture) -> TableExpression {
         let inner = f.publish(
             f.a,
             SelectStatement::builder()
@@ -1521,11 +1558,37 @@ mod tests {
                 .from_tables(vec![Fixture::table(f.x)])
                 .where_clause(Fixture::column(f.xn)),
         );
-        let from = vec![TableExpression::Subquery {
+        TableExpression::Subquery {
             query: Box::new(stacksafe::StackSafe::new(QueryExpression::Select(
                 Box::new(inner),
             ))),
             alias: f.a,
+        }
+    }
+
+    #[test]
+    fn a_wrapper_that_selects_rows_gives_the_member_its_condition() {
+        let f = Fixture::new();
+        let mut member = f.member_over(vec![filtering_wrapper(&f)], f.an);
+        inline_aliased_self_references(&mut member, f.x);
+        let QueryExpression::Select(select) = &member else {
+            panic!("expected a SELECT member");
+        };
+        assert_eq!(select.from().unwrap(), [Fixture::table(f.x)].as_slice());
+        assert_eq!(select.where_clause(), Some(&Fixture::column(f.xn)));
+        assert_eq!(select.select_list()[0].expr(), Some(&Fixture::column(f.xn)));
+    }
+
+    /// A join that pads the wrapper's side with NULLs keeps the rows the
+    /// wrapper's condition drops: the condition is not the member's.
+    #[test]
+    fn a_selecting_wrapper_on_a_padded_side_stays_buried() {
+        let f = Fixture::new();
+        let from = vec![TableExpression::Join {
+            left: Box::new(Fixture::table(f.w)),
+            right: Box::new(filtering_wrapper(&f)),
+            join_type: crate::pipeline::sql_ast::JoinType::Left,
+            join_condition: crate::pipeline::sql_ast::JoinCondition::On(Fixture::column(f.an)),
         }];
         let mut member = f.member_over(from.clone(), f.an);
         inline_aliased_self_references(&mut member, f.x);
@@ -1533,6 +1596,7 @@ mod tests {
             panic!("expected a SELECT member");
         };
         assert_eq!(select.from().unwrap(), from.as_slice());
+        assert!(select.where_clause().is_none());
     }
 
     #[test]
@@ -1791,24 +1855,28 @@ mod tests {
         assert_eq!(member.where_clause(), Some(&Fixture::column(f.xn)));
     }
 
-    /// Same width is not a rename: reading one inner output twice drops the
-    /// other, so the wrapper changes the rows and the self-reference stays
-    /// buried.
+    /// Same width is not transparency: reading one inner output twice drops
+    /// the other, so the member is not the inner under other names and the
+    /// unwrap leaves it.
     #[test]
-    fn a_same_width_wrapper_that_repeats_an_output_remains_buried() {
+    fn a_same_width_wrapper_that_repeats_an_output_is_not_transparent() {
         let f = Fixture::new();
-        let member = f.wide_wrapped_member([f.wn, f.wn]);
-        expect_badge(&mut f.wide_fixpoint_stmt(member), "self_subquery");
+        let member = QueryExpression::Select(Box::new(f.wide_wrapped_member([f.wn, f.wn])));
+        let mut unwrapped = member.clone();
+        unwrap_transparent_members(&mut unwrapped, f.x);
+        assert_eq!(unwrapped, member);
     }
 
     /// An item reading anything but the inner's own outputs — here the CTE
     /// column the inner reads rather than the one it publishes — is not an
     /// inner output under another name.
     #[test]
-    fn a_wrapper_reading_what_the_inner_does_not_publish_remains_buried() {
+    fn a_wrapper_reading_what_the_inner_does_not_publish_is_not_transparent() {
         let f = Fixture::new();
-        let member = f.wide_wrapped_member([f.wn, f.xm]);
-        expect_badge(&mut f.wide_fixpoint_stmt(member), "self_subquery");
+        let member = QueryExpression::Select(Box::new(f.wide_wrapped_member([f.wn, f.xm])));
+        let mut unwrapped = member.clone();
+        unwrap_transparent_members(&mut unwrapped, f.x);
+        assert_eq!(unwrapped, member);
     }
 
     #[test]

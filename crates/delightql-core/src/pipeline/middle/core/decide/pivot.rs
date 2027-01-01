@@ -18,28 +18,48 @@ use crate::pipeline::middle::facade::LiteralValue;
 /// The candidates of the membership witnessing `key`, a value of the run
 /// whose conditions are `guards`: one of those conditions, or one of an
 /// earlier stage of the same chain the key's column comes from. The
-/// membership lists its candidates, or reads one of `literals`, the
-/// anonymous tables a call wrote as its relation arguments: either way the
-/// text states the candidates before any data.
+/// membership lists its candidates, or reads one of `literals`, the tables
+/// the query's text writes (the anonymous tables a call wrote as its
+/// relation arguments, the facts of the query's own definitions): either
+/// way the text states the candidates before any data. A membership that
+/// reads one of `stand_ins`, the relations standing for a definition's
+/// table parameters where it is declared, is left to each call: the call
+/// writes the rows, and a stand-in's own rows name nothing.
 pub(crate) fn witness(
     arena: &impl Judging,
     guards: &[TruthId],
     key: ExprId,
     literals: &[RelId],
+    stand_ins: &[RelId],
 ) -> Result<Vec<LiteralValue>, Refusal> {
-    let found = match referenced_cell(arena, key) {
-        Some(cell) => search(arena, guards, cell, literals)?,
-        None => None,
+    let Some(cell) = referenced_cell(arena, key) else {
+        return Err(no_witness(false));
     };
-    found.ok_or_else(|| {
-        delightql_types::diagnostic::Constraint::Pivot {
-            message: "a pivot requires an authored membership predicate on its key in the same chain, \
-                      e.g. `k in (\"a\"; \"b\") |> %(g ~> v of k)`: the membership's candidates are the \
-                      pivot's columns, and the compiler never derives a heading from data"
-                .to_string(),
-        }
-        .into()
-    })
+    if let Some(values) = search(arena, guards, cell, Some(literals))? {
+        return Ok(values);
+    }
+    if !stand_ins.is_empty() && search(arena, guards, cell, Some(stand_ins))?.is_some() {
+        return Err(refuse::pivot_at_use());
+    }
+    Err(no_witness(matches!(search(arena, guards, cell, None), Ok(Some(_)))))
+}
+
+/// The refusal of a pivot with no witness. `reads_a_relation`: a membership
+/// stands on the key and reads a relation whose rows the query's text does
+/// not write; otherwise none stands on it.
+fn no_witness(reads_a_relation: bool) -> Refusal {
+    let message = match reads_a_relation {
+        true => "the `in` on this pivot's key reads a relation whose rows this query does not write, and the \
+                 compiler never derives a heading from data. A pivot's columns are named by a list written \
+                 in the `in` (`k in (\"a\"; \"b\")`), by rows a call writes, or by facts written above this \
+                 query's `=====`; a table, a rule, and facts defined outside the query name none"
+            .to_string(),
+        false => "a pivot requires an authored membership predicate on its key in the same chain, \
+                  e.g. `k in (\"a\"; \"b\") |> %(g ~> v of k)`: the membership's candidates are the \
+                  pivot's columns, and the compiler never derives a heading from data"
+            .to_string(),
+    };
+    delightql_types::diagnostic::Constraint::Pivot { message }.into()
 }
 
 /// The column each candidate publishes (FN.10): a text candidate names its
@@ -238,7 +258,7 @@ fn search(
     arena: &impl Judging,
     guards: &[TruthId],
     cell: Cell,
-    literals: &[RelId],
+    literals: Option<&[RelId]>,
 ) -> Result<Option<Vec<LiteralValue>>, Refusal> {
     if let Some(values) = guards.iter().find_map(|g| membership_on(arena, *g, cell, literals)) {
         return Ok(Some(values));
@@ -284,7 +304,12 @@ fn search(
 /// The candidates of a membership on `cell` that `truth` states, itself or
 /// as a conjunct: a list of literal candidates, or a call's literal
 /// argument read through the formal it binds.
-fn membership_on(arena: &impl Judging, truth: TruthId, cell: Cell, literals: &[RelId]) -> Option<Vec<LiteralValue>> {
+fn membership_on(
+    arena: &impl Judging,
+    truth: TruthId,
+    cell: Cell,
+    literals: Option<&[RelId]>,
+) -> Option<Vec<LiteralValue>> {
     match arena.truth(truth).kind() {
         TruthKind::And(parts) => parts.iter().find_map(|p| membership_on(arena, *p, cell, literals)),
         TruthKind::Exists { positive: true, rel } => match arena.rel(*rel).kind() {
@@ -309,14 +334,14 @@ fn membership_on(arena: &impl Judging, truth: TruthId, cell: Cell, literals: &[R
     }
 }
 
-/// A membership in a relation (`k in V(*)`) whose one member reads, through
-/// local reads, one of `literals`, its one condition the key's cell equal
-/// to a column of that member: the literal's values in that column.
+/// A membership in a relation (`k in V(*)`) whose one member reads what the
+/// text wrote (`written`), its one condition the key's cell equal to a
+/// column of that member: the values written in that column.
 fn in_literal(
     arena: &impl Judging,
     run: &crate::pipeline::middle::core::node::Run,
     cell: Cell,
-    literals: &[RelId],
+    literals: Option<&[RelId]>,
 ) -> Option<Vec<LiteralValue>> {
     let [member] = run.members().collect::<Vec<_>>()[..] else {
         return None;
@@ -337,15 +362,37 @@ fn in_literal(
         (Some(probe), Some(Cell::Col(b, p))) | (Some(Cell::Col(b, p)), Some(probe)) if probe == cell && b == member.binder() => p,
         _ => return None,
     };
-    let (mut rel, mut at) = (member.rel(), usize::from(column));
-    while !literals.contains(&rel) {
-        match provenance::of(arena, rel, at) {
-            Source::Position(next, k) => (rel, at) = (next, k),
-            _ => return None,
-        }
+    match literals {
+        Some(literals) => written(arena, member.rel(), usize::from(column), literals, false),
+        None => Some(Vec::new()),
     }
-    match provenance::of(arena, rel, at) {
-        Source::Rows(values) => values.into_iter().map(|v| constant(arena, v)).collect(),
+}
+
+/// The values column `at` of `rel` holds where the text wrote them: `rel`
+/// is one of `literals`, or reads one through local reads, or is a family
+/// whose every clause is a fact, each fact's one row being one of
+/// `literals` (`in_a_fact`: a fact publishes its row's cells in order).
+fn written(arena: &impl Judging, rel: RelId, at: usize, literals: &[RelId], in_a_fact: bool) -> Option<Vec<LiteralValue>> {
+    let source = provenance::of(arena, rel, at);
+    if literals.contains(&rel) {
+        return match source {
+            Source::Rows(values) => values.into_iter().map(|v| constant(arena, v)).collect(),
+            _ => None,
+        };
+    }
+    match source {
+        Source::Position(next, k) => written(arena, next, k, literals, in_a_fact),
+        Source::Clauses(bodies) if matches!(arena.rel(rel).kind(), RelKind::Family { facts: Some(_), .. }) => {
+            let mut values = Vec::new();
+            for body in bodies {
+                values.extend(written(arena, body, at, literals, true)?);
+            }
+            Some(values)
+        }
+        Source::Value { expr } if in_a_fact => match referenced_cell(arena, expr) {
+            Some(Cell::Col(binder, p)) => written(arena, arena.binder(binder).rel()?, usize::from(p), literals, true),
+            _ => None,
+        },
         _ => None,
     }
 }

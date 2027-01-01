@@ -82,6 +82,7 @@ impl EffectExecutable for ConsultTreePredicate {
         let dir_path = super::consult::extract_string_literal(&arguments[0], "dir_path")?;
         let root_namespace =
             super::consult::extract_string_literal(&arguments[1], "root_namespace")?;
+        let root_namespace = system.namespace_as_stored(&root_namespace)?;
         let returned_rows = consult_tree_act(system, &dir_path, &root_namespace)?;
 
         Ok(EntityResult::Receipt(super::descriptor_tree_receipt(

@@ -329,3 +329,25 @@ fn the_authored_output_stamp_is_phantom() {
     // Written, and the only value the type admits.
     assert_eq!(*one.output(), ());
 }
+
+/// A comment is an extra: the query with one before `~>` is the query
+/// without it.
+#[test]
+fn a_comment_before_a_reduction_changes_nothing() {
+    for (plain, commented) in [
+        (
+            "t(*), a < 3 ~> count:(*) as n",
+            "t(*), a < 3 // c\n ~> count:(*) as n",
+        ),
+        (
+            "t(*), a < 3 ~> count:(*) as n as s",
+            "t(*), a < 3 // c\n ~> count:(*) as n as s",
+        ),
+        (
+            "t(*) |> (a) ~> {a} as n |> (n)",
+            "t(*) |> (a) //\n ~> {a} as n |> (n)",
+        ),
+    ] {
+        assert_eq!(lispy(&query(plain)), lispy(&query(commented)), "{commented:?}");
+    }
+}

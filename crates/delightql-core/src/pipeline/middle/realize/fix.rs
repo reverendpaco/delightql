@@ -60,16 +60,18 @@ impl Realizer<'_, '_> {
                 carried: Vec::new(),
             },
         );
-        let mut anchors = Vec::new();
-        for (k, a) in fix.anchors().iter().enumerate() {
+        if fix.anchors().is_empty() {
+            return Err(self.uncovered("a fixpoint with no anchor"));
+        }
+        // The anchors and the steps are terms of one compound.
+        let anchor = self.bounded_union_beside(scope, &cols, fix.anchors().len(), fix.steps().len(), |this, at, publish, k| {
             // A part publishes the positions the fixpoint's heading holds:
             // its node passengers do not cross the definition.
-            let (rows, mut values, group, distinct) = self.part(*a, outer)?;
+            let (rows, mut values, group, distinct) = this.part(fix.anchors()[k], outer)?;
             values.truncate(width);
             let values = accumulated(accumulation, values);
-            anchors.push(self.arm(scope, rows, values, group, distinct, (k == 0).then_some(cols.as_slice()))?);
-        }
-        let anchor = super::rel::union_all(anchors).ok_or_else(|| self.uncovered("a fixpoint with no anchor"))?;
+            this.arm(at, rows, values, group, distinct, publish)
+        })?;
         // DECISION(recursive-cap): where the target spells a recursive
         // binding's total cap natively, the fixpoint's decided demand cap is
         // its last member's own row clause, which the target reads as a cap

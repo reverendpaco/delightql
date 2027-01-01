@@ -68,11 +68,11 @@ fn fixture() -> tempfile::TempDir {
     conn.execute_batch(
         "CREATE TABLE f_null(stage, source);        INSERT INTO f_null VALUES ('sql', NULL);
          CREATE TABLE f_null_text(stage, source);   INSERT INTO f_null_text VALUES ('sql', 'NULL');
-         CREATE TABLE f_text(stage, source);        INSERT INTO f_text VALUES ('sql', '_(x ---- 1)');
+         CREATE TABLE f_text(stage, source);        INSERT INTO f_text VALUES ('sql', '_(x @ 1)');
          CREATE TABLE f_integer(stage, source);     INSERT INTO f_integer VALUES ('sql', 42);
          CREATE TABLE f_real(stage, source);        INSERT INTO f_real VALUES ('sql', 1.5);
-         CREATE TABLE f_stage(stage, source);       INSERT INTO f_stage VALUES (7, '_(x ---- 1)');
-         CREATE TABLE f_blob(stage, source);        INSERT INTO f_blob VALUES ('sql', x'5f2878202d2d2d2d203129');
+         CREATE TABLE f_stage(stage, source);       INSERT INTO f_stage VALUES (7, '_(x @ 1)');
+         CREATE TABLE f_blob(stage, source);        INSERT INTO f_blob VALUES ('sql', x'5f28782040203129');
          CREATE TABLE f_infinite(stage, source);    INSERT INTO f_infinite VALUES ('sql', 9e999);",
     )
     .unwrap();
@@ -106,12 +106,12 @@ const BINDING: &str = "semantic/directive/binding/value";
 fn a_stored_feed_and_its_inline_neighbour_answer_alike() {
     let dir = fixture();
     let pairs = [
-        ("f_null(*)", r#"_(stage, source ---- "sql", null)"#),
-        ("f_null_text(*)", r#"_(stage, source ---- "sql", "NULL")"#),
-        ("f_text(*)", r#"_(stage, source ---- "sql", "_(x ---- 1)")"#),
-        ("f_integer(*)", r#"_(stage, source ---- "sql", 42)"#),
-        ("f_real(*)", r#"_(stage, source ---- "sql", 1.5)"#),
-        ("f_stage(*)", r#"_(stage, source ---- 7, "_(x ---- 1)")"#),
+        ("f_null(*)", r#"_(stage, source @ "sql", null)"#),
+        ("f_null_text(*)", r#"_(stage, source @ "sql", "NULL")"#),
+        ("f_text(*)", r#"_(stage, source @ "sql", "_(x @ 1)")"#),
+        ("f_integer(*)", r#"_(stage, source @ "sql", 42)"#),
+        ("f_real(*)", r#"_(stage, source @ "sql", 1.5)"#),
+        ("f_stage(*)", r#"_(stage, source @ 7, "_(x @ 1)")"#),
     ];
     for (stored, inline) in pairs {
         let fed = run(dir.path(), &compile(stored));
@@ -141,7 +141,7 @@ fn the_call_admits_text_and_refuses_every_other_class() {
 
     assert_eq!(
         run(dir.path(), &compile("f_text(*)")).unwrap(),
-        "query\trepresentation\terror\n_(x ---- 1)\tSELECT 1 AS x\t\\N\n"
+        "query\trepresentation\terror\n_(x @ 1)\tSELECT 1 AS x\t\\N\n"
     );
     // The four characters are text, compiled as the text they are.
     assert_eq!(
@@ -172,7 +172,7 @@ fn a_value_no_literal_spells_refuses_at_the_feed() {
     }
     let (identity, _) = run(
         dir.path(),
-        &compile(r#"_(stage, source ---- "sql", unhex:("5f2878202d2d2d2d203129"))"#),
+        &compile(r#"_(stage, source @ "sql", unhex:("5f28782040203129"))"#),
     )
     .unwrap_err();
     assert_eq!(identity, BINDING);
@@ -183,14 +183,14 @@ fn a_value_no_literal_spells_refuses_at_the_feed() {
 fn a_computed_feed_answers_as_the_stored_one() {
     let dir = fixture();
     let computed =
-        |cell: &str| format!(r#"_(stage, h ---- "sql", {cell}) |> (stage, unhex:(h) as source)"#);
+        |cell: &str| format!(r#"_(stage, h @ "sql", {cell}) |> (stage, unhex:(h) as source)"#);
     assert_eq!(
         run(dir.path(), &compile(&computed("null"))),
         run(dir.path(), &compile("f_null(*)"))
     );
     let (identity, stderr) = run(
         dir.path(),
-        &compile(&computed(r#""5f2878202d2d2d2d203129""#)),
+        &compile(&computed(r#""5f28782040203129""#)),
     )
     .unwrap_err();
     assert_eq!(identity, BINDING);

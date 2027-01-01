@@ -216,7 +216,7 @@ fn a_rendering_is_the_connections_and_the_third_argument_refuses() {
             &db,
             "-f",
             "csv",
-            "sys::execution.compile(\"sql\", \"t(*) |> (id)\") |> (error)",
+            "sys::execution.compile(\"sql\", \"t(*) |> (id)\")(*) |> (error)",
         ],
         &[],
         None,
@@ -229,7 +229,7 @@ fn a_rendering_is_the_connections_and_the_third_argument_refuses() {
     );
     for dialect in ["duckdb", "sqlite", "oracle"] {
         let statement =
-            format!("sys::execution.compile(\"sql\", \"t(*) |> (id)\", \"{dialect}\") |> (error)");
+            format!("sys::execution.compile(\"sql\", \"t(*) |> (id)\", \"{dialect}\")(*) |> (error)");
         let out = dql(
             tmp.path(),
             &["query", "--db", &db, "-f", "csv", &statement],
@@ -265,7 +265,7 @@ fn shipping_computes_the_input_once_and_returns_its_receipt() {
             &db,
             "-f",
             "csv",
-            "_(x ---- 1; 2; 3) ~> total:(x) as s |> stdout!(*)",
+            "_(x @ 1; 2; 3) ~> total:(x) as s |> stdout!(*)",
         ],
         &[],
         None,
@@ -281,7 +281,7 @@ fn shipping_computes_the_input_once_and_returns_its_receipt() {
         tmp.path(),
         &["query", "--db", &db, "-f", "csv", "--sequential"],
         &[],
-        Some("v(*) : t(*) |> (id)\nv(*) |> stdout!(*)\n"),
+        Some("v(*) :- t(*) |> (id)\n=====\nv(*) |> stdout!(*)\n"),
     );
     assert!(out.status.success(), "{}", text(&out.stderr));
     let stdout = text(&out.stdout);
@@ -324,7 +324,7 @@ fn two_connections_refuse_by_name_and_an_unused_declaration_selects_nothing() {
         tmp.path(),
         &["query", "--db", &db, "-f", "csv", "--sequential"],
         &[],
-        Some("unused(*) : sys::connections.connection(*) |> (id)\nt(*) ~> count:(*) as n\n"),
+        Some("unused(*) :- sys::connections.connection(*) |> (id)\n=====\nt(*) ~> count:(*) as n\n"),
     );
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "n\n3\n");
@@ -346,7 +346,7 @@ fn a_statement_with_no_read_runs_on_main() {
             &db,
             "-f",
             "csv",
-            "_(x ---- 1; 2; 3) ~> total:(x) as s",
+            "_(x @ 1; 2; 3) ~> total:(x) as s",
         ],
         &[],
         None,
@@ -361,7 +361,7 @@ fn a_statement_with_no_read_runs_on_main() {
             &db,
             "-f",
             "csv",
-            "_(x ---- 1; 2; 3) |> (x, total:(x) as s)",
+            "_(x @ 1; 2; 3) |> (x, total:(x) as s)",
         ],
         &[],
         None,
@@ -398,7 +398,7 @@ fn a_session_act_beside_a_data_computation_leaves_the_data_where_it_runs() {
             &db,
             "-f",
             "csv",
-            "_(x ---- 1; 2; 3) ~> total:(x) as t, alias!(\"main\", \"M\")(*) |> (t)",
+            "_(x @ 1; 2; 3) ~> total:(x) as t, alias!(\"main\", \"M\")(*) |> (t)",
         ],
         &[],
         None,
@@ -411,7 +411,7 @@ fn a_session_act_beside_a_data_computation_leaves_the_data_where_it_runs() {
         tmp.path(),
         &["query", "--db", &db, "-f", "csv", "--sequential"],
         &[],
-        Some("_(x ---- 1; 2; 3) ~> total:(x) as t, alias!(\"main\", \"M\")(*) |> (t)\nM.t(*) |> (id)\n"),
+        Some("_(x @ 1; 2; 3) ~> total:(x) as t, alias!(\"main\", \"M\")(*) |> (t)\nM.t(*) |> (id)\n"),
     );
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "id\n1\n2\n3\n");
@@ -441,7 +441,7 @@ fn a_session_act_beside_a_data_computation_leaves_the_data_where_it_runs() {
             &db,
             "-f",
             "csv",
-            "_(x ---- 1; 2; 3) ~> total:(x) as t |> stdout!(*), alias!(\"main\", \"M\")(*)",
+            "_(x @ 1; 2; 3) ~> total:(x) as t |> stdout!(*), alias!(\"main\", \"M\")(*)",
         ],
         &[],
         None,
@@ -489,7 +489,7 @@ fn placement_and_reads_agree_across_runs_and_through_definitions() {
         &["query", "--db", &db, "-f", "csv", "--sequential"],
         &[],
         Some(
-            "v(*) : t(*) |> (id)\nv(*) |> temp_table!(v_copy(*))(*)\nv_copy(*) ~> count:(*) as n\n",
+            "v(*) :- t(*) |> (id)\n=====\nv(*) |> temp_table!(v_copy(*))(*)\nv_copy(*) ~> count:(*) as n\n",
         ),
     );
     assert!(out.status.success(), "{}", text(&out.stderr));

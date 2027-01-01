@@ -7,6 +7,7 @@ keys(T(*))(*) :-
   T(*) ,json_type:(|1|)="object", json_each(|1|)(*) as j |> %(j.key)
 
 type(T(*))(*) :-
-  _type(*) : T(*) , json_valid:(T|1|)=1 |> (json_type:(|1|) as type)
-  _type(*) : T(*) , json_valid:(T|1|)!=1 |> ("invalid" as type)
+  _type(*) :- T(*) , json_valid:(T|1|)=1 |> (json_type:(|1|) as type)
+  _type(*) :- T(*) , json_valid:(T|1|)!=1 |> ("invalid" as type)
+  =====
   _type(*)

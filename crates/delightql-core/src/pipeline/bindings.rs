@@ -183,17 +183,6 @@ impl CteBinding<crate::pipeline::asts::core::Unresolved> {
         }
     }
 
-    /// Attach the authored declaration horizon while the let-block
-    /// constructor still owns the binding.
-    pub(crate) fn with_horizon(
-        mut self,
-        horizon: crate::pipeline::asts::core::LexicalHorizon,
-    ) -> Self {
-        let UnresolvedBinding::Ordinary { authority, .. } = &mut self.state.0;
-        authority.horizon = horizon;
-        self
-    }
-
     pub fn subject(&self) -> crate::pipeline::asts::core::CteSubjectView<'_> {
         fn authored_view(
             subject: &crate::pipeline::asts::core::AuthoredCteSubject,
@@ -417,8 +406,8 @@ pub(crate) fn one_query_local_name(name: &delightql_types::SqlIdentifier) -> Del
     DelightQLError::from(Semantic::ScopeDuplicate {
         message: format!(
             "'{name}' is declared twice in this query's bindings: a common table \
-             expression, a common function expression and a common higher-order \
-             expression share one query-local name space"
+             expression, a common function expression, a common higher-order \
+             expression and a fact function share one query-local name space"
         ),
     })
 }

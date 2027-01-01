@@ -301,7 +301,7 @@ fn a_field_select_is_not_a_json_accessor() {
     assert_eq!(count::<FieldSelect>(&field), 1);
     assert_eq!(count::<JsonAccess>(&field), 0);
 
-    let json = admits("users(*) |> (x:{.a.b})");
+    let json = admits("users(*) |> (x:.a.b)");
     assert_eq!(count::<JsonAccess>(&json), 1);
     assert_eq!(count::<FieldSelect>(&json), 0);
 }
@@ -533,7 +533,7 @@ fn a_relational_rule_body_is_a_whole_relex() {
         "?- users(*)\n\
          foo(*) :- users(*)\n\
          bar(*) :- foo(*), age < 50\n\
-         baz(*) :-\n  bar(*) : iamcte\n  iamcte(*)\n",
+         baz(*) :-\n  bar(*) : iamcte\n  =====\n  iamcte(*)\n",
     );
     assert_eq!(count::<FoRule>(&tree), 3);
     // ONE binding, and it is inside the third rule's body — not a fourth
@@ -554,10 +554,10 @@ fn a_relational_rule_body_is_a_whole_relex() {
         tree.text(baz)
     );
     // The higher-order and edge bodies are the same carrier.
-    assert!(admits_file("twice(f(*))(*) :- t(*) : c c(*)")
+    assert!(admits_file("twice(f(*))(*) :- t(*) : c ===== c(*)")
         .root_branch()
         .is_some());
-    assert!(admits_file("a(*) &(::ctx) b(*) :- t(*) : c c(*)")
+    assert!(admits_file("a(*) &(::ctx) b(*) :- t(*) : c ===== c(*)")
         .root_branch()
         .is_some());
 }
@@ -653,7 +653,7 @@ fn head_terms_supply_constants_under_both_necks() {
     let neck = admits_file("adults(\"x\" as tag, id) :- users(*)");
     assert_eq!(count::<HeadTerm>(&neck), 2);
 
-    let cte = admits("adults(\"x\" as tag, id): users(*) adults(*)");
+    let cte = admits("adults(\"x\" as tag, id) :- users(*) ===== adults(*)");
     assert_eq!(count::<HeadTerm>(&cte), 2);
     assert_eq!(count::<StandardCte>(&cte), 1);
 }
@@ -677,6 +677,26 @@ fn one_separator_shape_serves_every_tabular_interior() {
     for src in ["sq(a -> b @ 1 -> 1)", "sq(a -> b ---- 1 -> 1; 2 -> 4)"] {
         assert_eq!(count::<FactFunction>(&admits_file(src)), 1, "{src}");
     }
+}
+
+/// `name@value` is the one-column fill, admitted only in a row under a
+/// heading: before a heading's separator the same bytes END the heading.
+#[test]
+fn a_short_fill_stands_under_a_heading() {
+    let anon = admits("_(a, b?, c? @ 1, b@2, c@1+1; 3, _(c @ 4))");
+    assert_eq!(count::<ShortFill>(&anon), 2);
+    assert_eq!(count::<SparseFill>(&anon), 1);
+    assert_eq!(count::<HeaderRow>(&anon), 1);
+
+    let headless = admits("_(1, b@2, 3)");
+    assert_eq!(count::<ShortFill>(&headless), 0);
+    assert_eq!(count::<HeaderRow>(&headless), 1);
+
+    let fact = admits_file("config(key, note? @ \"a\", note@\"why\"; \"b\")");
+    assert_eq!(count::<ShortFill>(&fact), 1);
+
+    let given = admits("t(a, b? @ 1, b@2)\n=====\nt(*)");
+    assert_eq!(count::<ShortFill>(&given), 1);
 }
 
 /// A SPARSE FILL IS A DATUM WHEREVER A HEADER MAY DECLARE ONE SPARSE. The
@@ -743,19 +763,18 @@ fn an_edge_declaration_uses_the_selection_operator() {
     assert_eq!(count::<EdgeTerm>(&tree), 2);
 }
 
-/// THE LIFT'S COST: '&' bounds arguments and ';' separates lifted rows, and an
-/// anon table reaches an argument row directly — the lift is sugar for it.
+/// ROWS BESIDE AN ARGUMENT ARE A TABLE WRITTEN WHOLE: nothing in a call's
+/// parentheses bounds rows from arguments, and `&` there has no reading.
 #[test]
-fn the_lift_and_the_anon_table_are_the_same_argument_row() {
-    let lifted = admits("f(users(*) & 1, 2; 10, 20)(*)");
-    assert_eq!(count::<LiftSigil>(&lifted), 1);
-    assert_eq!(count::<HoPart>(&lifted), 1);
+fn rows_beside_an_argument_are_an_anon_table() {
+    let mut parser = delightql_cst::Parser::new();
+    assert!(parser.parse_prompt("f(users(*) & 1, 2; 10, 20)(*)").has_defects());
 
     let spelled = admits("f(users(*), _(1, 2; 10, 20))(*)");
     assert_eq!(count::<HoPart>(&spelled), 1);
     assert_eq!(count::<AnonGrelex>(&spelled), 1);
 
-    // And ';' alone lifts, with no arguments to bound.
+    // And ';' alone lifts: the rows are the whole of the parentheses.
     assert_eq!(count::<HoPart>(&admits("f(\"a\";\"b\")(*)")), 1);
 }
 
@@ -838,16 +857,16 @@ fn a_preamble_does_not_have_a_length_limit() {
         let labels: String = (0..n)
             .map(|i| format!("_(x@{i}) : c{i}\n"))
             .collect::<String>();
-        let tree = admits(&format!("{labels}zz(*)"));
+        let tree = admits(&format!("{labels}=====\nzz(*)"));
         assert_eq!(count::<LabelCte>(&tree), n);
 
         let heads: String = (0..n)
-            .map(|i| format!("c{i}(*): _(x@{i})\n"))
+            .map(|i| format!("c{i}(*) :- _(x@{i})\n"))
             .collect::<String>();
-        assert_eq!(count::<StandardCte>(&admits(&format!("{heads}zz(*)"))), n);
+        assert_eq!(count::<StandardCte>(&admits(&format!("{heads}=====\nzz(*)"))), n);
 
-        let cfes: String = (0..n).map(|i| format!("f{i}:(x): x + {i}\n")).collect();
-        assert_eq!(count::<Cfe>(&admits(&format!("{cfes}zz(*)"))), n);
+        let cfes: String = (0..n).map(|i| format!("f{i}:(x) :- x + {i}\n")).collect();
+        assert_eq!(count::<Cfe>(&admits(&format!("{cfes}=====\nzz(*)"))), n);
     }
 }
 
@@ -856,10 +875,10 @@ fn a_preamble_does_not_have_a_length_limit() {
 /// second preamble production that would fork against the first at every item.
 #[test]
 fn the_let_block_is_one_production() {
-    let pure = admits("adults(*): users(*) adults(*)");
+    let pure = admits("adults(*) :- users(*) ===== adults(*)");
     assert_eq!(count::<LetBlock>(&pure), 1);
 
-    let effectful = admits("t!(*): users(*) t(*) |> log!(*)");
+    let effectful = admits("t!(*) :- users(*) ===== t(*) |> log!(*)");
     assert_eq!(count::<LetBlock>(&effectful), 1);
     assert_eq!(count::<EffectStandardCte>(&effectful), 1);
 }
@@ -890,7 +909,7 @@ fn a_renamed_slot_is_recognized_for_its_teaching() {
 
     // The positions where `as` DOES name stay untouched: a slot's alias is
     // recognized, and nothing else was widened to admit one.
-    assert_eq!(count::<RenamedSlot>(&admits("c(1 as x): users(*) c(*)")), 0);
+    assert_eq!(count::<RenamedSlot>(&admits("c(1 as x) :- users(*) ===== c(*)")), 0);
     assert_eq!(count::<RenamedSlot>(&admits("users(*) |> (id as x)")), 0);
 }
 
@@ -905,4 +924,35 @@ fn the_roots_are_branches_of_one_entry_point() {
         admits("users(*)\norders(*)").entrance(),
         Root::QuerySequence
     );
+}
+
+/// A literal word in the first argument of a statement's first read is the
+/// VALUE. The read shares its opening bytes with every definition form that
+/// may stand above a divider, and the parser carries only so many readings
+/// at once: a form admitted there whose items reduce as a read's do crowds
+/// the value reading out, and the word is then read as a column of that
+/// name — a read that filters nothing and says nothing.
+#[test]
+fn a_literal_word_leading_a_first_read_is_the_value() {
+    for (source, value) in [("l(null, v)", "(null)"), ("l(true, v)", "(boolean)")] {
+        let tree = admits(source);
+        let shape = tree.raw().root_node().to_sexp();
+        assert!(
+            shape.contains(&format!("(argumentative_form {value}")),
+            "{source:?} read its first argument as a name\n  {shape}"
+        );
+    }
+}
+
+/// A fact above a divider is the file's fact: one kind, with rows, and with
+/// a heading of column names when one is written.
+#[test]
+fn a_fact_stands_above_a_divider() {
+    let tree = admits("father(\"a\", \"b\")\nfather(\"c\", \"d\")\n=====\nfather(*)");
+    assert_eq!(count::<FactForm>(&tree), 2);
+    let headed = admits("father(parent, child @ \"a\", \"b\"; \"c\", \"d\")\n=====\nfather(*)");
+    assert_eq!(count::<FactForm>(&headed), 1);
+    assert_eq!(count::<HeaderItem>(&headed), 2);
+    let constant = admits("pi :- 3\n=====\n_(v @ :pi)");
+    assert_eq!(count::<ConstantRule>(&constant), 1);
 }

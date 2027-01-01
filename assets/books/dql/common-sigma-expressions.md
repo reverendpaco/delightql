@@ -5,8 +5,9 @@ Sigma predicates may be defined as common expressions
 for use in the query.
 
 ```delightql
-outside(x) : x < 0
-outside(x) : x > 10
+outside(x) :- x < 0
+outside(x) :- x > 10
+=====
 _(x @ -1; 5; 11), +outside(x) |> #(x)
 ```
 

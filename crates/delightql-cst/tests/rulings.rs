@@ -211,7 +211,7 @@ fn existence_keeps_its_truth_carrier_before_every_tail() {
         "customers(*), \\+orders(*, cid = c), (1 = 1)",
         "customers(*), +orders(*, cid = c), #<3",
         "customers(*), (+orders(*, cid = c))",
-        "customers(*), +orders(*, cid = c) : found\nfound(*)",
+        "customers(*), +orders(*, cid = c) : found\n=====\nfound(*)",
     ] {
         let tree = admits(src);
         assert_eq!(count::<Existence>(&tree), 1, "{src}");

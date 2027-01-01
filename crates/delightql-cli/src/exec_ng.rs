@@ -768,7 +768,7 @@ fn execute_single_query(
     Ok(Some(meta))
 }
 
-/// Build a `sys::execution.compile(stage, b64:source)` DQL string: the
+/// Build a `sys::execution.compile(stage, b64:source)(*)` DQL string: the
 /// compilation is spelled for the connection the statement's reads reach,
 /// as execution would spell it. Projects BOTH representation and error —
 /// the caller must consult the error column, never print a NULL
@@ -777,7 +777,7 @@ fn compile_stage_dql(stage: &str, source: &str) -> String {
     use base64::Engine as _;
     let encoded = base64::engine::general_purpose::STANDARD.encode(source.as_bytes());
     format!(
-        "sys::execution.compile(\"{}\", b64:\"{}\") |> (representation, error, error_message)",
+        "sys::execution.compile(\"{}\", b64:\"{}\")(*) |> (representation, error, error_message)",
         stage, encoded
     )
 }

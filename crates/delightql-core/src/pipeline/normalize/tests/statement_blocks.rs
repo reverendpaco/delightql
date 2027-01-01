@@ -78,7 +78,7 @@ fn leading_and_trailing_blocks_of_one_statement_keep_their_places() {
 #[test]
 fn a_block_inside_the_preamble_leads() {
     assert_eq!(
-        each_statement("t(*) : _(x @ 1) (~~ddl p(*) :- _(y @ 2) ~~)\nt(*)"),
+        each_statement("t(*) :- _(x @ 1) (~~ddl p(*) :- _(y @ 2) ~~)\n=====\nt(*)"),
         vec![(vec!["p".to_string()], vec![])]
     );
 }

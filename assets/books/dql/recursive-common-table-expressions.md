@@ -8,6 +8,7 @@ A common table expression becomes recursive when one of its defining clauses ref
 ```delightql
 _(n @ 1) : nums
 nums(*), n < 100 |> (n + 1 as n) : nums
+=====
 nums(*) ~> sum:(n)
 ```
 ```sql
@@ -30,6 +31,7 @@ Non-recursive CTEs can have multiple clauses that combine via UNION ALL:
 ```delightql
 customer(*) |> (first_name, last_name) : names
 employee(*) |> (first_name, last_name) : names
+=====
 names(*)
 ```
 
@@ -39,6 +41,7 @@ When any clause references the CTE name, the entire CTE becomes recursive:
 _(x @ 1) : nums
 _(x @ 100) : nums
 nums(*), x < 200 |> (x + 1 as x) : nums
+=====
 nums(*)
 ```
 

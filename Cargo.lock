@@ -689,7 +689,7 @@ version = "0.1.0"
 
 [[package]]
 name = "delightql-cabi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "delightql-backends",
  "delightql-core",
@@ -707,7 +707,7 @@ dependencies = [
 
 [[package]]
 name = "delightql-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -761,7 +761,7 @@ dependencies = [
 
 [[package]]
 name = "delightql-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64",

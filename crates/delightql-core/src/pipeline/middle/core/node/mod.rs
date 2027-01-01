@@ -320,8 +320,17 @@ pub(crate) enum HeaderSlot {
     /// nothing.
     Reuse { first: usize, class: EqClass },
     /// A ground term or a qualified reference: the cell equals the value,
-    /// with its decided equality class, and publishes nothing.
-    Constraint { value: ExprId, class: EqClass },
+    /// with its decided equality class, and publishes nothing. `listed`
+    /// marks a written list's probe (`x in (a; b)`), holding whether the
+    /// membership reads a row of the relation it stands in: each of the
+    /// column's cells is then compared with the value as `x = a` written
+    /// there would be (equality-law: A WRITTEN LIST IS EQUALITY REPEATED), and every cell of the
+    /// column has the slot's class.
+    Constraint {
+        value: ExprId,
+        class: EqClass,
+        listed: Option<bool>,
+    },
 }
 
 /// One comma run: members, guards and bounds in authored order, each member

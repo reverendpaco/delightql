@@ -77,16 +77,16 @@ This seems counterintuitive -- facts *are* data, so why not tables? The justific
 ## Sparse Stacked Facts {.dqlh}
 
 Stacked facts support the same sparse column syntax as anonymous tables.
-Mark optional columns with `?` in the header, then use `_(col @ val)` fills
-in data rows:
+Mark optional columns with `?` in the header, then fill them by name,
+`col@val`, in data rows:
 
 ```{.delightql .am}
 config(
   key, value, description?, deprecated?
   --------------------------------------
   "timeout",  30 ;
-  "retries",  3,   _(description @ "max retry count") ;
-  "legacy",   1,   _(deprecated @ "true")
+  "retries",  3,   description@"max retry count" ;
+  "legacy",   1,   deprecated@"true"
 )
 ```
 
@@ -101,6 +101,10 @@ config(
   "legacy",   1,    null,                "true"
 )
 ```
+
+A fact's fill is a constant, like every other value of a fact. The wrapped
+form `_(description, deprecated @ "old", "true")` fills several columns at
+once.
 
 Sparse columns reduce noise in metadata definitions and configuration
 facts where most rows only set a few optional properties.

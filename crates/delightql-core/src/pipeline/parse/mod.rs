@@ -33,6 +33,7 @@ use crate::error::{DelightQLError, Result};
 use crate::pipeline::syntax::{cst, CompanionColumn, Defect, DefectKind, Parser, Root, SyntaxTree};
 
 pub(crate) mod diagnosis;
+mod layout;
 pub mod nesting;
 
 /// One interactive submission: the prompt wraps it as a top-level goal.
@@ -42,6 +43,114 @@ pub mod nesting;
 /// still receives canonical text.
 pub fn prompt(source: &str) -> Result<SyntaxTree> {
     prompt_attributed(source).map_err(|refusal| refusal.error)
+}
+
+/// The last fact of a one-goal submission that states facts and asks
+/// nothing: its text, read as a sequence, is facts alone. The sequence
+/// reading is the judge, so no text is a fact there and a query here. A
+/// goal with a divider has definitions and a body, and is not asked.
+fn states_only_facts(tree: &SyntaxTree, category: Category) -> Option<String> {
+    if !matches!(category, Category::Query) || !matches!(tree.entrance(), Root::DefinitionFile) {
+        return None;
+    }
+    if crate::pipeline::syntax::outermost(tree, &[cst::Kind::LetDivider]).next().is_some() {
+        return None;
+    }
+    let text = goal_text(tree);
+    let read = Parser::new().parse_query_sequence(text);
+    if read.has_defects() {
+        return None;
+    }
+    let mut last = None;
+    for form in crate::pipeline::syntax::outermost(&read, &[cst::Kind::Relex, cst::Kind::Effrelex, cst::Kind::FactForm]) {
+        if form.typed_kind() != Some(cst::Kind::FactForm) {
+            return None;
+        }
+        last = read.byte_range(form);
+    }
+    last.map(|extent| text[extent].trim().to_string())
+}
+
+/// The text a one-goal submission's author wrote: what follows the goal
+/// marker a host wrote in front of it, or all of it.
+fn goal_text(tree: &SyntaxTree) -> &str {
+    let source = tree.source();
+    match tree.tokens().into_iter().find(|token| !token.extra) {
+        Some(marker) if marker.text == "?-" => &source[marker.end..],
+        Some(_) | None => source,
+    }
+}
+
+/// What a one-goal submission is when a line beside its goal begins `_(`:
+/// `_` names no definition, so that line is an anonymous table, a query.
+/// The submission is several queries, or facts and the query they were
+/// written for with no divider between them.
+fn anonymous_query_beside_goal(tree: &SyntaxTree, category: Category) -> Option<DelightQLError> {
+    if !matches!(category, Category::Query) || !matches!(tree.entrance(), Root::DefinitionFile) {
+        return None;
+    }
+    let source = tree.source();
+    let anonymous = crate::pipeline::syntax::outermost(tree, &[cst::Kind::Relex, cst::Kind::Effrelex, cst::Kind::FactForm])
+        .filter(|form| form.typed_kind() == Some(cst::Kind::FactForm))
+        .filter_map(|form| tree.byte_range(form))
+        .any(|extent| source[extent].starts_with("_("));
+    if !anonymous {
+        return None;
+    }
+    let text = goal_text(tree);
+    let read = Parser::new().parse_query_sequence(text);
+    let count = query_spans(&read).len();
+    if count > 1 {
+        return Some(DelightQLError::from(crate::diagnostic::Parse::MultiQuery {
+            count,
+            advice: String::new(),
+        }));
+    }
+    let query = crate::pipeline::syntax::outermost(&read, &[cst::Kind::Relex, cst::Kind::Effrelex])
+        .find_map(|form| read.byte_range(form))?;
+    let line = source[..source.len() - text.len() + query.start].matches('\n').count() + 1;
+    Some(facts_undivided(line))
+}
+
+/// Facts written above a query with no divider between them.
+pub(crate) fn facts_undivided(query_line: usize) -> DelightQLError {
+    DelightQLError::from(crate::diagnostic::Parse::Divider {
+        message: format!(
+            "Syntax error: a line of `=====` is missing between the definitions and the query, which starts \
+             at line {query_line}"
+        ),
+    })
+}
+
+/// A fact with no query after it: a named relation whose arguments are
+/// all constants, standing alone, states a row and reads nothing.
+pub(crate) fn fact_alone(fact: &str) -> DelightQLError {
+    DelightQLError::from(crate::diagnostic::Parse::QueryMissing {
+        message: format!(
+            "`{fact}` states a fact, and no query follows it. To ask whether it holds, write \
+             `{fact} |> (\"yes\" as ok)`; to count the rows it matches, `{fact} ~> count:(*) as n`. To \
+             give a query this fact, write the fact, a line of `=====`, then the query"
+        ),
+    })
+}
+
+/// What to add to the refusal of several queries when a line of `=====`
+/// before the last of them makes the submission one query: the queries
+/// before it read as that query's definitions. Empty otherwise.
+pub(crate) fn divider_advice(queries: &[&str]) -> String {
+    let Some((last, leading)) = queries.split_last() else {
+        return String::new();
+    };
+    if leading.is_empty() {
+        return String::new();
+    }
+    let divided = format!("{}\n=====\n{}\n", leading.join("\n"), last);
+    match prompt(&divided) {
+        Ok(_) => ". If the lines before the last query are its definitions, a line of `=====` belongs \
+                  between them and the query"
+            .to_string(),
+        Err(_) => String::new(),
+    }
 }
 
 /// The same, tolerating defects. For `--to cst`, whose whole job is to SHOW a
@@ -240,8 +349,30 @@ pub fn default_cell(cell: &str) -> Result<DefaultCellTree> {
 /// root, and a reader keyed on the root's shape would then divide a submission
 /// it can plainly see the pieces of into one undivided extent, handing the
 /// first form's declaration to the last form's failure.
+///
+/// A FACT STANDING ALONE BELONGS TO THE STATEMENT BELOW IT: a statement's
+/// extent starts at the first of the facts written directly above it, so
+/// the piece read again holds the facts its divider takes. Facts no
+/// statement follows are one extent of their own.
 pub(crate) fn query_spans(tree: &SyntaxTree) -> Vec<std::ops::Range<usize>> {
-    spans_of(tree, &[cst::Kind::Relex, cst::Kind::Effrelex])
+    let mut spans = Vec::new();
+    let mut facts: Option<std::ops::Range<usize>> = None;
+    for form in crate::pipeline::syntax::outermost(tree, &[cst::Kind::Relex, cst::Kind::Effrelex, cst::Kind::FactForm]) {
+        let Some(extent) = tree.byte_range(form) else {
+            continue;
+        };
+        let fact = form.typed_kind() == Some(cst::Kind::FactForm);
+        let start = facts.as_ref().map_or(extent.start, |run| run.start);
+        match fact {
+            true => facts = Some(start..extent.end),
+            false => {
+                facts = None;
+                spans.push(start..extent.end);
+            }
+        }
+    }
+    spans.extend(facts);
+    spans
 }
 
 /// Every top-level form recovery proved, at the grain of the entrance the
@@ -401,7 +532,18 @@ fn owning_form(
             // after the clause — not the defect's own first byte: recovery
             // may place its defect deep inside the tail, and what begins the
             // tail is what decides whether a form begins there.
+            //
+            // A NECK IS NEVER A STATEMENT'S TAIL. Recovery reads a definition
+            // that failed in front of a query as a query (its head), a
+            // stranded neck, and a query (its body). The neck says the three
+            // are one definition, so its region is all three: the head
+            // behind it and the body after it.
+            let necked = |span: &std::ops::Range<usize>| {
+                tree.source()[first_token_at(tree.source(), span.end)..].starts_with(":-")
+            };
+            let headed = preceding.is_some_and(|(span, _)| necked(span));
             let start = preceding.map_or(0, |(span, opening)| match tree.entrance() {
+                _ if headed => span.start,
                 Root::DefinitionFile
                     if begins_no_form(tree, *opening, first_token_at(tree.source(), span.end)) =>
                 {
@@ -409,7 +551,10 @@ fn owning_form(
                 }
                 Root::DefinitionFile | Root::QuerySequence | Root::CompanionCell => span.end,
             });
-            let end = next.map_or_else(|| tree.source().len(), |span| span.start);
+            let end = next.map_or_else(
+                || tree.source().len(),
+                |span| if headed { span.end } else { span.start },
+            );
             (start < end).then_some(start..end)
         }
     }
@@ -524,7 +669,20 @@ fn checked(tree: SyntaxTree, category: Category, budget: NestingBudget) -> Resul
     if tree.has_defects() {
         return Err(refusal(&tree, category, None));
     }
+    if let Some(rule) = inline_rule(&tree) {
+        return Err(diagnosis::ruled_line(tree.source(), rule.start));
+    }
     Ok(tree)
+}
+
+/// THE RULED LINE STANDS ALONE. A separator spelled with dashes parses
+/// wherever a separator does, since whitespace is skipped before every token
+/// and no production can ask for a line end; the first one that shares its
+/// line is found here, on a tree that otherwise parsed.
+fn inline_rule(tree: &SyntaxTree) -> Option<std::ops::Range<usize>> {
+    spans_of(tree, &[cst::Kind::Separator])
+        .into_iter()
+        .find(|span| diagnosis::is_inline_rule(tree.source(), span))
 }
 
 /// A parse refusal with the QUERY it belongs to named, and the tree it was
@@ -563,7 +721,28 @@ fn attributed(
         });
     }
     if !tree.has_defects() {
-        return Ok(tree);
+        if let Some(fact) = states_only_facts(&tree, category) {
+            return Err(AttributedRefusal {
+                error: fact_alone(&fact),
+                query: owner,
+                tree,
+            });
+        }
+        if let Some(error) = anonymous_query_beside_goal(&tree, category) {
+            return Err(AttributedRefusal {
+                error,
+                query: None,
+                tree,
+            });
+        }
+        let Some(rule) = inline_rule(&tree) else {
+            return Ok(tree);
+        };
+        return Err(AttributedRefusal {
+            error: diagnosis::ruled_line(tree.source(), rule.start),
+            query: owning_form(&tree, &rule),
+            tree,
+        });
     }
     let error = refusal(&tree, category, owner.as_ref());
     Err(AttributedRefusal {
@@ -598,7 +777,11 @@ fn failing_form(tree: &SyntaxTree) -> Option<std::ops::Range<usize>> {
     if first.kind == DefectKind::MisplacedHeader {
         return None;
     }
+    // THE DEFECT IS THE FAILING FORM'S OWN TEXT. Recovery may prove one
+    // small piece inside an unparsed span (a definition's body, a block's
+    // query); the form that failed is at least the span that did not parse.
     owning_form(tree, &first.byte_range)
+        .map(|owner| owner.start.min(first.byte_range.start)..owner.end.max(first.byte_range.end))
 }
 
 /// The interactive entrance, with its refusal attributed. A prompt carries
@@ -652,6 +835,19 @@ fn refusal(
         ));
     }
 
+    // A BRACE GLUED TO A FORM'S CLOSING PARENTHESIS CONTINUES THAT FORM: it
+    // opens a block of the call before it, so the two are read together
+    // even where recovery proved the call alone.
+    let glued = within.and_then(|extent| {
+        let opens_with_a_brace = source[extent.start..].starts_with('{');
+        let call = forms(tree)
+            .into_iter()
+            .map(|(span, _)| span)
+            .find(|span| span.end == extent.start && source[..span.end].ends_with(')'))?;
+        opens_with_a_brace.then(|| call.start..extent.end)
+    });
+    let within = glued.as_ref().or(within);
+
     // WHAT THE FAILING FORM TYPED, and nothing a sibling typed. A teaching
     // read from another form's tokens describes a query that did not fail.
     let inside = |start: usize, end: usize| match within {
@@ -663,6 +859,29 @@ fn refusal(
         .into_iter()
         .filter(|token| inside(token.start, token.end))
         .collect();
+    // A RUN OF DASHES THAT SHARES ITS LINE, anywhere on the lines the form
+    // stands on: recovery can end the form just before the dashes and leave
+    // them between two forms, where the form's own tokens would not show
+    // them.
+    let lines = within.map_or(0..source.len(), |extent| {
+        let start = source[..extent.start].rfind('\n').map_or(0, |newline| newline + 1);
+        let end = source[extent.end..].find('\n').map_or(source.len(), |newline| extent.end + newline);
+        start..end
+    });
+    if let Some(rule) = tree
+        .tokens()
+        .into_iter()
+        .find(|token| !token.extra && lines.contains(&token.start) && diagnosis::is_inline_rule(source, &(token.start..token.end)))
+    {
+        return diagnosis::ruled_line(source, rule.start);
+    }
+
+    // The layout teachings are proven by reparsing, and what they repair
+    // leaves recovery's tokens misleading (a query read as a definition's
+    // body), so they answer before the token patterns do.
+    if let Some(found) = layout::diagnose(tree, within) {
+        return found;
+    }
     if let Some(found) = diagnosis::diagnose(&tokens, source) {
         return found;
     }
@@ -916,6 +1135,45 @@ mod tests {
         let typed = prompt_submission("users(*)\n", NestingBudget::current())
             .expect("prompt text is one goal");
         assert_eq!(typed.entrance(), Root::DefinitionFile);
+    }
+
+    /// THE RULED LINE STANDS ALONE, at every entrance: dashes that share
+    /// their line refuse on a tree that parsed, and on one that did not.
+    #[test]
+    fn a_line_of_dashes_stands_alone() {
+        for lawful in [
+            "_(a, b\n  -----\n  1, 2)",
+            "_(a, b\n  ----- // the rows\n  1, 2)",
+            "buster\n------\n\"can't no man\"",
+            "_(a @ \"x --- y\")",
+            "_(a @ 1) // --- not code",
+        ] {
+            assert!(prompt(lawful).is_ok(), "{lawful}");
+        }
+        for (refused, line) in [
+            ("_(a, b ---- 1, 2)", 1),
+            ("_(a, b\n  ----- 1, 2)", 2),
+            ("_(a ------2)", 1),
+            ("a --- 1", 1),
+            ("a --- note to self", 1),
+            ("users(*), k---1 > 0", 1),
+        ] {
+            let Err(error) = prompt(refused) else {
+                panic!("dashes sharing a line refuse: {refused}");
+            };
+            assert_eq!(error.id().hierarchy(), "parse/ruled_line", "{refused}: {error}");
+            assert!(error.to_string().contains(&format!("at line {line}:")), "{error}");
+        }
+        assert!(definition_file("p(a, b\n----\n1, 2)\n").is_ok());
+        let Err(error) = definition_file("q(x) :- x = 1\np(a, b ---- 1, 2)\n") else {
+            panic!("a fact's inline dashes refuse");
+        };
+        assert_eq!(error.id().hierarchy(), "parse/ruled_line", "{error}");
+        // Two minus signs are still the comment teaching.
+        let Err(error) = prompt("users(*) -- all of them") else {
+            panic!("a dash pair refuses");
+        };
+        assert_eq!(error.id().hierarchy(), "parse/comment", "{error}");
     }
 
     /// DIAGNOSIS AND OWNERSHIP ARE ONE ACT at the canonical entrance too. Two

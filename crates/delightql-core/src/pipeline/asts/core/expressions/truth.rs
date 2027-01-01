@@ -305,6 +305,11 @@ pub struct ArgumentValue<P: Phase = Unresolved> {
     /// `%expr` — the argument's values dedupe before the function sees
     /// them.
     pub distinct: bool,
+    /// A pipe put this value here, after arguments the author wrote, and no
+    /// `@` named the place. The final place is the last formal of a callee
+    /// that declares its row; a callee with no declared row has none, so
+    /// the call's reader needs to know the place was not written.
+    pub placed_by_default: bool,
     pub value: DomainExpression<P>,
 }
 
@@ -313,6 +318,16 @@ impl<P: Phase> ArgumentValue<P> {
     pub fn plain(value: DomainExpression<P>) -> Self {
         ArgumentValue {
             distinct: false,
+            placed_by_default: false,
+            value,
+        }
+    }
+
+    /// The value a pipe lands after the arguments the author wrote.
+    pub fn placed_by_default(value: DomainExpression<P>) -> Self {
+        ArgumentValue {
+            distinct: false,
+            placed_by_default: true,
             value,
         }
     }

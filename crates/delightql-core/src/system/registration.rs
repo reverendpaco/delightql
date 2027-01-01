@@ -905,8 +905,8 @@ impl DelightQLSystem {
                          WHERE ae.namespace_id = ?2
                            AND (SELECT type FROM entity WHERE id = ?1) IN (1, 2, 3, 4, 8, 9, 16, 17, 20)
                            AND e.type IN (1, 2, 3, 4, 8, 9, 16, 17, 20)
-                           AND (CASE WHEN e.name_stropped = 1 THEN e.name ELSE lower(e.name) END)
-                               = (SELECT CASE WHEN name_stropped = 1 THEN name ELSE lower(name) END
+                           AND lower(e.name)
+                               = (SELECT lower(name)
                                   FROM entity WHERE id = ?1))",
                     rusqlite::params![entity_id, namespace_id],
                     |row| row.get(0),
@@ -1122,9 +1122,9 @@ impl DelightQLSystem {
     /// THE DECLARED MODE, written as typed rows.
     ///
     /// Ordered by role and position, with the authored identifier's stropping
-    /// bit beside its bytes — a stropped name compares verbatim and an
-    /// unstropped one folds, and a pick agrees with a declared output only by
-    /// that comparison.
+    /// bit beside its bytes, so a read re-quotes the name as written. A pick
+    /// agrees with a declared output by the identifier's comparison, which
+    /// folds case stropped or not.
     fn write_functional_dependency(
         conn: &Connection,
         entity_id: i64,

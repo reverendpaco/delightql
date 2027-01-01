@@ -44,6 +44,21 @@ WHERE (company IS NULL
         IN ('NA', 'N/A', 'UNKNOWN'));
 ```
 
+**Literals in the Head**
+
+A literal in the head tests the argument for that value, together with the
+body. `p(7) :- …` is `p(n) :- n = 7, …`:
+
+```delightql
+flagged("x", n) :- n > 2
+flagged("y", n) :- n < 0
+=====
+_(kind, n @ "x", 3; "x", 1; "y", -1; "z", 9), +flagged(kind, n)
+```
+
+`null`, `true` and `false` are literals here too; write them in backticks to
+use them as parameter names.
+
 
 **Requirements**.
 

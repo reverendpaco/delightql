@@ -300,7 +300,7 @@ mod sqlite {
                  JOIN activated_entity ae ON ae.entity_id = e.id
                  JOIN namespace n ON n.id = ae.namespace_id
                  LEFT JOIN cartridge c ON c.id = e.cartridge_id
-                 WHERE (CASE WHEN e.name_stropped = 1 THEN e.name ELSE lower(e.name) END) = ?1
+                 WHERE lower(e.name) = ?1
                    AND ae.namespace_id IN {}
                  ORDER BY n.fq_name, e.id",
                 id_list(namespace_ids)
@@ -485,7 +485,7 @@ mod sqlite {
                  JOIN activated_entity ae ON ae.entity_id = e.id
                  JOIN namespace n ON n.id = ae.namespace_id
                  LEFT JOIN cartridge c ON c.id = e.cartridge_id
-                 WHERE (CASE WHEN e.name_stropped = 1 THEN e.name ELSE lower(e.name) END) = ?1
+                 WHERE lower(e.name) = ?1
                    AND so.durable_namespace_id IN {}
                  ORDER BY n.fq_name, e.id",
                 id_list(durable_ids)

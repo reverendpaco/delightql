@@ -34,22 +34,42 @@ impl Elaborator<'_, '_> {
         self.declared_part(super::unread::Part::Chain(chain), |e| e.chain_read(chain), |e, _| e.stand_in_relation())
     }
 
+    /// Elaborate a chain a row reads (an existence, a scalar subquery): its
+    /// head's merge matches what stands outside the chain.
+    #[stacksafe::stacksafe]
+    pub(super) fn dependent_chain(&mut self, chain: &Chain) -> Result<RelId, Refusal> {
+        self.declared_part(
+            super::unread::Part::Chain(chain),
+            |e| e.chain_read_as(chain, true),
+            |e, _| e.stand_in_relation(),
+        )
+    }
+
     fn chain_read(&mut self, chain: &Chain) -> Result<RelId, Refusal> {
+        self.chain_read_as(chain, false)
+    }
+
+    fn chain_read_as(&mut self, chain: &Chain, dependent: bool) -> Result<RelId, Refusal> {
         // A relation nested in a pivot column's value reduces its own rows.
         let column = self.column.take();
-        let rel = self.term(chain).and_then(|head| self.chain_from(chain, head));
+        let rel = self.term(chain).and_then(|head| self.chain_from_as(chain, head, dependent));
         self.column = column;
         rel
     }
 
     /// Elaborate a chain's steps after its head's term.
     fn chain_from(&mut self, chain: &Chain, head: Term) -> Result<RelId, Refusal> {
+        self.chain_from_as(chain, head, false)
+    }
+
+    fn chain_from_as(&mut self, chain: &Chain, head: Term, dependent: bool) -> Result<RelId, Refusal> {
         let depth = self.scopes.len();
         self.scopes.push(Scope {
             run: OpenRun::new(),
             arms: Vec::new(),
             reversed: false,
             qualified_only: false,
+            dependent,
             pending: Some(head),
         });
         let result = self.steps(chain);
@@ -259,6 +279,7 @@ impl Elaborator<'_, '_> {
                                 arms: Vec::new(),
                                 reversed: false,
                                 qualified_only: false,
+                                dependent: false,
                                 pending: Some(Term {
                                     rel,
                                     born: Born::Written,
@@ -326,6 +347,7 @@ impl Elaborator<'_, '_> {
                                 arms: Vec::new(),
                                 reversed: false,
                                 qualified_only: false,
+                                dependent: false,
                                 pending: Some(Term {
                                     rel,
                                     born: Born::Written,
@@ -431,7 +453,7 @@ impl Elaborator<'_, '_> {
     /// End the chain: the waiting relation, if nothing joined it, is the
     /// chain's value; otherwise the run closes.
     fn finish_scope(&mut self) -> Result<RelId, Refusal> {
-        let enclosed = self.scopes.len() > 1;
+        let enclosed = self.scopes.len() > 1 || self.scopes.last().expect("an open scope").dependent;
         let top = self.scopes.last_mut().expect("an open scope");
         if top.run.is_empty() {
             let merging = top.pending.as_ref().is_some_and(|t| !matches!(t.merge, MergeRequest::None));
@@ -473,8 +495,9 @@ impl Elaborator<'_, '_> {
             born: term.born,
             merge: term.merge,
         };
-        let enclosed = self.scopes.len() > 1;
-        let first = self.scopes.last().expect("an open scope").run.is_empty();
+        let top = self.scopes.last().expect("an open scope");
+        let enclosed = self.scopes.len() > 1 || top.dependent;
+        let first = top.run.is_empty();
         let mut spec = spec;
         if first && !enclosed && !matches!(spec.merge, MergeRequest::None) {
             self.unanchored_merge(term.rel, &spec.merge)?;
@@ -535,7 +558,31 @@ impl Elaborator<'_, '_> {
             MergeRequest::Using(names) => names.clone(),
             MergeRequest::Natural => head.iter().map(|(n, _)| n.clone()).filter(|n| self.publishes(n)).collect(),
         };
-        let found: Result<Vec<_>, Refusal> = keys.iter().map(|k| self.resolve_ref(super::env::Address::Bare(k))).collect();
+        // With no scope open below, only a formal stands outside: a
+        // definition's body never reads its caller's columns, so a key no
+        // formal answers matches nothing, and saying so is the only honest
+        // answer (dropping the match would answer for every row).
+        let alone = self.scopes.is_empty();
+        // THE NATURAL MERGE NAMES NO KEY, and against a definition's
+        // parameters that is refused: which parameters it matched would
+        // follow the relation's columns, so a column added to the relation
+        // could add a condition to a definition nobody edited.
+        if alone && matches!(merge, MergeRequest::Natural) {
+            let shared: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
+            self.scopes.push(interior);
+            return Err(refuse::natural_merge_on_parameters(self.building.last().map(|b| b.display.as_str()), &shared));
+        }
+        if let Some(key) = keys.iter().find(|k| alone && !head.iter().any(|(n, _)| n == *k)) {
+            self.scopes.push(interior);
+            return Err(refuse::column(key.as_str(), "the interior's head does not publish this name once"));
+        }
+        let found: Result<Vec<_>, Refusal> = keys
+            .iter()
+            .map(|k| {
+                self.resolve_ref(super::env::Address::Bare(k))
+                    .map_err(|e| if alone { self.unanchored_key(k) } else { e })
+            })
+            .collect();
         self.scopes.push(interior);
         let found = found?;
         if matches!(merge, MergeRequest::Natural) && keys.is_empty() {
@@ -562,6 +609,18 @@ impl Elaborator<'_, '_> {
         Ok(())
     }
 
+    /// A merge key at the head of a chain a row reads, in a body with
+    /// nothing outside the chain that answers it.
+    fn unanchored_key(&self, key: &Name) -> Refusal {
+        let definition = self.building.last().map(|b| b.display.clone());
+        let formals: Vec<String> = self
+            .frames
+            .last()
+            .map(|f| f.named.iter().map(|(n, _)| n.to_string()).collect())
+            .unwrap_or_default();
+        refuse::unanchored_merge_key(key.as_str(), definition.as_deref(), &formals)
+    }
+
     /// A chain's steps after its head's term, answering the term the chain
     /// ends as when no step binds it (a patterned boundary names and
     /// patterns that term, a postfix access states its merge), else the term
@@ -574,6 +633,7 @@ impl Elaborator<'_, '_> {
             arms: Vec::new(),
             reversed: false,
             qualified_only: false,
+            dependent: false,
             pending: Some(head),
         });
         // A refused stage may already have closed the chain's scope.
@@ -608,7 +668,16 @@ impl Elaborator<'_, '_> {
     fn patterned(&mut self, access: &Access, named: Option<&Name>) -> Result<(), Refusal> {
         let top = self.scopes.last_mut().expect("an open scope");
         let Some(term) = top.pending.take() else {
-            return Err(refuse::outside("an access after an occurrence already bound"));
+            return Err(match access {
+                Access::Dequalify(keys) => refuse::using_placement(&format!(
+                    "`.({})`",
+                    keys.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(", ")
+                )),
+                Access::DequalifyAll => refuse::using_placement("`.*`"),
+                Access::Unasked | Access::All | Access::Slots(_) => {
+                    refuse::outside("an access after an occurrence already bound")
+                }
+            });
         };
         let restore = |e: &mut Self, term: Term, error: Refusal| -> Refusal {
             e.scopes.last_mut().expect("an open scope").pending = Some(term);
@@ -703,6 +772,7 @@ impl Elaborator<'_, '_> {
             arms: Vec::new(),
             reversed: false,
             qualified_only: false,
+            dependent: false,
             pending: Some(Term {
                 rel,
                 scope: named,
@@ -909,6 +979,14 @@ impl Elaborator<'_, '_> {
                 stored,
             });
         }
+        // TWINS REFUSE: a target may hold two columns one name answers. No
+        // reference could choose between them, and reading the table whole
+        // would publish that one name twice.
+        for (at, column) in columns.iter().enumerate() {
+            if let Some(twin) = columns[..at].iter().find(|earlier| earlier.name == column.name) {
+                return Err(refuse::twin_columns(served.name(), &twin.name, &column.name));
+            }
+        }
         Ok(columns)
     }
 
@@ -1000,14 +1078,19 @@ impl Elaborator<'_, '_> {
     }
 
     /// ARGUMENTATIVE EXISTENCE: a polarized application `+r(a, …)` whose
-    /// unqualified name selects a relation — a query-local relation, a
-    /// catalog relation or fact, a stored relation — is the existence of
+    /// unqualified name selects a relation — a table formal, a query-local
+    /// relation, a catalog relation or fact, a stored relation — is the existence of
     /// that relation read under its arguments as slots, each constraining
     /// its position (FN.39: polarity reinterprets the application). `None`
     /// where the name selects anything else, which the sigma road reads.
     pub(super) fn cited_relation(&mut self, name: &Name, arguments: &[crate::pipeline::middle::core::ids::ExprId]) -> Result<Option<RelId>, Refusal> {
-        let relation = match self.claim(name, crate::pipeline::middle::facade::QueryLocalDemand::Sigma)? {
-            Some((_, kind)) => kind == crate::pipeline::middle::facade::QueryLocalKind::Relation,
+        let relation = self.formal_relation(name).is_some()
+            || match self.claim(name, crate::pipeline::middle::facade::QueryLocalDemand::Sigma)? {
+            Some((_, kind)) => matches!(
+                kind,
+                crate::pipeline::middle::facade::QueryLocalKind::Relation
+                    | crate::pipeline::middle::facade::QueryLocalKind::Scoped
+            ),
             None => match self.refer(name, None)? {
                 Some(Referent::Family(family)) => self.reads_as_relation(&family)?,
                 Some(Referent::Served(served)) => served.kind().is_database_object(),
@@ -1045,6 +1128,14 @@ impl Elaborator<'_, '_> {
                 let access = self.access_spec(access, self.displayed_width(rel))?;
                 return self.b.local_read(rel, access, &self.switches);
             }
+            if let Some(definition) = self.local_fact(name, crate::pipeline::middle::facade::QueryLocalDemand::Relation)? {
+                return self.fact_face(definition, access);
+            }
+            if let Some(definition) = self.local_scoped(name)? {
+                return self
+                    .instantiate(definition, Vec::new(), &[], access)
+                    .map_err(|refusal| refuse::inside_a_block(name.as_str(), refusal));
+            }
             match self.local_relation(name)? {
                 Some(Local::Body(rel)) => {
                     let access = self.access_spec(access, self.displayed_width(rel))?;
@@ -1052,7 +1143,7 @@ impl Elaborator<'_, '_> {
                 }
                 Some(Local::Frontier(frontier)) => {
                     let access = self.access_spec(access, self.frontier_width(frontier))?;
-                    return self.b.frontier_read(frontier, access);
+                    return self.b.frontier_read(frontier, access, &self.switches);
                 }
                 None => {}
             }
@@ -1138,6 +1229,7 @@ impl Elaborator<'_, '_> {
             )),
             None => match free {
                 Some(world) => Err(refuse::data_hole(name.as_str(), &world)),
+                None if name.as_str().eq_ignore_ascii_case("not") => Err(refuse::sql_not()),
                 None => Err(refuse::table(&self.mention_spelled(identifier))),
             },
         }

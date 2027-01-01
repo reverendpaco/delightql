@@ -54,7 +54,7 @@ pub(crate) use crate::pipeline::asts::core::specs::{
 };
 pub(crate) use crate::pipeline::asts::core::queries::{CfeFormalRole, ContextMode};
 pub(crate) use crate::pipeline::asts::core::{
-    Access, CteBinding, CteSubjectView, GroundMention, LexicalHorizon, LiteralValue,
+    Access, CteBinding, CteSubjectView, GroundMention, LiteralValue,
     QueryLocalDemand, QueryLocalKind, QueryLocalNames, Relation, SetOperator, Slot, Spread,
 };
 
@@ -264,7 +264,7 @@ fn served_supply(
     };
     let served = |name: &delightql_types::SqlIdentifier, qualifier: Option<&Qualifier>| {
         // A claimed query-local name never falls through: the claim decides
-        // the mention even where elaboration refuses it for kind or horizon.
+        // the mention even where elaboration refuses it for kind.
         if qualifier.is_none() && claims.claim(name).is_some() {
             return None;
         }
@@ -279,42 +279,24 @@ fn served_supply(
     };
     match relation {
         Relation::Ground {
-            mention: GroundMention::Named { identifier, alias, .. },
+            mention: GroundMention::Named { identifier, .. },
         } if !identifier.namespace_path.is_empty() => {
+            // A SERVED RELATION THAT TAKES ARGUMENTS IS CALLED AS EVERY
+            // PARAMETERIZED RELATION IS: its arguments, then its access. One
+            // group alone is a read of a relation's columns, and this one's
+            // arguments are not columns.
             let written = identifier.name.to_string();
-            let access = chain.head_access()?;
-            let (namespace, name) = match served(&identifier.name, Some(&identifier.namespace_path.qualifier()))? {
-                Ok(selected) => selected,
-                Err(error) => return Some(Err(error)),
-            };
-            let arguments = match access {
-                Access::Slots(slots) => slots
-                    .iter()
-                    .enumerate()
-                    .map(|(index, slot)| {
-                        slot.term().ok_or_else(|| {
-                            delightql_types::DelightQLError::from(delightql_types::diagnostic::EffectBin::ValuelessArgument {
-                                message: format!(
-                                    "'{written}' was given a slot that supplies no value at argument {}; this bin \
-                                     relation takes values there",
-                                    index + 1
-                                ),
-                            })
-                        })
-                    })
-                    .collect::<Result<Vec<_>>>(),
-                _ => Err(delightql_types::diagnostic::Directive::InvocationAccess {
-                    message: format!("Bin relation '{written}' requires positional arguments"),
+            chain.head_access()?;
+            match served(&identifier.name, Some(&identifier.namespace_path.qualifier()))? {
+                Ok(_) => Some(Err(delightql_types::diagnostic::Directive::InvocationAccess {
+                    message: format!(
+                        "'{written}' takes arguments and returns a relation, so it is called with its arguments \
+                         and then an access: `{written}(…)(*)`"
+                    ),
                 }
-                .into()),
-            };
-            Some(arguments.map(|arguments| ServedSupply::Scalar {
-                identity: written,
-                namespace,
-                name,
-                arguments,
-                alias: alias.as_ref().map(|a| a.to_string()),
-            }))
+                .into())),
+                Err(error) => Some(Err(error)),
+            }
         }
         Relation::FunctorCall { call, alias } => {
             let callee = &call.call().callee;
@@ -696,7 +678,7 @@ fn run_supply(
     let identity = supply.identity().to_string();
     let (result, alias) = match supply {
         ServedSupply::Scalar { arguments, alias, .. } => {
-            names.limits().admission().admit(&identity, executable.class())?;
+            names.limits().admission().admit(&format!("'{identity}'"), executable.class())?;
             system.note_effect_executed();
             (executable.execute(&arguments, alias.clone(), system)?, alias)
         }
@@ -704,7 +686,7 @@ fn run_supply(
             source, served_source, ..
         } => {
             let rows = served_source_rows(bins, system, names, locals, feed, &identity, &source, served_source)?;
-            names.limits().admission().admit(&identity, executable.class())?;
+            names.limits().admission().admit(&format!("'{identity}'"), executable.class())?;
             system.note_effect_executed();
             (executable.execute_lifted(&rows, None, system)?, None)
         }
@@ -918,7 +900,7 @@ pub(crate) use crate::definition_catalog::{CandidateFact, EdgeDeclarationFact, M
 pub(crate) use crate::namespace::NamespaceKind;
 pub(crate) use crate::pipeline::asts::vocabulary::QualifierRoute;
 
-/// Descendancy by the `::` segments of the path, each compared exactly.
+/// Descendancy by the `::` segments of the path, each compared as a name.
 pub(crate) fn is_within(fq: &str, ancestor: &str) -> bool {
     crate::namespace::is_within(fq, ancestor)
 }
@@ -1008,7 +990,7 @@ impl CatalogRows<'_> {
 }
 pub(crate) use crate::pipeline::asts::core::definitions::{Head, HeadItem};
 pub(crate) use crate::pipeline::asts::core::expressions::FunctorCall;
-pub(crate) use crate::pipeline::asts::core::{CfeDefinition, HoDefinition, SigmaDefinition};
+pub(crate) use crate::pipeline::asts::core::{CfeDefinition, FactDefinition, HoDefinition, SigmaDefinition};
 
 pub(crate) use crate::enums::EntityType;
 
@@ -1224,7 +1206,7 @@ pub(crate) enum TargetIntrospection {
 impl TargetIntrospection {
     /// The relation `sys::target` names `name`, if it is one of these.
     pub(crate) fn named(name: &str) -> Option<Self> {
-        match name {
+        match name.to_ascii_lowercase().as_str() {
             "objects" => Some(TargetIntrospection::Objects),
             "columns" => Some(TargetIntrospection::Columns),
             _ => None,
@@ -1432,8 +1414,8 @@ impl<'s> Input<'s> {
         }
     }
 
-    /// The query-local claim ledger's judgment of one spelling at a body's
-    /// horizon: the kind it names there, `None` when the block claims
+    /// The query-local claim ledger's judgment of one spelling: the kind
+    /// it names, `None` when the block claims
     /// nothing (the only answer that licenses a catalog lookup), or its
     /// refusal. A shared decider of the retained front end, spent here and
     /// never re-decided.
@@ -1441,24 +1423,18 @@ impl<'s> Input<'s> {
         &self,
         claims: &QueryLocalNames,
         name: &delightql_types::SqlIdentifier,
-        horizon: LexicalHorizon,
         demand: QueryLocalDemand,
     ) -> Result<Option<QueryLocalKind>> {
-        claims.select(name, horizon, demand)
+        claims.select(name, demand)
     }
 
-    /// The kind a block claims a spelling as, wherever its horizon stands.
+    /// The kind a block claims a spelling as, whatever position asks.
     pub(crate) fn query_local_claim(
         &self,
         claims: &QueryLocalNames,
         name: &delightql_types::SqlIdentifier,
     ) -> Option<QueryLocalKind> {
         claims.claim(name)
-    }
-
-    /// The horizon of a statement body: every declaration of its block.
-    pub(crate) fn horizon_all(&self) -> LexicalHorizon {
-        LexicalHorizon::all()
     }
 
     /// THE HEAD LAWS of a family's clauses, judged by the one fallible
@@ -1474,8 +1450,7 @@ impl<'s> Input<'s> {
         crate::pipeline::asts::core::definitions::assemble(subject, heads).map(|_| ())
     }
 
-    /// A callee's written name, stropped as written, and its qualifier: a
-    /// stropped callee names its definition by its exact spelling.
+    /// A callee's written name, stropped as written, and its qualifier.
     pub(crate) fn callee_name(&self, callee: &crate::pipeline::asts::vocabulary::Ref) -> (SqlIdentifier, Option<Qualifier>) {
         (callee.name_identifier(), callee.qualifier())
     }
@@ -2039,7 +2014,12 @@ pub(crate) fn names_enclosing_integer_formal(body: &Query) -> Result<bool> {
         for cfe in query.cfes() {
             walk_visit_domain(named, &cfe.body)?;
         }
-        let groups = query.hos().iter().map(|ho| ho.group()).chain(query.sigmas().iter().map(|sigma| sigma.group()));
+        let groups = query
+            .hos()
+            .iter()
+            .map(|ho| ho.group())
+            .chain(query.sigmas().iter().map(|sigma| sigma.group()))
+            .chain(query.facts().iter().map(|fact| fact.group()));
         for group in groups {
             for clause in group.clauses() {
                 match &clause.body {
@@ -2840,9 +2820,9 @@ mod lifted_argument_tests {
     #[test]
     fn a_value_no_literal_spells_refuses() {
         for (value, class) in [
-            (StoredValue::Blob(b"_(x ---- 1)".to_vec()), "a BLOB"),
+            (StoredValue::Blob(b"_(x @ 1)".to_vec()), "a BLOB"),
             (
-                StoredValue::Text(b"_(x ---- \"\xff\")".to_vec()),
+                StoredValue::Text(b"_(x @ \"\xff\")".to_vec()),
                 "text that is not UTF-8",
             ),
             (
@@ -2869,7 +2849,7 @@ mod lifted_argument_tests {
                     rows: vec![
                         vec![
                             StoredValue::Text(b"sql".to_vec()),
-                            StoredValue::Text(b"_(x ---- 1)".to_vec()),
+                            StoredValue::Text(b"_(x @ 1)".to_vec()),
                         ],
                         vec![StoredValue::Text(b"sql".to_vec()), value],
                     ],
@@ -2897,21 +2877,21 @@ mod lifted_argument_tests {
         let arguments = lifted_arguments(
             "call",
             fed(vec![
-                StoredValue::Text("_(x ---- \"\u{FFFD}\")".as_bytes().to_vec()),
+                StoredValue::Text("_(x @ \"\u{FFFD}\")".as_bytes().to_vec()),
                 StoredValue::Text("héllo".as_bytes().to_vec()),
-                StoredValue::Unclassified(b"_(x ---- 1)".to_vec()),
+                StoredValue::Unclassified(b"_(x @ 1)".to_vec()),
             ]),
         )
         .unwrap();
         let literals: Vec<&LiteralValue> = arguments[0].iter().map(literal).collect();
         assert_eq!(
             literals[0],
-            &LiteralValue::String("_(x ---- \"\u{FFFD}\")".to_string())
+            &LiteralValue::String("_(x @ \"\u{FFFD}\")".to_string())
         );
         assert_eq!(literals[1], &LiteralValue::String("héllo".to_string()));
         assert_eq!(
             literals[2],
-            &LiteralValue::String("_(x ---- 1)".to_string())
+            &LiteralValue::String("_(x @ 1)".to_string())
         );
     }
 }

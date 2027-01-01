@@ -1043,7 +1043,7 @@ mod tests {
             assert_eq!(rows.len(), 2);
             let (_, rendered) = run(
                 h,
-                "sys::execution.compile(\"sql\", \"users(*) |> (name)\") |> (representation)",
+                "sys::execution.compile(\"sql\", \"users(*) |> (name)\")(*) |> (representation)",
             )
             .expect("the connection's own rendering answers");
             assert_eq!(rendered.len(), 1);
@@ -1053,7 +1053,7 @@ mod tests {
             );
             let refused = run(
                 h,
-                "sys::execution.compile(\"sql\", \"users(*) |> (name)\", \"duckdb\") |> (representation)",
+                "sys::execution.compile(\"sql\", \"users(*) |> (name)\", \"duckdb\")(*) |> (representation)",
             )
             .err()
             .expect("the retired third argument refuses");
@@ -1417,7 +1417,7 @@ mod tests {
             let h = open_with(&db, None, Some(&adapters)).expect("a DuckDB main opens");
             let (columns, rows) = run_raw(
                 h,
-                &format!("_(k, h ---- {grid}) |> (k, unhex:(h) as v) |> #(k)"),
+                &format!("_(k, h @ {grid}) |> (k, unhex:(h) as v) |> #(k)"),
             )
             .expect("the witnesses answer");
             assert_eq!(
@@ -1496,7 +1496,7 @@ mod tests {
             let (_, rows) = run_raw(h, "deep(*) |> (t)").expect("the whole column answers");
             assert_eq!(rows.len(), 1500);
             assert_eq!(rows[1499], vec![Some(vec![0x00, 0xfe])]);
-            let (_, rows) = run_raw(h, "_(x ---- 7)").expect("the handle answers on");
+            let (_, rows) = run_raw(h, "_(x @ 7)").expect("the handle answers on");
             assert_eq!(rows, vec![vec![Some(b"7".to_vec())]]);
             dql_destroy(h);
         }
@@ -1557,7 +1557,7 @@ mod tests {
             dql_free_string(err);
             dql_destroy(h);
         }
-        let split = CString::new(b"_(x ---- 1)\n_(y ---- \"\xff\")".to_vec()).unwrap();
+        let split = CString::new(b"_(x @ 1)\n_(y @ \"\xff\")".to_vec()).unwrap();
         unsafe {
             let mut err: *mut c_char = std::ptr::null_mut();
             let result = dql_split_queries(split.as_ptr(), &mut err);
@@ -1567,7 +1567,7 @@ mod tests {
             assert!(
                 message.contains("parse/encoding")
                     && message.contains(
-                        "the source is not UTF-8: 0xFF at byte offset 22 (line 2, column 11)"
+                        "the source is not UTF-8: 0xFF at byte offset 16 (line 2, column 8)"
                     ),
                 "{message}"
             );

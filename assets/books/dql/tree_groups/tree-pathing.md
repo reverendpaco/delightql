@@ -8,7 +8,7 @@ nested JSON without declaring every level.
 **Basic pathing:**
 ```delightql
 _(json @ {"name": "app", "config": {"server": {"port": 3000}}})
-  |> (json:{.config.server.port})
+  |> (json:.config.server.port)
 ```
 
 The path `.config.server.port` extracts the value directly.
@@ -33,7 +33,7 @@ partner_sale(*), payload ~= {
 
 Combine pathing with `as` to name the output column:
 ```delightql
-partner_sale(*) |> (sale_id, payload:{.items} as items)
+partner_sale(*) |> (sale_id, payload:.items as items)
   , items ~= ~> {
       track_id,
       .rights.territories as territories
@@ -61,8 +61,8 @@ Pathing works outside destructuring patterns, in normal projection:
 ```delightql
 _(json @ {"name": "app", "scripts": {"dev": "next dev", "build": "next build"}})
   |> ({
-    "name": json:{.name},
-    "scripts": json:{.scripts}
+    "name": json:.name,
+    "scripts": json:.scripts
   })
 ```
 

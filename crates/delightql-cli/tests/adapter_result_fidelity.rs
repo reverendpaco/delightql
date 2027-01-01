@@ -242,7 +242,7 @@ fn each_cell_crosses_as_its_bytes(db: &str, read: impl Fn(&str) -> String) {
 #[test]
 #[ignore = "needs a live DuckDB adapter (DQL_FATBOY_DIR)"]
 fn duckdb_main_delivers_each_cell_as_its_bytes() {
-    each_cell_crosses_as_its_bytes("probe.duckdb", |v| format!("_(x ---- 1) |> ({v} as v)"));
+    each_cell_crosses_as_its_bytes("probe.duckdb", |v| format!("_(x @ 1) |> ({v} as v)"));
 }
 
 #[test]
@@ -277,7 +277,7 @@ fn the_ten_witnesses_digest_to_the_law_on_main_and_mount() {
     for (db, program) in [
         (
             "probe.duckdb",
-            format!("_(k, h ---- {grid}) |> (k, unhex:(h) as v)"),
+            format!("_(k, h @ {grid}) |> (k, unhex:(h) as v)"),
         ),
         ("main.sqlite", mounted_relation(&grid)),
     ] {
@@ -297,7 +297,7 @@ fn the_ten_witnesses_digest_to_the_law_on_main_and_mount() {
 /// row of the mounted fixture carries the witness table, so the statement
 /// reads the mount and runs there.
 fn mounted_relation(grid: &str) -> String {
-    format!("{MOUNTED}dk.probe(*), id = 1, _(k, h ---- {grid}) |> (k, unhex:(h) as v)\n")
+    format!("{MOUNTED}dk.probe(*), id = 1, _(k, h @ {grid}) |> (k, unhex:(h) as v)\n")
 }
 
 /// A shim with the adapter's name that counts its starts, then becomes the

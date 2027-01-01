@@ -19,6 +19,7 @@ generator(ns)(*) :-
   |> (l.operation, l.success, l.met, l.goal, l.name, l.receipt)
   |> %(~> {operation, success, met, goal, name, receipt} as liminal)
   : lim_cte
+  =====
 
   ent_cte(*), ns_cte(*), lim_cte(*)
   |> +($.ns as name)

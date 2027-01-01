@@ -106,7 +106,7 @@ fn first_fo_rule(tree: &SyntaxTree) -> FoRule<'_> {
 /// production that would drift.
 #[test]
 fn a_query_scoped_binding_spells_its_subject_the_same_way() {
-    let tree = admits("adults(id): users(*) adults(*)");
+    let tree = admits("adults(id) :- users(*) ===== adults(*)");
     let cte = delightql_cst::walk(&tree)
         .find_map(|n| StandardCte::cast(n.node()))
         .expect("a standard binding");
@@ -126,7 +126,7 @@ fn a_query_scoped_binding_spells_its_subject_the_same_way() {
 /// consumer reads one shape whether the neck is `:` or `:-`.
 #[test]
 fn a_query_scoped_parameterized_binding_spells_its_subject_the_same_way() {
-    let tree = admits("twice(T(*), n)(*): T(*) twice(users(*), 2)(*)");
+    let tree = admits("twice(T(*), n)(*) :- T(*) ===== twice(users(*), 2)(*)");
     let cte = delightql_cst::walk(&tree)
         .find_map(|n| HoCte::cast(n.node()))
         .expect("a query-scoped parameterized binding");
@@ -162,7 +162,7 @@ fn a_parameterized_badge_stands_in_the_shared_heading() {
         .expect("a parameterized rule");
     assert!(badged(rule.head().expect("a rule has a heading")));
 
-    let query = admits("reach%(s)(node): _(node @ s) reach(1)(*)");
+    let query = admits("reach%(s)(node) :- _(node @ s) ===== reach(1)(*)");
     let cte = delightql_cst::walk(&query)
         .find_map(|n| HoCte::cast(n.node()))
         .expect("a query-scoped parameterized binding");

@@ -40,8 +40,8 @@ pub use phases::{Phase, Unresolved};
 pub use queries::{
     AuthoredCteSubject, CfeClause, CfeDefinition, CfeFormals, ContextMode, CteAuthority,
     CteBinding, CteEffectDeclaration, CteSubjectView, DangerSpec, DangerState,
-    HoDefinition, InlineDdlBody, InlineDdlSpec, LexicalHorizon, OptionSpec, OptionState, Query,
-    QueryLocalBlock, QueryLocalNames, QueryLocals, SigmaDefinition, StatementBlocks,
+    HoDefinition, InlineDdlBody, InlineDdlSpec, OptionSpec, OptionState, Query,
+    FactDefinition, QueryLocalBlock, QueryLocalNames, QueryLocals, SigmaDefinition, StatementBlocks,
 };
 pub(crate) use queries::{QueryLocalDemand, QueryLocalKind};
 pub use specs::{

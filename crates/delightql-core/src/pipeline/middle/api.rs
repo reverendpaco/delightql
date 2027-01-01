@@ -443,9 +443,13 @@ fn compile(
     if want == Want::Graph {
         return Ok(Windowed::Graph(super::core::dump::lines(&settled.graph).join("\n")));
     }
-    let program = matches!(settled.graph.statement(), super::core::graph::Statement::Program(_));
-    if program {
-        facade::admit(admission, "an effect")?;
+    if let super::core::graph::Statement::Program(program) = settled.graph.statement() {
+        let first = program.acts().first().map(|act| super::core::graph::Arena::rel(&settled.graph, act.receipt()).kind());
+        let demand = match first {
+            Some(super::core::node::RelKind::Receipt { act, .. }) => format!("'{}'", act.operation()),
+            _ => "this statement".to_string(),
+        };
+        facade::admit(admission, &demand)?;
     }
     let window = Window {
         graph: &settled.graph,

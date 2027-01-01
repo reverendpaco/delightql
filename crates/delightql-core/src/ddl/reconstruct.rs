@@ -456,7 +456,7 @@ mod tests {
         use crate::enums::EntityType;
 
         let total =
-            reconstruct::group(r#"grade(score -> letter ---- 90 -> "A"; _ -> "F")"#).unwrap();
+            reconstruct::group(r#"grade(score -> letter @ 90 -> "A"; _ -> "F")"#).unwrap();
         assert_eq!(
             total.entity_type(),
             EntityType::DqlDefaultFactFunctionExpression
@@ -464,7 +464,7 @@ mod tests {
         assert!(!total.entity_type().realizes_relation());
 
         let finite =
-            reconstruct::group(r#"grade(score -> letter ---- 90 -> "A"; null -> "unknown")"#)
+            reconstruct::group(r#"grade(score -> letter @ 90 -> "A"; null -> "unknown")"#)
                 .unwrap();
         assert_eq!(finite.entity_type(), EntityType::DqlFactExpression);
         assert!(finite.entity_type().realizes_relation());
@@ -472,7 +472,7 @@ mod tests {
 
     #[test]
     fn test_build_stacked_fact_definition() {
-        let source = r#"employee(Id, Name --- 0, "Gusti"; 1, "Diane")"#;
+        let source = r#"employee(Id, Name @ 0, "Gusti"; 1, "Diane")"#;
         let group = reconstruct::group(source).unwrap();
         assert_eq!(group.clauses().len(), 1);
         assert_eq!(group.name(), "employee");
@@ -545,7 +545,7 @@ mod tests {
 mod probe {
     #[test]
     fn probe_effect_body() {
-        let src = "main!(*) :-\n    source.orders(*), amount > 0 |> temp_table!(staged(*))(*) : s!\n    s!(*) |> returning!(*)\n";
+        let src = "main!(*) :-\n    source.orders(*), amount > 0 |> temp_table!(staged(*))(*) : s!\n    =====\n    s!(*) |> returning!(*)\n";
         let g = super::group(src).expect("group");
         for c in g.clauses() {
             if let crate::pipeline::asts::ddl::DdlBody::Relational(q) = &c.body {
@@ -728,7 +728,7 @@ mod fact_family_pins {
     /// one spelling.
     #[test]
     fn mixed_fact_and_rule_clauses_are_one_relational_definition() {
-        let built = group("b(\"seed\", \"X\")\nb(tag, x) :- _(tag, x ---- \"r\", \"Y\")").unwrap();
+        let built = group("b(\"seed\", \"X\")\nb(tag, x) :- _(tag, x @ \"r\", \"Y\")").unwrap();
         assert_eq!(built.kind(), DefKind::View);
         for other in ["b(1)\nb:(x) :- x + 1", "b(1)\nb(x) :- x > 0"] {
             let err = group(other).unwrap_err();

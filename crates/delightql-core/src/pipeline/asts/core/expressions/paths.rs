@@ -98,13 +98,13 @@ impl Path {
     }
 }
 
-/// `x:{.a.b}` — THE one accessor: exactly one path applied to one source.
+/// `x:.a.b` — THE one accessor: exactly one path applied to one source.
 ///
 /// The path is a `Path`, so nothing downstream asks whether this node's
 /// second child "is a path literal"; the type already answered.
 ///
 /// The source is still the broad value carrier because a definition body
-/// may path into a FORMAL (`d:(x) : x:{.name}`), and a formal is spelled as
+/// may path into a FORMAL (`d:(x) :- x:.name`), and a formal is spelled as
 /// an ordinary reference until the openness landing gives it a typed
 /// payload. Narrowing this to a named reference before then would make
 /// that body unbuildable.

@@ -296,7 +296,7 @@ fn a_reposition_addresses_by_the_one_reference_carrier() {
 #[test]
 fn json_access_and_a_path_binding_share_the_path_and_not_the_parent() {
     // The value side: a spec applied to a source.
-    let found = items("t(*) |> (d:{.a.b})");
+    let found = items("t(*) |> (d:.a.b)");
     let [OutItem::One(one)] = found.as_slice() else {
         panic!("expected one item, got {found:?}");
     };
@@ -435,9 +435,9 @@ fn a_path_step_is_a_key_or_an_index() {
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(steps("t(*) |> (d:{.a})"), vec!["key:a"]);
-    assert_eq!(steps("t(*) |> (d:{.0.a})"), vec!["index:0", "key:a"]);
-    assert_eq!(steps(r#"t(*) |> (d:{."a b"})"#), vec!["key:a b"]);
+    assert_eq!(steps("t(*) |> (d:.a)"), vec!["key:a"]);
+    assert_eq!(steps("t(*) |> (d:.0.a)"), vec!["index:0", "key:a"]);
+    assert_eq!(steps(r#"t(*) |> (d:."a b")"#), vec!["key:a b"]);
 }
 
 /// A reach that names nothing is no path. The door from a possibly-empty

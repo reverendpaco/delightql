@@ -121,7 +121,7 @@ fn rel_text(graph: &Graph, kind: &RelKind) -> String {
                     HeaderSlot::Bind(n) => n.to_string(),
                     HeaderSlot::Anon | HeaderSlot::Disregard => "_".to_string(),
                     HeaderSlot::Reuse { first, class } => format!("={first}:{class:?}"),
-                    HeaderSlot::Constraint { value, class } => format!("={value:?}:{class:?}"),
+                    HeaderSlot::Constraint { value, class, .. } => format!("={value:?}:{class:?}"),
                 })
                 .collect::<Vec<_>>()
                 .join(","),

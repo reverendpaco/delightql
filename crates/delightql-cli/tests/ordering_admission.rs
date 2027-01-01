@@ -9,10 +9,10 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-const R: &str = "r(*) : _(id, s @ 1, 20; 2, 30; 3, 10)\n";
+const R: &str = "r(*) :- _(id, s @ 1, 20; 2, 30; 3, 10)\n";
 
 fn sql(dir: &Path, query: &str) -> String {
-    sql_for(dir, &format!("{R}{query}"))
+    sql_for(dir, &format!("{R}=====\n{query}"))
 }
 
 fn sql_for(dir: &Path, source: &str) -> String {
@@ -112,7 +112,7 @@ fn an_ordering_inside_a_recursive_member_compiles_on_every_target() {
         "|> #(n desc) |> (n + 0 as n) |> #(n)",
         "|> #(n desc) |> #(n) |> #(n desc)",
     ] {
-        let source = format!("c(*) : _(n @ 1)\nc(*) : c(*) {stages} |> (n + 1 as n), n < 4\nc(*)");
+        let source = format!("c(*) :- _(n @ 1)\nc(*) :- c(*) {stages} |> (n + 1 as n), n < 4\n=====\nc(*)");
         let dir = tempfile::tempdir().unwrap();
         let sql = sql_for(dir.path(), &source);
         assert!(!sql.contains("ORDER BY"), "sqlite {stages}:\n{sql}");
@@ -122,7 +122,7 @@ fn an_ordering_inside_a_recursive_member_compiles_on_every_target() {
             let db = dir.path().join("probe.duckdb");
             std::fs::copy(&duckdb, &db).unwrap();
             let compile = format!(
-                "sys::execution.compile(\"sql\", \"{}\") |> (representation)",
+                "sys::execution.compile(\"sql\", \"{}\")(*) |> (representation)",
                 source.replace('"', "\"\"")
             );
             let output = Command::new(env!("CARGO_BIN_EXE_dql"))
@@ -151,9 +151,9 @@ fn an_ordering_inside_a_recursive_member_compiles_on_every_target() {
 #[test]
 fn a_dependent_later_bound_never_ranks_by_an_inner_ordering() {
     let dir = tempfile::tempdir().unwrap();
-    let sql = sql(
+    let sql = sql_for(
         dir.path(),
-        "h(x)(*) : r(*), s > $.x |> #(s desc), id > 0, #<1\n_(x @ 0; 15), h(x)(*)",
+        &format!("{R}h(x)(*) :- r(*), s > $.x |> #(s desc), id > 0, #<1\n=====\n_(x @ 0; 15), h(x)(*)"),
     );
     let lines: Vec<&str> = sql.lines().collect();
     assert!(!lines.iter().any(|l| l.contains("OVER (") && l.contains("DESC")), "{sql}");

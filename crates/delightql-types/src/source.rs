@@ -76,8 +76,8 @@ mod tests {
             (b"\xed\xa0\x80", "0xED at byte offset 0 (line 1, column 1) is not a UTF-8 sequence"),
             (b"\xe2\x28\xa1", "0xE2 at byte offset 0 (line 1, column 1) is not a UTF-8 sequence"),
             (
-                b"_(x ---- 1)\n_(y ---- \"\xc3\xa9\xff\")",
-                "0xFF at byte offset 24 (line 2, column 12) is not a UTF-8 sequence",
+                b"_(x @ 1)\n_(y @ \"\xc3\xa9\xff\")",
+                "0xFF at byte offset 18 (line 2, column 9) is not a UTF-8 sequence",
             ),
             (
                 b"_(x)\n\xe2\x82",
@@ -100,11 +100,11 @@ mod tests {
     #[test]
     fn well_formed_text_is_admitted_unchanged() {
         for admitted in [
-            "_(x ---- 1)",
-            "_(x ---- \"héllo, 世界 🌍\")",
-            "_(x ---- \"\u{FFFD}\")",
-            "_(x ---- \"a\0b\")",
-            "_(x ---- 1)\r\n",
+            "_(x @ 1)",
+            "_(x @ \"héllo, 世界 🌍\")",
+            "_(x @ \"\u{FFFD}\")",
+            "_(x @ \"a\0b\")",
+            "_(x @ 1)\r\n",
             "",
         ] {
             assert_eq!(

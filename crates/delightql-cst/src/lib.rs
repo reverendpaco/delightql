@@ -232,6 +232,31 @@ impl SyntaxTree {
         &self.parsed[..self.selector_len]
     }
 
+    /// Other text read as this tree's was: the same framing, the same
+    /// entrance. For a reader asking whether an edit of the author's text
+    /// would have parsed.
+    pub fn reread(&self, source: &str) -> SyntaxTree {
+        let selector = &self.parsed[..self.selector_len];
+        Parser::new().parse_with(selector, source, self.entrance)
+    }
+
+    /// The kind and authored extent of each node holding the authored byte
+    /// `at`, innermost first.
+    pub fn enclosing(&self, at: usize) -> Vec<(&str, std::ops::Range<usize>)> {
+        let raw = at + self.selector_len;
+        let mut node = self.tree.root_node().descendant_for_byte_range(raw, raw);
+        let mut out = Vec::new();
+        while let Some(found) = node {
+            let range = found.byte_range();
+            out.push((
+                found.kind(),
+                self.authored_offset(range.start)..self.authored_offset(range.end),
+            ));
+            node = found.parent();
+        }
+        out
+    }
+
     /// The entrance the host asked for.
     pub fn entrance(&self) -> Root {
         self.entrance

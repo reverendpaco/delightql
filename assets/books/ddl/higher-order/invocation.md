@@ -72,13 +72,15 @@ syntax as function pipes:
 
 ```delightql
 // Definition: table first, scalar second
-tagged(T(*),label)(*) : T(*) |> +($.label as tag)
+tagged(T(*),label)(*) :- T(*) |> +($.label as tag)
+=====
 
 // Direct invocation (always works):
 tagged(customer(*),"vip")(*)
 
-// A `:` definition lasts one query, so it is restated:
-tagged(T(*),label)(*) : T(*) |> +($.label as tag)
+// A definition above a divider lasts one query, so it is restated:
+tagged(T(*),label)(*) :- T(*) |> +($.label as tag)
+=====
 
 // Piped invocation with @:
 customer(*) |> tagged(@,"vip")(*)

@@ -42,7 +42,7 @@ pub enum DefKind {
     HoView,
     /// `name(data)` — inline data, no neck.
     Fact,
-    /// `name(inputs -> outputs ---- arms)` — inline data whose `->` declares
+    /// `name(inputs -> outputs @ arms)` — inline data whose `->` declares
     /// a functional mode. It is always callable; assembly grants the ordinary
     /// fact face only when no `_ -> outputs` default is present.
     FactFunction,

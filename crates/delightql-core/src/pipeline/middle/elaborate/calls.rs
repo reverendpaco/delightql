@@ -18,7 +18,7 @@ use crate::pipeline::middle::core::node::Consumer;
 use crate::pipeline::middle::core::refuse::{self, Refusal};
 use crate::pipeline::middle::facade::{
     self, CallArguments, ClauseFormals, ContextMode, DdlBody, DomainExpression, FunctionApplication, HoParam,
-    LexicalHorizon, ScalarArgument, SelectorItem, TruthExpression,
+    ScalarArgument, SelectorItem, TruthExpression,
 };
 
 /// A callable a value definition's callable formal designates: the
@@ -46,7 +46,6 @@ pub(super) struct ValueDefinition {
     display: String,
     blocks: usize,
     frames: usize,
-    horizon: Option<LexicalHorizon>,
     world: Option<usize>,
     local: bool,
     /// By position: whether the formal takes a callable.
@@ -216,7 +215,6 @@ impl Elaborator<'_, '_> {
             display: name.to_string(),
             blocks: block + 1,
             frames: self.blocks[block].frames,
-            horizon: Some(cfe.horizon()),
             world: None,
             local: true,
             callable,
@@ -272,7 +270,6 @@ impl Elaborator<'_, '_> {
             display: parts.display,
             blocks: parts.blocks,
             frames: parts.frames,
-            horizon: parts.horizon,
             world: parts.world,
             local: parts.world.is_none(),
             callable: callable.unwrap_or_default(),
@@ -322,6 +319,7 @@ impl Elaborator<'_, '_> {
             None => match self.unqualified_callee(&written)? {
                 Selected::Formal(_) => return Ok(Formals::Values),
                 Selected::Local(block) => return Ok(Formals::Definition(self.local_value_definition(block, &written)?)),
+                Selected::LocalFact(_) => return Ok(Formals::Values),
                 Selected::Family(family) => family,
                 Selected::None if self.declaration_stand_in().is_some() => return Ok(Formals::Unanswered),
                 Selected::None => return Ok(Formals::Values),
@@ -540,7 +538,6 @@ impl Elaborator<'_, '_> {
             definition.display.clone(),
             definition.blocks,
             definition.frames,
-            definition.horizon,
             definition.world,
         );
         self.within_definition(&mut environment, frame, f)
@@ -777,10 +774,9 @@ impl Elaborator<'_, '_> {
         std::mem::swap(&mut self.scopes, &mut scopes);
         std::mem::swap(&mut self.interiors, &mut interiors);
         std::mem::swap(&mut self.stages, &mut stages);
-        let body_blocks: Vec<(bool, LexicalHorizon)> = self.blocks.iter().map(|b| (b.hidden, b.horizon)).collect();
-        for (block, (h, horizon)) in self.blocks.iter_mut().zip(&blocks) {
-            block.hidden = *h;
-            block.horizon = *horizon;
+        let body_blocks: Vec<bool> = self.blocks.iter().map(|b| b.hidden).collect();
+        for (block, hidden) in self.blocks.iter_mut().zip(&blocks) {
+            block.hidden = *hidden;
         }
         let body_frames = self.frames.split_off(kept.min(self.frames.len()));
         self.frames.append(&mut hidden);
@@ -793,9 +789,8 @@ impl Elaborator<'_, '_> {
         std::mem::swap(&mut self.column_self, &mut column_self);
         let mut hidden = self.frames.split_off(kept.min(self.frames.len()));
         self.frames.extend(body_frames);
-        for (block, (h, horizon)) in self.blocks.iter_mut().zip(body_blocks) {
-            block.hidden = h;
-            block.horizon = horizon;
+        for (block, hidden) in self.blocks.iter_mut().zip(body_blocks) {
+            block.hidden = hidden;
         }
         std::mem::swap(&mut self.stages, &mut stages);
         std::mem::swap(&mut self.interiors, &mut interiors);
@@ -814,7 +809,7 @@ impl Elaborator<'_, '_> {
     pub(super) fn captured_name(
         &mut self,
         name: &Name,
-        ambiguous: fn(&Name) -> Refusal,
+        ambiguous: fn(&Name, &[String]) -> Refusal,
     ) -> Result<Option<ExprId>, Refusal> {
         let Some(env) = self.frames.last().and_then(|f| f.context) else {
             return Ok(None);
@@ -824,9 +819,16 @@ impl Elaborator<'_, '_> {
         };
         let mut scopes = std::mem::take(&mut entry.scopes);
         std::mem::swap(&mut self.scopes, &mut scopes);
+        // The suspended scopes are another stack: no condition being
+        // elaborated stands in one of them.
+        let conditions = std::mem::take(&mut self.conditions);
         let found = self.resolve_in_scopes(name, ambiguous);
+        self.conditions = conditions;
         std::mem::swap(&mut self.scopes, &mut scopes);
         self.suspended[env].scopes = scopes;
+        if matches!(found, Ok(Some(_))) {
+            self.note_outside();
+        }
         found
     }
 }
@@ -928,7 +930,7 @@ impl Elaborator<'_, '_> {
         }
         let parts = definition.parts();
         let mut environment =
-            super::instances::Definition::environment(parts.key, parts.display, parts.blocks, parts.frames, parts.horizon, parts.world);
+            super::instances::Definition::environment(parts.key, parts.display, parts.blocks, parts.frames, parts.world);
         // An arm's outputs, and the default's, read the inputs by their
         // declared names.
         let named: Vec<(Name, ExprId)> = mode.inputs.iter().cloned().zip(inputs.iter().copied()).collect();
@@ -987,7 +989,6 @@ impl Elaborator<'_, '_> {
             parts.display,
             parts.blocks,
             parts.frames,
-            parts.horizon,
             parts.world,
         );
         let header: Vec<HeaderSpec> = mode.heading().into_iter().map(HeaderSpec::Bind).collect();
@@ -1016,10 +1017,15 @@ impl Elaborator<'_, '_> {
         let name = local.as_str().to_string();
         let referent = match &qualifier {
             Some(q) => self.refer(&local, Some(q))?,
-            None if self.claim(&local, facade::QueryLocalDemand::Value)?.is_some() || self.callable_formal(&local).is_some() => {
-                return Err(refuse::mode_undeclared(&name))
-            }
-            None => self.refer(&local, None)?,
+            None if self.callable_formal(&local).is_some() => return Err(refuse::mode_undeclared(&name)),
+            None => match self.claim(&local, facade::QueryLocalDemand::Value)? {
+                Some((block, facade::QueryLocalKind::Fact)) => {
+                    let definition = self.local_fact_definition(block, &local)?;
+                    return self.fact_call(definition, &call.arguments, Some(&select.field.name), at);
+                }
+                Some(_) => return Err(refuse::mode_undeclared(&name)),
+                None => self.refer(&local, None)?,
+            },
         };
         match referent {
             Some(crate::pipeline::middle::select::Referent::Family(family)) => {

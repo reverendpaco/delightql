@@ -137,6 +137,8 @@ impl EffectExecutable for ConsultPredicate {
 
         let namespace = extract_string_literal(&arguments[1], "namespace")?;
 
+        let namespace = system.namespace_as_stored(&namespace)?;
+
         if namespace.is_empty() {
             return Err(DelightQLError::from(DirectiveBinding::Value {
                 message: "consult!() namespace cannot be empty".to_string(),

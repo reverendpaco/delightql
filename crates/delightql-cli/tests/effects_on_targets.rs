@@ -1116,12 +1116,15 @@ mark_processed!(*) :-
 main!(*) :-
     recent_orders(*) |> stdout!(*) |> temp_table!(staged(*))(*) : s!
     staged(*) ~> count:(*) as n, n = 0, exit!(*) : x!
+    =====
     staged(*), +customers(customer_id), amount > 0
       |> temp_view!(valid(*))(*) : v!
+    =====
     staged(*), \+customers(customer_id) |> quarantine!(*) : q!
     route!(*), mark_processed!(*) : rm!
     staged!!(*), \+customers(customer_id) or amount <= 0
       |> delete!(staged(*))(*) : k!
+    =====
     s!(+-) ; x!(+-) ; v!(+-) ; q!(+-) ; rm!(+-) ; k!(+-)
       |> stdout!(*)
       |> returning_other!(final_summary(*))(*)
@@ -1268,8 +1271,10 @@ main!(*) :-
     src(*), x >= 100 |> temp_table!(staged(*))(*) : s!
 
     staged(*) ~> count:(*) as n, n = 0, exit!(*) : x!
+    =====
 
     staged(*) |> insert!(sink(*))(*) : i!
+    =====
 
     s!(+-) ; x!(+-) ; i!(+-) |> stdout!(*) |> returning_other!(final_count(*))(*)
 "#,
@@ -1357,6 +1362,7 @@ fn pg_consult_plus_run_records_the_liminal_ledger_on_the_hub() {
 
 main!(*) :-
     orders(*) |> temp_table!(staged(*))(*) : s!
+    =====
     s!(*) |> returning!(*)
 "#,
     )

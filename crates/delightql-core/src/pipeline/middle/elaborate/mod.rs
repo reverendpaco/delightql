@@ -56,6 +56,24 @@ struct Scope {
     /// while it judges which arms a condition reads (a bare name is the
     /// step's result's, never an arm's).
     qualified_only: bool,
+    /// Whether the chain stands where a row reads it (an existence, a scalar
+    /// subquery): its head's merge is a match with what stands outside the
+    /// chain, an enclosing row or a formal, even with no scope open below.
+    dependent: bool,
+}
+
+/// What one condition of an interior reads, kept while it is elaborated
+/// (continuation-and-access-law: A CONDITION THAT NEVER LOOKS OUTSIDE).
+struct Reads {
+    /// The scope the condition stands in.
+    home: usize,
+    /// The column references that read the condition's own scope.
+    local: u32,
+    /// Whether any reference reads a row enclosing the condition's scope.
+    outside: bool,
+    /// The bare names read from the condition's own scope that an enclosing
+    /// row also publishes, each with who publishes it on each side.
+    shared: Vec<(Name, Vec<String>, Vec<String>)>,
 }
 
 /// A relation standing where a member will bind it.
@@ -160,8 +178,8 @@ struct Suspended {
     scopes: Vec<Scope>,
     interiors: usize,
     stages: Vec<usize>,
-    /// Each block's visibility and horizon.
-    blocks: Vec<(bool, LexicalHorizonState)>,
+    /// Each block's visibility.
+    blocks: Vec<bool>,
     /// The frames the body hides, after the first `frames_kept`.
     frames_kept: usize,
     hidden_frames: Vec<Frame>,
@@ -169,8 +187,6 @@ struct Suspended {
     flowing: Option<ExprId>,
     at: Standpoint,
 }
-
-type LexicalHorizonState = crate::pipeline::middle::facade::LexicalHorizon;
 
 pub(crate) struct Elaborator<'e, 's> {
     b: Builder,
@@ -188,12 +204,19 @@ pub(crate) struct Elaborator<'e, 's> {
     /// interior's member is admitted, which knows whether it stands over a
     /// dependent population.
     interiors: usize,
+    /// The window partitions and orderings being elaborated: a value in one
+    /// is read once per row of the window's input.
+    window_keys: usize,
     /// The scopes whose runs a pipe stage or an ordering being elaborated
     /// reads, innermost last: each stage's input is one formed row.
     stages: Vec<usize>,
     /// The definitions being elaborated, innermost last: the definition, its
-    /// actuals, and its frontier (`None` while the anchor is elaborated).
+    /// actuals, and its frontier (`None` until a base clause is built).
     building: Vec<Building>,
+    /// The definition whose self-reference was last read while it had no
+    /// frontier: how the clause being tried as its base is known to be a
+    /// recursive one. recursion-contract-law: EVERY RECURSION HAS A BASE CLAUSE.
+    premature: Option<String>,
     next_block: usize,
     /// The body standpoints of catalog definitions, by index.
     sites: Vec<Standpoint>,
@@ -242,10 +265,13 @@ pub(crate) struct Elaborator<'e, 's> {
     /// While an edge's conditions are elaborated: its two endpoints, each
     /// under the name its body reads it by; nothing else is in scope.
     edge_scope: Option<[(Name, BinderId); 2]>,
-    /// The anonymous tables written as a call's relation arguments: a
-    /// literal the text states before any data, which may witness a pivot
-    /// through the formal it binds.
-    call_literals: Vec<RelId>,
+    /// The conditions being elaborated, innermost last.
+    conditions: Vec<Reads>,
+    /// The tables the query's own text writes somewhere a membership may
+    /// read them by name: the anonymous tables written as a call's relation
+    /// arguments, and the facts of the query's own definitions. Each is a
+    /// literal the text states before any data, which may witness a pivot.
+    written_literals: Vec<RelId>,
     /// The passengers a column-bound scalar actual rides (A SCALAR ACTUAL
     /// KEEPS ITS OCCURRENCE): read only where the relation carrying them is.
     column_bound: std::collections::BTreeSet<crate::pipeline::middle::core::ids::PassengerId>,
@@ -390,8 +416,10 @@ impl<'e, 's> Elaborator<'e, 's> {
             frames: Vec::new(),
             at,
             interiors: 0,
+            window_keys: 0,
             stages: Vec::new(),
             building: Vec::new(),
+            premature: None,
             next_block: 0,
             sites: Vec::new(),
             designated: Vec::new(),
@@ -409,7 +437,8 @@ impl<'e, 's> Elaborator<'e, 's> {
             gate_spent: false,
             column: None,
             edge_scope: None,
-            call_literals: Vec::new(),
+            conditions: Vec::new(),
+            written_literals: Vec::new(),
             column_bound: std::collections::BTreeSet::new(),
             declaring: None,
             read_parts: Vec::new(),
@@ -458,7 +487,7 @@ impl Elaborator<'_, '_> {
             scopes: std::mem::take(&mut self.scopes),
             interiors: std::mem::take(&mut self.interiors),
             stages: std::mem::take(&mut self.stages),
-            blocks: self.blocks.iter().map(|b| (b.hidden, b.horizon)).collect(),
+            blocks: self.blocks.iter().map(|b| b.hidden).collect(),
             frames_kept: kept,
             hidden_frames: self.frames.split_off(kept),
             column_self: std::mem::replace(&mut self.column_self, ColumnSelf::Outside),
@@ -478,7 +507,7 @@ impl Elaborator<'_, '_> {
         self.flowing = suspended.flowing;
         self.column_self = suspended.column_self;
         self.frames.extend(suspended.hidden_frames);
-        for (block, (hidden, _)) in self.blocks.iter_mut().zip(suspended.blocks) {
+        for (block, hidden) in self.blocks.iter_mut().zip(suspended.blocks) {
             block.hidden = hidden;
         }
         self.interiors = suspended.interiors;

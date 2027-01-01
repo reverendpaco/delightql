@@ -172,8 +172,8 @@ impl<'t> Normalizer<'t> {
     /// carriers hold a spelling rather than an identity, so the strop is
     /// resolved here — the interior, never the backticks.
     /// The qualifier a reference wrote, as written. The spelling carries
-    /// its own strop, and flattening it to characters here is what makes a
-    /// case-sensitive scope unreachable through an ordinal.
+    /// its own strop, and flattening it to characters here loses the strop
+    /// a scope named outside the bare shape is reached by.
     fn written_qualifier(
         &mut self,
         node: Option<cst::Qualifier<'t>>,
@@ -251,16 +251,12 @@ impl<'t> Normalizer<'t> {
          -> Result<Option<(u16, bool)>> {
             slot.map(|number| {
                 let text = normalizer.text(number);
-                let (digits, reverse) = match text.strip_prefix('-') {
-                    Some(rest) => (rest, true),
-                    None => (text, false),
-                };
-                digits
-                    .parse::<u16>()
-                    .map(|position| (position, reverse))
+                let position = super::ground::whole_number(text, "a span end")?;
+                u16::try_from(position.unsigned_abs())
+                    .map(|magnitude| (magnitude, text.starts_with('-')))
                     .map_err(|_| {
-                        crate::diagnostic::DelightQLError::from(crate::diagnostic::Parse::General {
-                            message: format!("invalid span endpoint: {text}"),
+                        crate::diagnostic::DelightQLError::from(crate::diagnostic::Parse::Number {
+                            message: format!("`{text}` is too large for a span end"),
                         })
                     })
             })
@@ -330,6 +326,31 @@ impl<'t> Normalizer<'t> {
             };
             if glued {
                 return Err(crate::pipeline::parse::diagnosis::dash_comment());
+            }
+        }
+        // A DASH TOUCHING A PATH IS NOT ARITHMETIC. `c:.first-name` and
+        // `c:.a-1` read as subtractions and a missing key is NULL, so the
+        // slip answers silently; a minus written directly after a path
+        // refuses, whatever follows it. A gap before it is a subtraction
+        // (`c:.a -1`), and a negative step's dash follows a dot.
+        if let (
+            crate::pipeline::asts::vocabulary::BinOp::Sub,
+            cst::Operand::NonInfixApplication(cst::NonInfixApplication::JsonAccess(_)),
+        ) = (operator, left)
+        {
+            if let (Some(l), Some(sign), Some(r)) = (
+                self.tree.byte_range(left),
+                self.tree.byte_range(written),
+                self.tree.byte_range(right),
+            ) {
+                if l.end == sign.start {
+                    let key_like = sign.end == r.start;
+                    return Err(crate::pipeline::parse::diagnosis::dash_after_path(
+                        self.text(left),
+                        self.text(right),
+                        key_like,
+                    ));
+                }
             }
         }
         let left = self.operand(left)?;
@@ -520,26 +541,30 @@ impl<'t> Normalizer<'t> {
     /// A call's argument row. The `%` prefix is an argument MODIFIER — the
     /// values dedupe before the function sees them — not a call to something
     /// named DISTINCT.
+    /// `%` MODIFIES THIS ARGUMENT. It is argument data, so it rides on the
+    /// argument's value and cannot be manufactured anywhere a domain
+    /// expression stands.
+    pub(crate) fn value_argument(&mut self, argument: cst::ValueArgument<'t>) -> Result<ArgumentValue> {
+        let mut distinct = false;
+        let mut value = None;
+        for child in argument.children() {
+            match child {
+                cst::ValueArgumentChild::DistinctMark(_) => distinct = true,
+                cst::ValueArgumentChild::DomainExpression(expression) => value = Some(expression),
+            }
+        }
+        let value = self.require(value, "an argument has a value")?;
+        let value = self.domain_expression(value)?;
+        Ok(ArgumentValue {
+            distinct,
+            placed_by_default: false,
+            value,
+        })
+    }
+
     pub(crate) fn argument(&mut self, node: cst::Argument<'t>) -> Result<Argument> {
         match node {
-            cst::Argument::ValueArgument(argument) => {
-                let mut distinct = false;
-                let mut value = None;
-                for child in argument.children() {
-                    match child {
-                        cst::ValueArgumentChild::DistinctMark(_) => distinct = true,
-                        cst::ValueArgumentChild::DomainExpression(expression) => {
-                            value = Some(expression)
-                        }
-                    }
-                }
-                let value = self.require(value, "an argument has a value")?;
-                let value = self.domain_expression(value)?;
-                // `%` MODIFIES THIS ARGUMENT. It is argument data, so it
-                // rides on the argument's value and cannot be manufactured
-                // anywhere a domain expression stands.
-                Ok(Argument::Value(ArgumentValue { distinct, value }))
-            }
+            cst::Argument::ValueArgument(argument) => Ok(Argument::Value(self.value_argument(argument)?)),
             // AN ARGUMENT MAY ENUMERATE: `count:(*)`, `f:(/re/)`. It stands
             // for the several values it covers and computes none.
             cst::Argument::Spread(spread) => Ok(Argument::Spread(self.spread(spread)?)),
@@ -855,7 +880,7 @@ impl<'t> Normalizer<'t> {
 
     /// The one builder behind both open spellings.
     ///
-    /// Zero holes means implicit landing: `x >> upper:(y)` is `upper(x, y)`.
+    /// Zero holes means implicit landing: `x >> f:(y)` is `f:(y, x)`.
     /// The position that applies the callable supplies the slot, so the
     /// elision is honoured by leaving the argument row as written.
     fn open_application(
@@ -1250,19 +1275,27 @@ has no reading. Parenthesize the operand the pipe receives."
         let mut accessor = None;
         for child in node.children() {
             match child {
-                cst::JsonAccessChild::NamedReference(reference) => source = Some(reference),
+                cst::JsonAccessChild::NamedReference(reference) => {
+                    source = Some(DomainExpression::Reference(Reference::Named(NamedReference(
+                        self.authored_column(reference)?,
+                    ))))
+                }
+                // A definition's own parameter is read by its selection.
+                cst::JsonAccessChild::ParameterReference(parameter) => {
+                    source = Some(DomainExpression::Reference(Reference::Argument(
+                        self.parameter_reference(parameter)?,
+                    )))
+                }
                 cst::JsonAccessChild::JsonAccessor(node) => accessor = Some(node),
             }
         }
         let source = self.require(source, "a json access has a source")?;
         let accessor = self.require(accessor, "a json access has an accessor")?;
-        let path = self.require(accessor.child(), "an accessor has a path")?;
+        let path = self.path_of(accessor.children())?;
         Ok(DomainExpression::Application(
             FunctionApplication::JsonAccess(crate::pipeline::asts::core::JsonAccess {
-                source: Box::new(DomainExpression::Reference(Reference::Named(
-                    NamedReference(self.authored_column(source)?),
-                ))),
-                path: self.path(path)?,
+                source: Box::new(source),
+                path,
             }),
         ))
     }
@@ -1476,7 +1509,13 @@ has no reading. Parenthesize the operand the pipe receives."
     /// A path never evaluates alone: it travels only into the positions that
     /// APPLY it to a source, and it arrives there as a `Path`.
     pub(crate) fn path(&self, node: cst::Path<'t>) -> Result<Path> {
-        let steps = self.path_steps(node)?;
+        self.path_of(node.children())
+    }
+
+    /// The same, over the keys themselves: an accessor writes its keys with
+    /// no node around them.
+    fn path_of(&self, keys: impl Iterator<Item = cst::PathKey<'t>>) -> Result<Path> {
+        let steps = self.keys_steps(keys)?;
         Path::try_from_steps(steps).ok_or_else(|| {
             Internal::invariant(
                 "normalize::value",
@@ -1489,8 +1528,12 @@ has no reading. Parenthesize the operand the pipe receives."
     /// written where an index already chose the container reaches the same
     /// way as one written on its own.
     pub(crate) fn path_steps(&self, node: cst::Path<'t>) -> Result<Vec<PathStep>> {
+        self.keys_steps(node.children())
+    }
+
+    fn keys_steps(&self, keys: impl Iterator<Item = cst::PathKey<'t>>) -> Result<Vec<PathStep>> {
         let mut steps = Vec::new();
-        for key in node.children() {
+        for key in keys {
             let step = match key {
                 cst::PathKey::PathName(name) => {
                     let name = self.require(name.child(), "a path name is an identifier")?;
@@ -1517,7 +1560,7 @@ has no reading. Parenthesize the operand the pipe receives."
 
 /// One numeric path key: a position written in decimal digits, a minus
 /// sign counting from the end.
-fn path_index(text: &str) -> Result<i64> {
+pub(super) fn path_index(text: &str) -> Result<i64> {
     let digits = text.strip_prefix('-').unwrap_or(text);
     let index = (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
         .then(|| text.parse::<i64>().ok())
@@ -1601,6 +1644,20 @@ pub(crate) fn comparison_operator(text: &str) -> Option<crate::pipeline::asts::v
     })
 }
 
+/// A backslash before a brace, or ending a template's text: no escape
+/// spells a brace.
+fn escaped_brace(brace: Option<char>) -> DelightQLError {
+    let (met, brace) = match brace {
+        Some(brace) => (format!("a backslash does not escape `{brace}` in a template"), brace),
+        None => ("a backslash stands before `{` or at a template's end, and escapes nothing there".to_string(), '{'),
+    };
+    DelightQLError::from(Parse::TemplateEscape {
+        message: format!(
+            "{met} (the escapes are \\n \\t \\\\ \\q \\Q). A literal brace is an inserted string: `{{\"{brace}\"}}`"
+        ),
+    })
+}
+
 /// Escapes belong to template text and to nothing else: a plain string
 /// literal carries its bytes as written.
 fn template_escapes(text: &str) -> Result<String> {
@@ -1617,6 +1674,7 @@ fn template_escapes(text: &str) -> Result<String> {
             Some('\\') => out.push('\\'),
             Some('q') => out.push('\''),
             Some('Q') => out.push('"'),
+            Some(brace @ ('{' | '}')) => return Err(escaped_brace(Some(brace))),
             Some(other) => {
                 return Err(DelightQLError::from(Parse::TemplateEscape {
     message: format!(
@@ -1624,11 +1682,9 @@ fn template_escapes(text: &str) -> Result<String> {
                     ),
 }))
             }
-            None => {
-                return Err(DelightQLError::from(Parse::TemplateEscape {
-    message: "a template ends in a trailing backslash".to_string(),
-}))
-            }
+            // The text of a template ends where an insertion opens, so the
+            // backslash stands before a `{` or at the template's end.
+            None => return Err(escaped_brace(None)),
         }
     }
     Ok(out)

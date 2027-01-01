@@ -11,7 +11,7 @@ pub fn write_identifier_with_stropping(
     dialect: SqlDialect,
     pack: &DialectPack,
 ) -> Result<(), GeneratorError> {
-    if stropped || needs_quoting(ident) {
+    if stropped || needs_quoting(ident) || !keeps_unquoted(ident, dialect) {
         write_delimited(sql, ident, dialect, pack)
     } else {
         sql.push_str(ident);
@@ -71,6 +71,19 @@ pub fn write_delimited(
     }
 
     Ok(())
+}
+
+/// Whether `dialect` keeps an unquoted identifier in the spelling written.
+/// A NAME IS PUBLISHED AS WRITTEN, and a name a database holds is reached
+/// in the spelling it holds: PostgreSQL lowercases an unquoted identifier,
+/// so one carrying a capital reaches a different name there, or publishes
+/// one, unless it is delimited. SQLite and DuckDB keep the spelling and
+/// compare without case; MySQL and SQL Server keep it too.
+fn keeps_unquoted(ident: &str, dialect: SqlDialect) -> bool {
+    match dialect {
+        SqlDialect::PostgreSQL => !ident.bytes().any(|byte| byte.is_ascii_uppercase()),
+        SqlDialect::SQLite | SqlDialect::DuckDB | SqlDialect::MySQL | SqlDialect::SqlServer => true,
+    }
 }
 
 /// Returns true if an identifier needs quoting in SQL output.
@@ -1039,6 +1052,23 @@ mod tests {
         assert!(needs_quoting("with-dash"));
         assert!(needs_quoting("123start"));
         assert!(needs_quoting(""));
+    }
+
+    /// PostgreSQL lowercases an unquoted identifier: `BirthDate` unquoted
+    /// reaches `birthdate`, and publishes it. The targets that keep the
+    /// spelling leave it bare.
+    #[test]
+    fn a_capital_is_delimited_where_the_target_would_fold_it() {
+        let pack = seeded_pack();
+        let written = |ident: &str, dialect| {
+            let mut sql = String::new();
+            write_identifier_with_stropping(&mut sql, ident, false, dialect, &pack).unwrap();
+            sql
+        };
+        assert_eq!(written("BirthDate", SqlDialect::PostgreSQL), "\"BirthDate\"");
+        assert_eq!(written("birth_date", SqlDialect::PostgreSQL), "birth_date");
+        assert_eq!(written("BirthDate", SqlDialect::SQLite), "BirthDate");
+        assert_eq!(written("BirthDate", SqlDialect::DuckDB), "BirthDate");
     }
 
     fn seeded_pack() -> DialectPack {

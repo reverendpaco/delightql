@@ -85,8 +85,12 @@ impl EffectExecutable for GroundPredicate {
         }
 
         let data_ns = extract_string_literal(&arguments[0], "data_ns")?;
+
+        let data_ns = system.namespace_as_stored(&data_ns)?;
         let lib_ns = extract_string_literal(&arguments[1], "lib_ns")?;
+        let lib_ns = system.namespace_as_stored(&lib_ns)?;
         let new_ns_name = extract_string_literal(&arguments[2], "new_ns_name")?;
+        let new_ns_name = system.namespace_as_stored(&new_ns_name)?;
 
         if data_ns.is_empty() || lib_ns.is_empty() || new_ns_name.is_empty() {
             return Err(DelightQLError::from(DirectiveBinding::Value {

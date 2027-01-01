@@ -380,7 +380,7 @@ fn std_help_names_the_meta_ize_sigil_the_language_reads() {
     assert!(row.status.success(), "{}", text(&row.stderr));
     assert_eq!(text(&row.stdout), "sigil\n^\n");
 
-    let used = dql(dir.path(), &["query", "_(a @ 1) : t\nt(^)"]);
+    let used = dql(dir.path(), &["query", "_(a @ 1) : t\n=====\nt(^)"]);
     assert!(used.status.success(), "{}", text(&used.stderr));
     assert!(text(&used.stdout).contains("column_name"));
 }

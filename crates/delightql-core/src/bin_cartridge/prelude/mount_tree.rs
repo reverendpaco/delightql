@@ -92,6 +92,7 @@ impl EffectExecutable for MountTreePredicate {
 
         let db_uri = extract_string_literal(&arguments[0], "db_uri")?;
         let namespace = extract_string_literal(&arguments[1], "namespace")?;
+        let namespace = system.namespace_as_stored(&namespace)?;
         let returned_rows = mount_tree_act(system, &db_uri, &namespace)?;
         Ok(EntityResult::Receipt(super::descriptor_tree_receipt(
             "mount_tree",

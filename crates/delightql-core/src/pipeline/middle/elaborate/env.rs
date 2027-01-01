@@ -81,7 +81,7 @@ impl Elaborator<'_, '_> {
     /// answers to it, outward. A name lost by collision in a scope is
     /// ambiguous there; a latent dimension answers to no name.
     fn resolve_bare(&mut self, name: &Name) -> Result<ExprId, Refusal> {
-        self.resolve_bare_as(name, |n| refuse::ambiguous_column(n))
+        self.resolve_bare_as(name, refuse::ambiguous_among)
     }
 
     /// A transform's bare target, resolved as any bare name; an ambiguous
@@ -90,7 +90,7 @@ impl Elaborator<'_, '_> {
         self.resolve_bare_as(name, refuse::ambiguous_transform_target)
     }
 
-    fn resolve_bare_as(&mut self, name: &Name, ambiguous: fn(&Name) -> Refusal) -> Result<ExprId, Refusal> {
+    fn resolve_bare_as(&mut self, name: &Name, ambiguous: fn(&Name, &[String]) -> Refusal) -> Result<ExprId, Refusal> {
         if let Some(formal) = self.named_formal(name) {
             return Ok(formal);
         }
@@ -103,9 +103,35 @@ impl Elaborator<'_, '_> {
         Err(refuse::column(name.as_str(), "no live scope publishes this name"))
     }
 
+    /// The members of an open scope that publish `name`, each as the author
+    /// would address it: by its qualifier, or as the relation it reads.
+    fn publishers(&self, scope: usize, name: &Name) -> Vec<String> {
+        use crate::pipeline::middle::core::node::{ReadSource, RelKind};
+        self.scopes[scope]
+            .run
+            .members()
+            .filter(|m| !answers_to(self.b.binder(m.binder()).heading(), name).is_empty())
+            .map(|m| match (m.scope(), self.b.rel(m.rel()).kind()) {
+                (Some(q), _) => format!("`{q}.{name}`"),
+                (
+                    None,
+                    RelKind::Read {
+                        source: ReadSource::Catalog { name: table, .. },
+                        ..
+                    },
+                ) => format!("`{table}(…)`"),
+                (None, _) => "an unnamed relation".to_string(),
+            })
+            .collect()
+    }
+
     /// A bare name in the open scopes, innermost first: `None` when no
     /// scope answers to it.
-    pub(super) fn resolve_in_scopes(&mut self, name: &Name, ambiguous: fn(&Name) -> Refusal) -> Result<Option<ExprId>, Refusal> {
+    pub(super) fn resolve_in_scopes(
+        &mut self,
+        name: &Name,
+        ambiguous: fn(&Name, &[String]) -> Refusal,
+    ) -> Result<Option<ExprId>, Refusal> {
         for i in (0..self.scopes.len()).rev() {
             if self.scopes[i].qualified_only {
                 continue;
@@ -115,13 +141,14 @@ impl Elaborator<'_, '_> {
             match answering.as_slice() {
                 [one] => {
                     let cell = self.scopes[i].run.outputs()[*one].1;
+                    self.note_read(i, Some(name));
                     return Ok(Some(self.cell_value(cell)));
                 }
-                [_, _, ..] => return Err(ambiguous(name)),
+                [_, _, ..] => return Err(ambiguous(name, &self.publishers(i, name))),
                 [] => {}
             }
             if !lost(heading, name).is_empty() {
-                return Err(ambiguous(name));
+                return Err(ambiguous(name, &self.publishers(i, name)));
             }
             let latent = heading.positions().iter().any(|p| {
                 p.visibility == Visibility::Latent
@@ -157,11 +184,8 @@ impl Elaborator<'_, '_> {
         if qualifier.as_str() == "_" && !qualifier.is_stropped() {
             return self.resolve_deictic(name);
         }
-        for i in (0..self.scopes.len()).rev() {
-            let member = self.scopes[i].run.answering(qualifier)?.map(|m| m.binder());
-            let Some(binder) = member else {
-                continue;
-            };
+        if let Some((i, binder)) = self.answering_scope(qualifier, &format!("{qualifier}.{name}"))? {
+            self.note_read(i, None);
             let heading = self.b.binder(binder).heading();
             let found: Vec<(usize, bool)> = heading
                 .positions()
@@ -223,6 +247,9 @@ impl Elaborator<'_, '_> {
             })
             .map(|(k, _)| k)
             .collect();
+        // The unnamed output may stand at any level: it is never the
+        // mistake a condition's reads are kept to find.
+        self.note_outside();
         match found.as_slice() {
             [k] => Ok(self.b.col(binder, *k as u16)),
             [] => Err(refuse::column(&spelled, "the unnamed pipe output does not publish this name")),
@@ -259,12 +286,14 @@ impl Elaborator<'_, '_> {
                     .map(|k| displayed[k])
                     .ok_or_else(|| refuse::column(&format!("|{position}|"), "past the displayed heading"))?;
                 let cell = top.run.outputs()[index].1;
+                self.note_read(self.scopes.len() - 1, None);
                 Ok(self.cell_value(cell))
             }
             Some(q) => {
-                let Some(binder) = self.answering_member(q)? else {
+                let Some((scope, binder)) = self.answering_scope(q, &format!("{q}|{position}|"))? else {
                     return Err(refuse::not_a_scope(&q.to_string(), &format!("{q}|{position}|"), &self.live_scopes()));
                 };
+                self.note_read(scope, None);
                 let displayed: Vec<usize> = self.b.binder(binder).heading().displayed().map(|(i, _)| i).collect();
                 let index = pick(displayed.len())
                     .map(|k| displayed[k])
@@ -282,21 +311,86 @@ impl Elaborator<'_, '_> {
         start: Option<(u16, bool)>,
         end: Option<(u16, bool)>,
     ) -> Result<Vec<ExprId>, Refusal> {
-        let Some(binder) = self.answering_member(q)? else {
+        let Some((_, binder)) = self.answering_scope(q, &format!("{q}|:|"))? else {
             return Err(refuse::not_a_scope(&q.to_string(), &format!("{q}|:|"), &self.live_scopes()));
         };
         let positions = selector::span(self.b.binder(binder).heading(), start, end)?;
         Ok(positions.into_iter().map(|k| self.b.col(binder, k as u16)).collect())
     }
 
-    /// The member a qualifier answers, in the innermost scope that has one.
-    fn answering_member(&self, q: &Name) -> Result<Option<BinderId>, Refusal> {
-        for scope in self.scopes.iter().rev() {
+    /// The member a qualifier answers and the scope holding it. A qualifier
+    /// two open scopes answer to addresses neither (addressing-matrix-law:
+    /// TWO LIVE SCOPES NEVER SHARE A NAME): reading the nearer one would
+    /// silently turn a test against the enclosing row into a test of the
+    /// interior's row against itself.
+    fn answering_scope(&self, q: &Name, spelled: &str) -> Result<Option<(usize, BinderId)>, Refusal> {
+        let mut found = None;
+        for (i, scope) in self.scopes.iter().enumerate().rev() {
             if let Some(member) = scope.run.answering(q)? {
-                return Ok(Some(member.binder()));
+                if found.is_some() {
+                    return Err(refuse::scope_shared(q, spelled));
+                }
+                found = Some((i, member.binder()));
             }
         }
-        Ok(None)
+        Ok(found)
+    }
+
+    /// Record a column reference answered by scope `scope` in every
+    /// condition being elaborated; `bare` is its name when it was written
+    /// with no qualifier.
+    fn note_read(&mut self, scope: usize, bare: Option<&Name>) {
+        for k in 0..self.conditions.len() {
+            let home = self.conditions[k].home;
+            if scope < home {
+                self.conditions[k].outside = true;
+            } else if scope == home {
+                self.conditions[k].local += 1;
+                let Some(name) = bare else { continue };
+                if self.conditions[k].shared.iter().any(|(n, _, _)| n == name) {
+                    continue;
+                }
+                let enclosing = (0..home).rev().find(|&j| {
+                    let heading = self.scopes[j].run.heading();
+                    !self.scopes[j].qualified_only
+                        && (!answers_to(heading, name).is_empty() || !lost(heading, name).is_empty())
+                });
+                if let Some(j) = enclosing {
+                    let shared = (name.clone(), self.publishers(home, name), self.publishers(j, name));
+                    self.conditions[k].shared.push(shared);
+                }
+            }
+        }
+    }
+
+    /// Elaborate one condition (a comparison, a membership, a predicate
+    /// call) and judge what it read: two or more column references, none of
+    /// an enclosing row, one of them a bare name an enclosing row also
+    /// publishes, is a condition that was probably meant to look outside.
+    pub(super) fn condition<T>(&mut self, read: impl FnOnce(&mut Self) -> Result<T, Refusal>) -> Result<T, Refusal> {
+        let Some(home) = self.scopes.len().checked_sub(1) else {
+            return read(self);
+        };
+        self.conditions.push(super::Reads {
+            home,
+            local: 0,
+            outside: false,
+            shared: Vec::new(),
+        });
+        let out = read(self);
+        let reads = self.conditions.pop().expect("the condition's reads");
+        let out = out?;
+        if reads.local >= 2 && !reads.outside && !reads.shared.is_empty() {
+            return Err(refuse::condition_never_looks_outside(&reads.shared));
+        }
+        Ok(out)
+    }
+
+    /// Mark every condition being elaborated as reading an enclosing row.
+    pub(super) fn note_outside(&mut self) {
+        for reads in self.conditions.iter_mut() {
+            reads.outside = true;
+        }
     }
 
     /// Every displayed position of a qualified member, or of the innermost
@@ -330,7 +424,7 @@ impl Elaborator<'_, '_> {
                 Ok(cells.into_iter().map(|c| self.cell_value(c)).collect())
             }
             Some(q) => {
-                let Some(binder) = self.answering_member(q)? else {
+                let Some((_, binder)) = self.answering_scope(q, &format!("{q}.*"))? else {
                     return Err(refuse::not_a_scope(&q.to_string(), &format!("{q}.*"), &self.live_scopes()));
                 };
                 if self.b.binder(binder).heading().positions().iter().any(|p| p.visibility == Visibility::Latent) {

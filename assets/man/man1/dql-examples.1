@@ -133,9 +133,11 @@ _(a, b @ 1, 2 ; 3, 4)        // heading @ rows; ; separates rows
 A table access is a pattern that must cover \fBevery\fR column: bind a
 position with a name, discard it with \fB_\fR, keep everything with
 \fB*\fR. Here the first line makes \fBusers(user_id, name, age)\fR for
-this one query (\fB: users\fR names it):
+this one query (\fB: users\fR names it, and the \fB=====\fR line ends
+the definitions):
 .EX
 _(user_id, name, age @ 1, "ada", 36 ; 2, "bob", 17) : users
+=====
 users(_, name, _)            // just the names
 // name
 // ada
@@ -144,6 +146,7 @@ users(_, name, _)            // just the names
 .PP
 .EX
 _(user_id, name, age @ 1, "ada", 36 ; 2, "bob", 17) : users
+=====
 users(uid, name, age), age > 30
 // uid  name  age
 // 1    ada   36
@@ -153,6 +156,7 @@ To see the columns a pattern must cover, in order, meta\-ize the table
 with \fB^\fR:
 .EX
 _(user_id, name, age @ 1, "ada", 36) : users
+=====
 users(^)
 // scope  column_name  ordinal
 // users  user_id      1
@@ -244,11 +248,12 @@ _(x @ 1 ; null), x != null   // "x is not null"
 // 1
 .EE
 .SS Recursion \(em a CTE that references its own name
-These three lines are one query: the first two define \fBnums\fR, the
-third reads it.
+These lines are one query: the first two define \fBnums\fR, the
+\fB=====\fR line ends the definitions, and the last reads it.
 .EX
 _(n @ 1) : nums
 nums(*), n < 100 |> (n + 1 as n) : nums
+=====
 nums(*) ~> sum:(n) as total
 // total
 // 5050
@@ -257,6 +262,7 @@ nums(*) ~> sum:(n) as total
 .EX
 _(id, name, age @ 1, "ada", 36 ; 2, "bob", 17 ; 3, "cy", 40) : people
 _(name, age @ "ada", 36) : grownups
+=====
 people(_, name, age), +grownups(name, age)    // rows WITH a grownups row
 // name  age
 // ada   36
@@ -265,6 +271,7 @@ people(_, name, age), +grownups(name, age)    // rows WITH a grownups row
 .EX
 _(id, name, age @ 1, "ada", 36 ; 2, "bob", 17 ; 3, "cy", 40) : people
 _(name, age @ "ada", 36) : grownups
+=====
 people(_, name, age), \e+grownups(name, age)   // rows WITHOUT one
 // name  age
 // bob   17
@@ -279,6 +286,7 @@ condition inside, after a leading comma:
 .EX
 _(id, name, age @ 1, "ada", 36 ; 2, "bob", 17 ; 3, "cy", 40) : people
 _(name, age @ "ada", 36) : grownups
+=====
 people(*), \e+grownups(*.(name))               // no grownups row by this name
 // id  name  age
 // 2   bob   17
@@ -288,6 +296,7 @@ people(*), \e+grownups(*.(name))               // no grownups row by this name
 .EX
 _(id, name, age @ 1, "ada", 36 ; 2, "bob", 17 ; 3, "cy", 40) : people
 _(name, age @ "ada", 36) : grownups
+=====
 people(*) as p, +grownups(, name = p.name)
 // id  name  age
 // 1   ada   36
@@ -312,9 +321,10 @@ _(dept, n @ "eng", 1 ; "eng", 2 ; "ops", 5)
 .SS Pipe landing is strict
 A piped relation lands at the LAST parameter of a parameterized rule,
 or at exactly one explicit \fB@\fR. Each query below defines its rule
-with \fB:\fR, for that query only:
+above a \fB=====\fR line, for that query only:
 .EX
-labelled(label, T(*))(*) : T(*) |> +($.label as tag)
+labelled(label, T(*))(*) :- T(*) |> +($.label as tag)
+=====
 _(x @ 1 ; 2) |> labelled("young")(*)     // lands at T(*), the last parameter
 // x  tag
 // 1  young
@@ -322,7 +332,8 @@ _(x @ 1 ; 2) |> labelled("young")(*)     // lands at T(*), the last parameter
 .EE
 .PP
 .EX
-tagged(T(*), label)(*) : T(*) |> +($.label as tag)
+tagged(T(*), label)(*) :- T(*) |> +($.label as tag)
+=====
 _(x @ 1 ; 2) |> tagged(@, "young")(*)    // @ says where the pipe goes
 // x  tag
 // 1  young

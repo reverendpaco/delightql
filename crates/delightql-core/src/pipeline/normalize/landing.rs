@@ -23,8 +23,11 @@
 //! the refusal names the binder spelling.
 //!
 //! After this the pipe is GONE. A piped call and a directly-written call are
-//! the same nested application, so nothing downstream branches on how the
-//! call arrived.
+//! the same nested application. One fact outlives it: a value that took the
+//! default landing beside written arguments says so
+//! (`ArgumentValue::placed_by_default`), because the final place is the last
+//! formal of a DECLARED row and only name resolution knows whether the
+//! callee declares one.
 
 use crate::diagnostic::{Ho, Landing};
 use crate::error::{DelightQLError, Result};
@@ -37,7 +40,7 @@ use crate::pipeline::ast_visit::{
 use crate::pipeline::asts::core::operators::HoArgument;
 use crate::pipeline::asts::core::expressions::ValueTemplatePart;
 use crate::pipeline::asts::core::{
-    Callable, DomainExpression, FunctionApplication, StandardApplication, Unresolved,
+    ArgumentValue, Callable, DomainExpression, FunctionApplication, StandardApplication, Unresolved,
 };
 
 type Domex = DomainExpression<Unresolved>;
@@ -258,7 +261,7 @@ fn land_in_application(
 ) -> Result<StandardApplication<Unresolved>> {
     match holes_in_application(&application)? {
         // ZERO HOLES: the default landing, the row's final place. This is
-        // why `x >> upper:(y)` means `upper(y, x)`.
+        // why `x >> f:(y)` means `f:(y, x)`.
         0 => {
             use crate::pipeline::asts::core::operators::{CallArguments, ScalarArgument};
             let call = application.call_mut();
@@ -273,7 +276,14 @@ fn land_in_application(
                     ));
                 }
             };
-            call.arguments = CallArguments::Scalar(land_final(ScalarArgument::plain(flowing.clone()), arguments));
+            // Beside written arguments the place is a default the author
+            // did not write; alone, it is the only place there is.
+            let landed = if arguments.is_empty() {
+                ArgumentValue::plain(flowing.clone())
+            } else {
+                ArgumentValue::placed_by_default(flowing.clone())
+            };
+            call.arguments = CallArguments::Scalar(land_final(ScalarArgument::Value(landed), arguments));
             Ok(application)
         }
         _ => spend_in_application(application, flowing),

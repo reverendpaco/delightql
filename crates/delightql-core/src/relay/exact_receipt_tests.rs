@@ -90,7 +90,7 @@ fn the_packaged_payload_releases_the_rows_the_fused_release_does() {
         );
         let observed = rows(
             &mut relay,
-            &format!("{payload} |> returning!(*) : r!\nr!()(*) |> .returned(*) |> ({heading})"),
+            &format!("{payload} |> returning!(*) : r!\n=====\nr!()(*) |> .returned(*) |> ({heading})"),
         );
         assert_eq!(bag(drilled), expected, "drilled {payload}");
         assert_eq!(bag(fused), expected, "fused {payload}");
@@ -104,12 +104,12 @@ fn an_empty_payload_is_one_yes_receipt_releasing_nothing() {
     let mut relay = relay_over(&mut system, shared_sqlite());
     let receipt = rows(
         &mut relay,
-        "_(a @ 1), a = 2 : e\nreturning!(e(*))(*) |> (success, returned)",
+        "_(a @ 1), a = 2 : e\n=====\nreturning!(e(*))(*) |> (success, returned)",
     );
     assert_eq!(receipt, cells(&[&[Some("1"), Some("[]")]]));
     let released = rows(
         &mut relay,
-        "_(a @ 1), a = 2 : e\nreturning!(e(*))(*).returned(*) ~> count:(*) as n",
+        "_(a @ 1), a = 2 : e\n=====\nreturning!(e(*))(*).returned(*) ~> count:(*) as n",
     );
     assert_eq!(released, cells(&[&[Some("0")]]));
 }
@@ -120,7 +120,7 @@ fn an_all_null_witness_is_a_packaged_witness() {
     let mut relay = relay_over(&mut system, shared_sqlite());
     let witnesses = rows(
         &mut relay,
-        "nul(T(*))(*) : T(*), a = 1 |> (null as a)\n\
+        "nul(T(*))(*) :- T(*), a = 1 |> (null as a)\n=====\n\
          assert!(nul(*), \"w\", _(a @ null;1))(*).witnesses(*) |> (a)",
     );
     assert_eq!(witnesses, cells(&[&[None]]));

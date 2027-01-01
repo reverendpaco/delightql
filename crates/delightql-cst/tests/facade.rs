@@ -192,10 +192,10 @@ fn the_outermost_forms_survive_an_unrecognized_root() {
     assert!(!nested.has_defects(), "{:?}", nested.defects());
     assert_eq!(delightql_cst::outermost(&nested, forms).count(), 1);
 
-    // Trailing junk can leave the root itself an ERROR. The two forms recovery
-    // proved are still there, and a reader keyed on the root's shape would see
-    // neither.
-    let defective = Parser::new().parse_query_sequence("_(x @ 1)\nusers(*) foo bar baz");
+    // An unfinished tail can leave the root itself an ERROR. The two forms
+    // recovery proved are still there, and a reader keyed on the root's shape
+    // would see neither.
+    let defective = Parser::new().parse_query_sequence("_(x @ 1)\nusers(*)\norders(*) |> (a,");
     assert!(defective.raw().root_node().is_error(), "{}", defective.raw().root_node().to_sexp());
     assert_eq!(delightql_cst::outermost(&defective, forms).count(), 2);
 }

@@ -39,9 +39,9 @@ pub enum Access<P: Phase = Unresolved> {
     Slots(Vec1<Slot<P>>),
     /// `t(*.(a, b))` — every dimension, then dequalified onto the named
     /// lvars. Held folded at the mention: the activation this step
-    /// consumes is the mention's own. The names are held as WRITTEN — a
-    /// strop is what makes one case-sensitive, and the lvar this step
-    /// renames onto is found by the name the author spelled.
+    /// consumes is the mention's own. The names are held as WRITTEN,
+    /// strop included; the lvar this step renames onto is found by
+    /// that name, in any case.
     #[lispy("access:dequalify")]
     Dequalify(Vec<SqlIdentifier>),
     /// `t(.*)` / `t(*.*)` — dequalify every name that can be shared.

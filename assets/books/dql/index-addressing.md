@@ -130,7 +130,7 @@ track(*)
 | `|:3|` | First through column 3 |
 | `|-3:-1|` | Third-to-last through last |
 | `|:-2|` | First through second-to-last |
-| `c|1:3|` | Columns 1–3 of alias `c` |
+| `c|1:3|` | Columns 1-3 of alias `c` |
 
 : Column range syntax summary
 

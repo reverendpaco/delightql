@@ -151,7 +151,10 @@ fn run_imprint(
     }
 
     let source_ns = extract_string_literal(&arguments[0], "source_ns")?;
+
+    let source_ns = system.namespace_as_stored(&source_ns)?;
     let target_ns = extract_string_literal(&arguments[1], "target_ns")?;
+    let target_ns = system.namespace_as_stored(&target_ns)?;
     let results = imprint_act(system, &source_ns, &target_ns, replace, verb)?;
 
     // The manifest enumeration is the receipt's `returned` payload: one

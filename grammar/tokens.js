@@ -84,9 +84,6 @@ module.exports = {
   minus_sigil: $ => '-',
   edge_sigil: $ => '&',
   transitive_edge_sigil: $ => '&&',
-  // THE LIFT'S COST — the same character in a different construct and a
-  // different position: inside a call's argument row, bounding arguments.
-  lift_sigil: $ => '&',
 
   // ---- polarity and bounds ------------------------------------------------
   // polarity is DATA, one carrier — never a variant pair.
@@ -104,13 +101,17 @@ module.exports = {
   goal_marker: $ => '?-',
 
   // ---- separators ---------------------------------------------------------
-  // ONE shape for every tabular interior: anon bodies, fact bodies, and
-  // fact-function arms all take '@' or three-or-more dashes.
+  // ONE shape for every tabular interior: anon bodies, fact bodies,
+  // fact-function arms and the bare singleton all take '@' or
+  // three-or-more dashes. The dashes are a RULED LINE: they stand on a line
+  // of their own, which the grammar cannot say (whitespace is skipped before
+  // every token) and the parse façade checks.
   separator: $ => token(choice('@', /---+/)),
-  // A bare singleton's `@`: the separator of its one-column heading and its
-  // one value, and nothing else — the dashed separator belongs to a written
-  // tabular interior.
-  singleton_sigil: $ => '@',
+  // The divider under a query's definitions: three or more '='. Its length
+  // says nothing. A dashed line already parts a table's heading from its
+  // rows, and a fact function written above a query would put the two side
+  // by side.
+  let_divider: $ => token(/===+/),
 
   // ---- anaphors -----------------------------------------------------------
   // `@` always names what flows in; `_` always names the disregarded. Each
@@ -132,10 +133,15 @@ module.exports = {
   // The exponent form (`1e3`, `1.25e-2`, `2E+3`) is the APPROXIMATE
   // numeric category; the normalizer reads the category off the spelling
   // once and nothing downstream re-reads it.
+  // Every radix takes a leading `-` and `_` among its digits. The token is
+  // wider than the rule — an underscore stands between two digits — so that
+  // `23_22_` reaches the normalizer and is refused by name, not as a syntax
+  // error. A fraction and an exponent open with a digit: `c:.0._key` is a
+  // path, never a number.
   number: $ => token(choice(
-    /0[xX][0-9a-fA-F]+/,
-    /0[oO][0-7]+/,
-    /-?[0-9][0-9_]*(\.[0-9][0-9_]*)?([eE][+-]?[0-9]+)?/,
+    /-?0[xX][0-9a-fA-F][0-9a-fA-F_]*/,
+    /-?0[oO][0-7][0-7_]*/,
+    /-?[0-9][0-9_]*(\.[0-9][0-9_]*)?([eE][+-]?[0-9][0-9_]*)?/,
   )),
   boolean: $ => choice('true', 'false'),
   null: $ => 'null',

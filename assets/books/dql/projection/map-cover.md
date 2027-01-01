@@ -29,10 +29,12 @@ from employee;
 
 The first parentheses contain the function; the second lists the target
 columns. The function `upper:()`{.delightql .sigil} is written with its
-argument row open -- the column value lands in the row's final argument, the
-same landing a function pipe takes. For a unary function the final argument
-is the only one; for `max:(0)` the column value lands after the written
-`0`, as `max(0, value)`. Write `@` where the value must land elsewhere.
+argument row open -- the column value lands there, the same landing a
+function pipe takes. For a function with nothing else in its parentheses
+that is the only place to go. Where another argument is written, write `@`
+where the column value belongs: `$(coalesce:(@, 0))( ... )`. For a function
+the database supplies the `@` is required; a function defined in DelightQL
+takes the value in its final argument when no `@` is written.
 
 Map covering:
 

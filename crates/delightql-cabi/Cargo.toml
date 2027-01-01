@@ -3,7 +3,7 @@ name = "delightql-cabi"
 # The component's own version: release.toml names it, and the release check
 # refuses when the two disagree (it cannot inherit the workspace's: each
 # component bumps on its own).
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true

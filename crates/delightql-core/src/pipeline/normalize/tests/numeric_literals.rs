@@ -123,3 +123,63 @@ fn an_exponent_inside_a_record_is_a_number_member() {
         other => panic!("expected a number member, got {other:?}"),
     }
 }
+
+/// The decimal digits a number token names, or the refusal it draws.
+fn read(text: &str) -> std::result::Result<String, String> {
+    match crate::pipeline::normalize::ground::number(text) {
+        Ok(LiteralValue::Number(number)) => Ok(number.spelling().to_string()),
+        Ok(other) => panic!("expected a number, got {other:?}"),
+        Err(refusal) => Err(refusal.to_string()),
+    }
+}
+
+#[test]
+fn every_radix_takes_a_sign_and_separators() {
+    for (text, digits) in [
+        ("1_000", "1000"),
+        ("1_00_000.000_5", "100000.0005"),
+        ("1e1_0", "1e10"),
+        ("0xFF_FF", "65535"),
+        ("-0x10", "-16"),
+        ("-0o1_7", "-15"),
+        ("0x7fffffffffffffff", "9223372036854775807"),
+        ("-0x8000000000000000", "-9223372036854775808"),
+        ("-0o1000000000000000000000", "-9223372036854775808"),
+        ("017", "017"),
+    ] {
+        assert_eq!(read(text).as_deref(), Ok(digits), "{text}");
+    }
+}
+
+#[test]
+fn an_underscore_that_separates_nothing_refuses() {
+    for text in ["23_22_", "1__0", "1_.5", "1_e3", "0xF_", "0o1__7", "1e1_", "-5_"] {
+        let refusal = read(text).expect_err(text);
+        assert!(refusal.contains("goes between two digits"), "{text}: {refusal}");
+    }
+}
+
+#[test]
+fn a_radix_number_fits_a_signed_64_bit_integer() {
+    for (text, bound) in [
+        ("0x8000000000000000", "the largest is `0x7fffffffffffffff`"),
+        ("0xffffffffffffffffffffffffffffffffffff", "the largest is `0x7fffffffffffffff`"),
+        ("-0x8000000000000001", "the smallest is `-0x8000000000000000`"),
+        ("0o1000000000000000000000", "the largest is `0o777777777777777777777`"),
+        ("-0o1000000000000000000001", "the smallest is `-0o1000000000000000000000`"),
+    ] {
+        let refusal = read(text).expect_err(text);
+        assert!(refusal.contains(bound), "{text}: {refusal}");
+    }
+}
+
+#[test]
+fn a_whole_number_position_reads_every_integer_spelling() {
+    use crate::pipeline::normalize::ground::whole_number;
+    assert_eq!(whole_number("1_000", "a row bound").ok(), Some(1000));
+    assert_eq!(whole_number("-0x10", "a column ordinal").ok(), Some(-16));
+    for text in ["1e1", "2.5"] {
+        let refusal = whole_number(text, "a row bound").expect_err(text).to_string();
+        assert!(refusal.contains("a row bound takes a whole number"), "{refusal}");
+    }
+}

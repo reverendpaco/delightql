@@ -4,7 +4,7 @@
 ## Equality expressions {.dqlh}
 
 When both sides of a delightql `=` expression come from two different relations, then the traditional SQL `=` is used during transpilation. This rule applies
-for regular joins and inner relations (EXISTS and scalar subqueries).
+for regular joins and interior relations (EXISTS and scalar subqueries).
 
 When the above condition is not met, then delightql transpiles `=` to SQL's
 `IS NOT DISTINCT FROM`.

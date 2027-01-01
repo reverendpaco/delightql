@@ -1,14 +1,17 @@
 # Common Table Expressions {.dqlh}
 
-Create a common table expression (**CTE**) by naming a functor with a glob, followed by a
-`:`{.delightql .sigil}, also known as **SHADOW-NECK**, followed by the
+Create a common table expression (**CTE**) by naming a functor with a glob, followed by the
+neck `:-`{.delightql .sigil}, followed by the
 query that is assigned to that name. This syntax is called *pre-labeling*.
+A line of three or more `=`{.delightql .sigil}, the **divider**, ends the definitions;
+the query follows it.
 
 Once, a common table expression is defined, it is sufficient to query
 from that as if it were a table.
 
 ```delightql
-big_invoices(*) : invoice(*), total > 15
+big_invoices(*) :- invoice(*), total > 15
+=====
 big_invoices(*)
 ```
 
@@ -24,11 +27,12 @@ FROM "big_invoices";
 ```
 
 An alternate syntax, called *post-labeling*, allows the CTE to be named
-after the query by postfixing a valid query with the **SHADOW-NECK** `:`{.delightql}
+after the query by postfixing a valid query with a colon `:`{.delightql}
 and a simple identifier:
 
 ```delightql
 invoice(*), total > 15 : big_invoices
+=====
 big_invoices(*)
 ```
 
@@ -38,8 +42,9 @@ big_invoices(*)
 These syntaxes may be intermixed:
 
 ```delightql
-us_customers(*): customer(*), country = "USA"
+us_customers(*) :- customer(*), country = "USA"
 invoice(*), total > 15 : big_invoices
+=====
 us_customers(*), big_invoices(*.(customer_id))
 ```
 

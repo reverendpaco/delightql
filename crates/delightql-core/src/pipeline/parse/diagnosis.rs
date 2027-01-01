@@ -84,6 +84,16 @@ pub(crate) fn diagnose(tokens: &[Token], source: &str) -> Option<DelightQLError>
         // The retired glyphs next: `==` recovers as two adjacent `=` tokens,
         // which the PONY pattern would otherwise read as two operators.
         .or_else(|| diagnose_retired_equality(&query_tokens(tokens)))
+        // SQL's lexical habits next: each is a character sequence that is
+        // never DelightQL outside a string or a comment, and recovery
+        // scatters it into pieces the later patterns would misread.
+        // A spaced path step reads as a number that began with its point,
+        // so it is read before the lexical patterns name that.
+        .or_else(|| diagnose_spaced_path_step(&query_tokens(tokens)))
+        .or_else(|| diagnose_sql_lexical(tokens, source))
+        // An `&` among a call's arguments scatters what follows it, a `$.x`
+        // included, so it is read before the patterns that name the pieces.
+        .or_else(|| diagnose_lift_tail(&query_tokens(tokens), source))
         // A malformed `$.x` recovers as loose `$`/`.` characters beside a
         // name, which the later patterns would read as a label or a path.
         // It reads inline definition blocks too: no annotation spells `$`.
@@ -91,16 +101,19 @@ pub(crate) fn diagnose(tokens: &[Token], source: &str) -> Option<DelightQLError>
         .or_else(|| diagnose_structural_head(&query_tokens(tokens)))
         .or_else(|| diagnose_head_computes(&query_tokens(tokens)))
         .or_else(|| diagnose_comma_compound_value(&query_tokens(tokens)))
-        .or_else(|| diagnose_lift_tail(&query_tokens(tokens), source))
         .or_else(|| diagnose_body_naming(&query_tokens(tokens)))
         .or_else(|| diagnose_bare_operator_guard(&query_tokens(tokens)))
         .or_else(|| diagnose_unmarked_effect_label(&query_tokens(tokens)))
+        .or_else(|| diagnose_block_effect(&query_tokens(tokens)))
         .or_else(|| diagnose_pure_head_effect_body(&query_tokens(tokens)))
         .or_else(|| diagnose_nested_session_directive(tokens))
         .or_else(|| diagnose_metadata_induction(tokens))
+        .or_else(|| diagnose_computed_metadata_key(tokens))
         .or_else(|| diagnose_bare_iteration_binder(&query_tokens(tokens)))
         .or_else(|| diagnose_qualified_pattern_member(&query_tokens(tokens)))
         .or_else(|| diagnose_path_variable(&query_tokens(tokens)))
+        .or_else(|| diagnose_path_spelling(&query_tokens(tokens)))
+        .or_else(|| diagnose_dash_in_pattern_path(&query_tokens(tokens)))
         // The DML shapes read the author's own chain, so the annotation the
         // author wrote about it is not part of what they are reading.
         .or_else(|| diagnose_dml_marker(&query_tokens(tokens)))
@@ -110,7 +123,9 @@ pub(crate) fn diagnose(tokens: &[Token], source: &str) -> Option<DelightQLError>
         .or_else(|| diagnose_anon_space(tokens))
         .or_else(|| diagnose_empty_anon(tokens))
         .or_else(|| diagnose_glob_argument(&query_tokens(tokens)))
+        .or_else(|| diagnose_block_shape(&query_tokens(tokens)))
         .or_else(|| diagnose_compound_relation_actual(&query_tokens(tokens)))
+        .or_else(|| diagnose_sql_shape(&query_tokens(tokens), source))
         // The PONY pattern reads an EXPRESSION, so it reads the query's own
         // tokens: an annotation URI's slashes are path separators.
         .or_else(|| diagnose_pony(&query_tokens(tokens)))
@@ -272,7 +287,12 @@ fn diagnose_structural_head(tokens: &[Token]) -> Option<DelightQLError> {
     let neck = tokens
         .iter()
         .enumerate()
-        .find_map(|(index, token)| (token.text == ":-" && before[index] == 0).then_some(index))?;
+        .find_map(|(index, token)| {
+            // Recovery may hand the neck back as its two characters.
+            let split = token.text == ":"
+                && tokens.get(index + 1).is_some_and(|next| next.text == "-" && next.start == token.end);
+            ((token.text == ":-" || split) && before[index] == 0).then_some(index)
+        })?;
     let brace = tokens[..neck]
         .iter()
         .enumerate()
@@ -505,6 +525,11 @@ fn diagnose_nested_directive_position(tokens: &[Token]) -> Option<DelightQLError
         let Some(name) = marker_at(tokens, index) else {
             continue;
         };
+        // A run of `!` inside text that failed to lex is no directive: a
+        // directive's marker stands on its name.
+        if !name.text.chars().next().is_some_and(is_name_start) {
+            continue;
+        }
         if crate::pipeline::asts::effects::directive_category(&name.text)
             == crate::pipeline::asts::effects::DirectiveCategory::Session
         {
@@ -521,7 +546,7 @@ fn diagnose_nested_directive_position(tokens: &[Token]) -> Option<DelightQLError
     None
 }
 
-/// A call standing in a defining head: `h(count:(a)) : body`.
+/// A call standing in a defining head: `h(count:(a)) :- body`.
 ///
 /// HEADS-law: a head position holds a name or a ground term — a head that
 /// computes is not a head. The grammar cannot derive the shape, so the rule
@@ -637,15 +662,13 @@ fn diagnose_comma_compound_value(tokens: &[Token]) -> Option<DelightQLError> {
     None
 }
 
-/// A lift tail in a ONE-group call.
+/// `&` in a call's parentheses.
 ///
-/// `&` bounds arguments only where lifted rows follow in a two-group call
-/// (`f(users(*) & 1, 2)(*)`); a one-group call's parentheses are the
-/// arguments alone, and a lifted tail has no meaning there. What the author
-/// reached for is read off the tail itself: bare names are a projection,
-/// which belongs to the ACCESS group (`json_each(doc, path)(value, type)`);
-/// anything else is rows, and the call is missing its access group
-/// (`like_any(x & "a"; "b")(*)`). The remedy is the author's own call,
+/// Nothing bounds rows from arguments inside one argument list: `&` joins
+/// along declared edges and means nothing else. What the author reached
+/// for is read off what follows the `&`: bare names are a projection,
+/// which is piped after the call's access; constants are rows, which are
+/// written as a table or as a block. The remedy is the author's own call,
 /// rewritten.
 fn diagnose_lift_tail(tokens: &[Token], source: &str) -> Option<DelightQLError> {
     let before = depths(tokens);
@@ -653,7 +676,7 @@ fn diagnose_lift_tail(tokens: &[Token], source: &str) -> Option<DelightQLError> 
         if token.text != "&" || before[index] == 0 {
             continue;
         }
-        // `&(` is the ER-context operator, not the lift.
+        // `&(` is the ER-context operator.
         if tokens
             .get(index + 1)
             .is_some_and(|next| next.text.starts_with('('))
@@ -673,23 +696,23 @@ fn diagnose_lift_tail(tokens: &[Token], source: &str) -> Option<DelightQLError> 
         {
             continue;
         }
-        // A SECOND group after the close makes the left one an ho_part,
-        // where the lift is lawful; only the one-group shape refuses here.
-        // A re-lexed annotation opener is not a group: recovery may hand
-        // `(~~…` back as a bare `(` glued to a `~~…` remnant.
         let close =
             (index + 1..tokens.len()).find(|at| tokens[*at].text == ")" && before[*at] == level)?;
-        if let Some(at) = next_significant_index(tokens, close + 1) {
+        // A relation right of the `&` is an edge join's operand, not rows.
+        if tokens[index + 1..close].iter().any(|inner| OPENERS.contains(&inner.text.as_str())) {
+            continue;
+        }
+        // A re-lexed annotation opener is not a group: recovery may hand
+        // `(~~…` back as a bare `(` glued to a `~~…` remnant.
+        let second_group = next_significant_index(tokens, close + 1).is_some_and(|at| {
             let next = &tokens[at];
             let annotation = next.text.starts_with("(~~")
                 || (next.text == "("
                     && tokens
                         .get(at + 1)
                         .is_some_and(|n| n.start == next.end && n.text.starts_with('~')));
-            if next.text.starts_with('(') && !annotation {
-                continue;
-            }
-        }
+            next.text.starts_with('(') && !annotation
+        });
         let call = source.get(callee.start..tokens[close].end)?;
         let args = source.get(tokens[open].end..token.start)?.trim();
         let tail = source.get(token.end..tokens[close].start)?.trim();
@@ -697,33 +720,37 @@ fn diagnose_lift_tail(tokens: &[Token], source: &str) -> Option<DelightQLError> 
             .iter()
             .filter(|token| !token.extra)
             .all(|token| token.text == "," || is_plain_name(&token.text));
+        // Rows left of the `&` are a table too.
+        let args_have_rows = (open + 1..index).any(|at| before[at] == level && tokens[at].text == ";");
+        let args = if args_have_rows { format!("_({args})") } else { args.to_string() };
         // A remedy is copied, so it is shown whole; past a line's worth the
         // arguments are elided rather than the shape.
         let short = call.chars().count() <= LIFT_TAIL_ECHO;
-        let remedy = match (names_only, short) {
-            (true, true) => format!(
-                "a projection belongs to the ACCESS group: `{}({args})({tail})`",
-                callee.text
+        // The callee as written, its namespace included.
+        let qualified = source[..callee.start]
+            .rfind(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | ':' | '.')))
+            .map_or(0, |at| at + 1);
+        let name = &source[qualified..callee.end];
+        // One row after the `&` needs no wrapping: a comma says it.
+        let one_row = !(index + 1..close).any(|at| before[at] == level && tokens[at].text == ";");
+        let remedy = match (names_only && !second_group, short) {
+            (false, true) if one_row => format!("write a comma: `{name}({args}, {tail})(*)`"),
+            (false, false) if one_row => format!("write a comma: `{name}(…, …)(*)`"),
+            (true, true) => format!("a projection is piped after the access: `{name}({args})(*) |> ({tail})`"),
+            (true, false) => format!("a projection is piped after the access: `{name}(…)(*) |> ({tail})`"),
+            (false, true) => format!(
+                "write the rows as a table, `{name}({args}, _({tail}))(*)`, or, where the table is the last \
+                 parameter, as a block, `{name}({args}){{{tail}}}(*)`"
             ),
-            (true, false) => format!(
-                "a projection belongs to the ACCESS group: `{}(…)({tail})`",
-                callee.text
-            ),
-            (false, true) => format!("lifted rows need the access group after them: `{call}(*)`"),
             (false, false) => format!(
-                "lifted rows need the access group after them: `{}(… & …)(*)`",
-                callee.text
+                "write the rows as a table, `{name}(…, _(…))(*)`, or, where the table is the last parameter, \
+                 as a block, `{name}(…){{…}}(*)`"
             ),
-        };
-        let shown = if short {
-            call.to_string()
-        } else {
-            format!("{}(…)", callee.text)
         };
         return Some(DelightQLError::from(Parse::LiftTail {
             message: format!(
-                "`&` bounds arguments only in a two-group call, where lifted rows \
-                 follow it; `{shown}` has one group, so {remedy}"
+                "`&` joins along declared edges and does not separate arguments from rows in a call's \
+                 parentheses: {remedy}"
             ),
         }));
     }
@@ -909,6 +936,59 @@ fn diagnose_metadata_induction(tokens: &[Token]) -> Option<DelightQLError> {
     None
 }
 
+/// `date:(invoice_date): ~> {…}` — a metadata group keyed by a computed
+/// value. The key of `key:~> {…}` is a column reference; the span before
+/// the sigil is read back to the brace, comma or key colon that opens it,
+/// and anything there that is not one (qualified) name is an expression.
+fn diagnose_computed_metadata_key(tokens: &[Token]) -> Option<DelightQLError> {
+    for sigil in 1..tokens.len() {
+        let whole = tokens[sigil].text.replace(char::is_whitespace, "") == ":~>";
+        let halves = tokens[sigil].text == ":" && tokens.get(sigil + 1).is_some_and(|token| token.text == "~>");
+        if !whole && !halves {
+            continue;
+        }
+        let mut depth = 0i32;
+        let mut start = sigil;
+        while start > 0 {
+            let text = tokens[start - 1].text.as_str();
+            // A call opens with one token, `:(`, or with its colon and its
+            // parenthesis apart.
+            let opens = text.ends_with('(') || text.ends_with('[');
+            match text {
+                ")" | "]" => depth += 1,
+                _ if opens && depth > 0 => depth -= 1,
+                "{" | "}" | "," | ";" | "|>" | "~>" if depth == 0 => break,
+                _ if opens && depth == 0 => break,
+                // A call's own colon (`date:(…)`) is part of the key's
+                // expression; a key's colon (`"k": …`) opens it.
+                ":" if depth == 0 && tokens[start].text != "(" => break,
+                _ => {}
+            }
+            start -= 1;
+        }
+        let span = &tokens[start..sigil];
+        let reference = !span.is_empty()
+            && span.iter().all(|token| {
+                token.text == "." || token.text.chars().next().is_some_and(is_name_start)
+            });
+        let computes = span
+            .iter()
+            .any(|token| token.text.ends_with('(') || INFIX_OPS.contains(&token.text.as_str()));
+        if reference || !computes {
+            continue;
+        }
+        let key: String = span.iter().map(|token| token.text.as_str()).collect();
+        return Some(DelightQLError::from(Parse::MetadataKey {
+            message: format!(
+                "a metadata group's key is a column, and `{key}` is an expression. Compute it under a name \
+                 in an earlier stage and group by that name: `|> +({key} as k) ~> {{ k:~> {{…}} }}`. That \
+                 stage ends table aliases, so read its columns by bare name after it"
+            ),
+        }));
+    }
+    None
+}
+
 /// How long a call a lift-tail refusal echoes whole.
 const LIFT_TAIL_ECHO: usize = 72;
 
@@ -924,31 +1004,248 @@ fn is_name_start(c: char) -> bool {
     c.is_alphabetic() || c == '_' || c == '`'
 }
 
-/// `x:{p}`, `x:{"$.a"}`, `x:[1]` — the accessor reached for something that is
-/// not the one literal path it takes.
+/// `c:.first-name`, `c:.a-1` — a minus written directly after a path. A
+/// dash is not part of a bare key, and read as arithmetic the form answers
+/// silently. The quoted key is offered only where what follows the dash
+/// could be the rest of one.
+pub(crate) fn dash_after_path(path: &str, after: &str, touching: bool) -> DelightQLError {
+    let (source, key) = path.rsplit_once('.').unwrap_or((path, ""));
+    let rest_of_a_key = touching && !after.is_empty() && after.chars().all(|c| c.is_alphanumeric() || c == '_');
+    let message = if rest_of_a_key {
+        format!(
+            "`-` is not part of a bare key. Quote the key, `{source}.\"{key}-{after}\"`, or put spaces around \
+             the minus: `{path} - {after}`"
+        )
+    } else {
+        format!("`-` is not part of a bare key, so it does not touch a path. Put spaces around the minus: `{path} - {after}`")
+    };
+    DelightQLError::from(Parse::PathVariable { message })
+}
+
+/// `c ~= {.first-name}` — the same dash in a pattern's path.
+fn diagnose_dash_in_pattern_path(tokens: &[Token]) -> Option<DelightQLError> {
+    let glued = |at: usize| at > 0 && tokens[at].start == tokens[at - 1].end;
+    let word = |t: &Token| !t.text.is_empty() && t.text.chars().all(|c| c.is_alphanumeric() || c == '_');
+    for index in 1..tokens.len().saturating_sub(2) {
+        // A member's leading dot, its key, and a dash touching the key.
+        if tokens[index].text != "." || !matches!(tokens[index - 1].text.as_str(), "{" | ",") {
+            continue;
+        }
+        let key = &tokens[index + 1];
+        let dash = &tokens[index + 2];
+        if !glued(index + 1) || !word(key) || !glued(index + 2) || !dash.text.starts_with('-') {
+            continue;
+        }
+        // The dash alone, or lexed with the digits after it.
+        let rest = match dash.text.as_str() {
+            "-" => match tokens.get(index + 3) {
+                Some(next) if glued(index + 3) && word(next) => next.text.clone(),
+                _ => continue,
+            },
+            signed => signed[1..].to_string(),
+        };
+        let in_braces = tokens[..index].iter().rev().find_map(|t| match t.text.as_str() {
+            "{" => Some(true),
+            "(" | "[" | "}" | ")" | "]" => Some(false),
+            _ => None,
+        });
+        if in_braces != Some(true) {
+            continue;
+        }
+        return Some(DelightQLError::from(Parse::PathVariable {
+            message: format!(
+                "`-` is not part of a bare key. Quote the key: `.\"{}-{rest}\"`",
+                key.text
+            ),
+        }));
+    }
+    None
+}
+
+/// The value an accessor reads, as the author spelled it: a definition's
+/// parameter keeps its `$.`.
+fn accessor_subject(tokens: &[Token], subject: usize) -> String {
+    let glued = |at: usize| at > 0 && tokens[at].start == tokens[at - 1].end;
+    let name = &tokens[subject].text;
+    if glued(subject) && tokens[subject - 1].text == "$." {
+        return format!("$.{name}");
+    }
+    if subject >= 2 && glued(subject) && tokens[subject - 1].text == "." && glued(subject - 1) && tokens[subject - 2].text == "$" {
+        return format!("$.{name}");
+    }
+    name.clone()
+}
+
+/// Path spellings that reach for the accessor and miss it.
 ///
-/// THERE IS ONE ACCESSOR DOOR and it takes exactly ONE path, spelled with its
-/// steps. A path is SPEC, not a value: it never evaluates alone and nothing
-/// produces one at runtime, so a bare name inside the braces can never be fed —
-/// and a bare name is also what a path missing its leading dot looks like, so
-/// one teaching answers both. `"$…"` is the TARGET's path sub-language, which
-/// stays with the target. `:[n]` says the same thing as `:{.n}` with a shape
-/// that reads as a type: an accessor READS, so it takes the one path spelling.
+/// `card:from.city` — the habit of engines whose path has no first dot.
+/// `card :.from.city` — `:.` touches the value it reads. `{card:.from.city}`
+/// — a record member needs a key. `{"c": {.from.city}}` — a path goes into a
+/// value, and braces around it name none.
+fn diagnose_path_spelling(tokens: &[Token]) -> Option<DelightQLError> {
+    let glued = |at: usize| at > 0 && tokens[at].start == tokens[at - 1].end;
+    let is_name = |at: usize| tokens.get(at).is_some_and(|t| t.text.chars().next().is_some_and(is_name_start));
+    let teach = |message: String| Some(DelightQLError::from(Parse::PathVariable { message }));
+    // The steps of a path beginning at `at` (its first dot or `:.`), as text.
+    let run = |at: usize| -> (String, usize) {
+        let mut end = at + 1;
+        let step = |t: &Token| {
+            t.text.starts_with('.') || t.text.chars().next().is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '"' | '-' | '`'))
+        };
+        while end < tokens.len() && glued(end) && step(&tokens[end]) {
+            end += 1;
+        }
+        (tokens[at..end].iter().map(|t| t.text.as_str()).collect(), end)
+    };
+    for index in 1..tokens.len().saturating_sub(1) {
+        let text = tokens[index].text.as_str();
+        // `card:from.city`
+        if text == ":" && glued(index) && is_name(index - 1) && is_name(index + 1) && glued(index + 1)
+            && tokens.get(index + 2).is_some_and(|t| t.text.starts_with('.')) && glued(index + 2)
+        {
+            let (path, _) = run(index + 1);
+            let subject = accessor_subject(tokens, index - 1);
+            return teach(format!("a path starts with a dot: `{subject}:.{path}`"));
+        }
+        let opens = text == ":." || (text == ":" && tokens[index + 1].text.starts_with('.') && glued(index + 1));
+        // `card :.from.city`
+        if opens && !glued(index) && is_name(index - 1) {
+            let (path, _) = run(index);
+            let subject = accessor_subject(tokens, index - 1);
+            return teach(format!("`:.` touches the name before it: `{subject}{path}`"));
+        }
+        // `{card:.from.city}`
+        if opens && glued(index) && is_name(index - 1) && index >= 2 && matches!(tokens[index - 2].text.as_str(), "{" | ",") {
+            let (path, end) = run(index);
+            let closes = tokens.get(end).is_some_and(|t| matches!(t.text.as_str(), "}" | ","));
+            let in_record = tokens[..index - 1].iter().rev().find_map(|t| match t.text.as_str() {
+                "{" => Some(true),
+                "(" | "[" | "}" | ")" | "]" => Some(false),
+                _ => None,
+            });
+            if closes && in_record == Some(true) {
+                let subject = &tokens[index - 1].text;
+                let key = path.rsplit('.').next().unwrap_or("key").trim_matches('"');
+                return teach(format!(
+                    "a record member that is not a plain column needs a key: `\"{key}\": {subject}{path}`"
+                ));
+            }
+        }
+        // `{"c": {.from.city}}`
+        if text == "{" && tokens[index + 1].text.starts_with('.') && tokens[index - 1].text == ":"
+            && index >= 2 && tokens[index - 2].text.starts_with('"')
+        {
+            let (path, end) = run(index + 1);
+            if path.len() > 1 && tokens.get(end).is_some_and(|t| t.text == "}") {
+                let key = &tokens[index - 2].text;
+                return teach(format!(
+                    "a path needs the value it goes into, and braces name none: `{key}: card:{path}`, with the \
+                     column in place of `card`"
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// `x:.1 .0` — a path step written after a space.
+///
+/// THE PATH ENDS WHERE ITS DOTS STOP TOUCHING: nothing closes an accessor
+/// path, so a spaced dot is not a further step. Where what follows the
+/// space is `.key` and no relation access opens after it, the author meant
+/// one path.
+fn diagnose_spaced_path_step(tokens: &[Token]) -> Option<DelightQLError> {
+    for index in 1..tokens.len().saturating_sub(1) {
+        let glued = |at: usize| tokens[at].start == tokens[at - 1].end;
+        let opens = match tokens[index].text.as_str() {
+            ":." => true,
+            ":" => tokens[index + 1].text.starts_with('.') && glued(index + 1),
+            _ => false,
+        };
+        let subject = &tokens[index - 1];
+        if !opens || !glued(index) || !subject.text.chars().next().is_some_and(is_name_start) {
+            continue;
+        }
+        // The path as written: every token touching the one before it.
+        let mut end = index + 1;
+        while end < tokens.len() && glued(end) {
+            end += 1;
+        }
+        let Some(next) = tokens.get(end) else { continue };
+        if !next.text.starts_with('.') || end == index + 1 {
+            continue;
+        }
+        // The spaced step: its dot, and whatever touches it.
+        let mut step_end = end + 1;
+        while step_end < tokens.len() && glued(step_end) {
+            step_end += 1;
+        }
+        let step: String = tokens[end..step_end].iter().map(|t| t.text.as_str()).collect();
+        if step == "." || step.contains('(') {
+            continue;
+        }
+        let path: String = std::iter::once(accessor_subject(tokens, index - 1))
+            .chain(tokens[index..end].iter().map(|t| t.text.clone()))
+            .collect();
+        return Some(DelightQLError::from(Parse::PathVariable {
+            message: format!(
+                "a path ends where its dots stop touching, so `{step}` after the space is not a step of \
+                 `{path}` — write the path without spaces: `{path}{step}`"
+            ),
+        }));
+    }
+    None
+}
+
+/// `x:{.a.b}`, `x:{p}`, `x:{"$.a"}`, `x:[1]` — the accessor reached through a
+/// door it does not have.
+///
+/// THERE IS ONE ACCESSOR and it takes exactly ONE path, written after `:.`
+/// with a dot before each further step: `x:.a.b`. Braces are a shape — built,
+/// or matched by a pattern — and group nothing around one path. A path is
+/// SPEC, not a value: it never evaluates alone and nothing produces one at
+/// runtime, so a bare name can never be fed — and a bare name is also what a
+/// path missing its leading dot looks like, so one teaching answers both.
+/// `"$…"` is the TARGET's path sub-language, which stays with the target.
+/// `:[n]` says the same thing as `:.n` with a shape that reads as a type.
 ///
 /// Keyed on ADJACENCY, which is what makes `:{` an accessor rather than a key's
 /// colon before a record: `x:{p}` runs unbroken from the name through the
 /// close, while `"k": {p}` is a string, a colon, and a separate record.
 fn diagnose_path_variable(tokens: &[Token]) -> Option<DelightQLError> {
     for index in 1..tokens.len().saturating_sub(2) {
-        // The accessor's open reaches recovery whole where the lexer had it and
-        // as two characters where the span was re-lexed; both are one opening.
-        let (payload, close, bracket) = match tokens[index].text.as_str() {
-            ":{" => (index + 1, index + 2, false),
-            ":[" => (index + 1, index + 2, true),
+        // The opening reaches recovery whole where the lexer had it and as
+        // two characters where the span was re-lexed; both are one opening.
+        // `x:.` with no key after it: the zero-step path, in the accessor's
+        // own spelling.
+        let dot_end = match tokens[index].text.as_str() {
+            ":." => Some(index),
+            ":" if tokens[index].end == tokens[index + 1].start && tokens[index + 1].text == "." => Some(index + 1),
+            _ => None,
+        };
+        if let Some(dot) = dot_end {
+            let subject = &tokens[index - 1];
+            let keyless = tokens
+                .get(dot + 1)
+                .is_none_or(|next| next.start != tokens[dot].end || matches!(next.text.as_str(), "}" | ")" | ","));
+            if subject.end == tokens[index].start && subject.text.chars().next().is_some_and(is_name_start) && keyless {
+                let subject = &accessor_subject(tokens, index - 1);
+                return Some(DelightQLError::from(Parse::PathVariable {
+                    message: format!(
+                        "`{subject}:.` reaches for the whole document, and the whole document is the column \
+                         itself — write `{subject}`; a path reaches inside: `{subject}:.key`"
+                    ),
+                }));
+            }
+            continue;
+        }
+        let (payload, bracket) = match tokens[index].text.as_str() {
+            ":{" => (index + 1, false),
+            ":[" => (index + 1, true),
             ":" if tokens[index].end == tokens[index + 1].start
                 && matches!(tokens[index + 1].text.as_str(), "{" | "[") =>
             {
-                (index + 2, index + 3, tokens[index + 1].text == "[")
+                (index + 2, tokens[index + 1].text == "[")
             }
             _ => continue,
         };
@@ -960,55 +1257,51 @@ fn diagnose_path_variable(tokens: &[Token]) -> Option<DelightQLError> {
         {
             continue;
         }
-        let Some(written) = tokens.get(payload) else {
+        let closer = if bracket { "]" } else { "}" };
+        let Some(length) = tokens[payload..].iter().position(|token| token.text == closer) else {
             continue;
         };
-        let closer = if bracket { "]" } else { "}" };
-        if tokens.get(close).map(|token| token.text.as_str()) != Some(closer) {
+        if length == 0 {
             continue;
         }
+        let written: String = tokens[payload..payload + length]
+            .iter()
+            .map(|token| token.text.as_str())
+            .collect();
+        let subject = &accessor_subject(tokens, index - 1);
         // A bare dot is the whole document, and the whole document is the
-        // column's own value: the path grammar reaches INSIDE (`('.' key)+`),
-        // so there is no zero-step path to write.
-        if !bracket && written.text == "." && tokens[close].text == "}" {
-            let subject = &subject.text;
-            return Some(DelightQLError::from(Parse::PathVariable {
-                message: format!(
-                    "`{subject}:{{.}}` reaches for the whole document, and the whole \
-                     document is the column itself — write `{subject}`; a path reaches \
-                     inside: `{subject}:{{.key}}`"
-                ),
-            }));
-        }
-        // A leading dot inside braces is a path being SPELLED, however badly.
-        // This teaching is about the accessor's DOOR and what may stand behind
-        // it; a malformed path keeps its own complaint.
-        if !bracket && written.text.starts_with('.') {
-            continue;
-        }
-        let subject = &subject.text;
-        let advice = if bracket {
+        // column's own value: a path reaches INSIDE, so there is no
+        // zero-step path to write.
+        let message = if !bracket && written == "." {
             format!(
-                "there is one accessor door and it is `:{{…}}` — reach with \
-                 `{subject}:{{.{}}}`",
-                written.text
+                "`{subject}:{{.}}` reaches for the whole document, and the whole document is the column \
+                 itself — write `{subject}`; a path reaches inside: `{subject}:.key`"
             )
-        } else if written.text.starts_with('"') {
-            "a target's path spelling stays with the target — reach with `x:{.a.b}`".to_string()
+        } else if !bracket && written.starts_with('.') && written.contains(',') {
+            format!(
+                "an accessor reaches exactly one path, written without braces — `{subject}:.a.b`; several \
+                 paths are several accessors, or one pattern: `{subject} ~= {{{written}}}`"
+            )
+        } else if !bracket && written.starts_with('.') {
+            format!("a path is written without braces: `{subject}:{written}`")
+        } else if bracket {
+            format!(
+                "the json accessor takes exactly one LITERAL path, and `{written}` is not one — a path is \
+                 written after `:.`: `{subject}:.{written}`"
+            )
+        } else if written.starts_with('"') {
+            format!(
+                "the json accessor takes exactly one LITERAL path, and `{written}` is not one — a target's \
+                 path spelling stays with the target; reach with `{subject}:.a.b`"
+            )
         } else {
             format!(
-                "a path is spelled with its steps — `{subject}:{{.{}}}` — and a path \
-                 is spec, not a value, so a name standing here can never be fed one",
-                written.text
+                "the json accessor takes exactly one LITERAL path, and `{written}` is not one — a path starts \
+                 with a dot, `{subject}:.{written}`, and a path is spec, not a value, so a name standing \
+                 here can never be fed one"
             )
         };
-        return Some(DelightQLError::from(Parse::PathVariable {
-            message: format!(
-                "the json accessor takes exactly one LITERAL path, and `{}` is not \
-                 one — {advice}",
-                written.text
-            ),
-        }));
+        return Some(DelightQLError::from(Parse::PathVariable { message }));
     }
     None
 }
@@ -1103,6 +1396,31 @@ fn diagnose_anonymous_target(tokens: &[Token]) -> Option<DelightQLError> {
     })
 }
 
+/// THE RULED LINE STANDS ALONE: whether the text at `span` is a run of
+/// three or more dashes with anything but a trailing `//` comment sharing
+/// its line.
+pub(super) fn is_inline_rule(source: &str, span: &std::ops::Range<usize>) -> bool {
+    let text = &source[span.clone()];
+    if text.len() < 3 || !text.bytes().all(|byte| byte == b'-') {
+        return false;
+    }
+    let line = source[..span.start].rfind('\n').map_or(0, |newline| newline + 1);
+    let end = source[span.end..].find('\n').map_or(source.len(), |newline| span.end + newline);
+    let trail = source[span.end..end].trim();
+    !(source[line..span.start].trim().is_empty() && (trail.is_empty() || trail.starts_with("//")))
+}
+
+/// The refusal of a ruled line that shares its line, at `at`.
+pub(super) fn ruled_line(source: &str, at: usize) -> DelightQLError {
+    let line = source[..at].matches('\n').count() + 1;
+    DelightQLError::from(Parse::RuledLine {
+        message: format!(
+            "Syntax error at line {line}: a line of dashes stands on a line of its own, under a heading and \
+             above its rows. On one line the separator is `@` (and a comment is `//`)"
+        ),
+    })
+}
+
 /// THE `--` TEACHING, one text for both roads that refuse a glued minus
 /// pair: the recovered parse below, and normalization's refusal of a binary
 /// `-` glued to a negation's sign, which parses.
@@ -1128,6 +1446,225 @@ fn diagnose_dash_comment(tokens: &[Token], source: &str) -> Option<DelightQLErro
             }
             return Some(dash_comment());
         }
+    }
+    None
+}
+
+/// Which bytes of the source are the author's code: not inside a string, a
+/// backticked name or a `//` comment. Recovery re-lexes a failed span into
+/// loose characters, so a token cannot say whether it stood in a string; the
+/// source can. A single quote delimits nothing and is code. The second
+/// answer is where a string's closing quote is met at once by another quote
+/// (`"say ""hi"""`): SQL's doubled quote.
+pub(super) fn code_bytes(source: &str) -> (Vec<bool>, Option<usize>) {
+    let bytes = source.as_bytes();
+    let mut code = vec![true; bytes.len()];
+    let mut doubled = None;
+    let mut at = 0;
+    while at < bytes.len() {
+        let rest = &source[at..];
+        let end = if rest.starts_with("//") {
+            at + rest.find('\n').unwrap_or(rest.len())
+        } else if rest.starts_with("\"\"\"") {
+            at + rest[3..].find("\"\"\"").map_or(rest.len(), |close| close + 6)
+        } else if rest.starts_with('"') {
+            let template = at > 0 && bytes[at - 1] == b':';
+            let mut close = at + 1;
+            while close < bytes.len() && bytes[close] != b'"' {
+                close += if template && bytes[close] == b'\\' { 2 } else { 1 };
+            }
+            let end = (close + 1).min(bytes.len());
+            if bytes.get(end) == Some(&b'"') && doubled.is_none() {
+                doubled = Some(end);
+            }
+            end
+        } else if rest.starts_with('`') {
+            at + rest[1..].find('`').map_or(rest.len(), |close| close + 2)
+        } else {
+            at += rest.chars().next().map_or(1, char::len_utf8);
+            continue;
+        };
+        for flag in &mut code[at..end.min(bytes.len())] {
+            *flag = false;
+        }
+        at = end;
+    }
+    (code, doubled)
+}
+
+/// SQL's lexical habits: a single quote, a doubled quote, `/* */`, `<>`,
+/// `||`. Each is read from the source's code bytes within the failing form,
+/// so a quote in a string or a comment stays silent.
+fn diagnose_sql_lexical(tokens: &[Token], source: &str) -> Option<DelightQLError> {
+    let (start, end) = (tokens.first()?.start, tokens.last()?.end);
+    let (code, doubled) = code_bytes(source);
+    let inside = |at: usize| at >= start && at < end;
+    let is_code = |at: usize| code.get(at).copied().unwrap_or(false);
+    if let Some(at) = (start..end.min(source.len())).find(|at| is_code(*at) && source.as_bytes()[*at] == b'\'') {
+        // The quoted word, when the quote closes on the same line.
+        let rest = &source[at + 1..];
+        let example = rest
+            .find(['\'', '\n'])
+            .filter(|close| {
+                rest.as_bytes()[*close] == b'\'' && !rest[..*close].contains('"') && !rest[*close + 1..].starts_with('\'')
+            })
+            .map_or_else(|| "\"Rock\"".to_string(), |close| format!("\"{}\"", &rest[..close]));
+        return Some(DelightQLError::from(Parse::StringQuote {
+            message: format!(
+                "a single quote is not a DelightQL delimiter. Strings use double quotes: `{example}`"
+            ),
+        }));
+    }
+    if doubled.is_some_and(inside) {
+        return Some(DelightQLError::from(Parse::StringQuote {
+            message: "a string ends at its first `\"`: doubling a quote does not escape it. \
+                      Delimit a string that holds quotes with three: `\"\"\"say \"hi\" \"\"\"`"
+                .to_string(),
+        }));
+    }
+    let glued = |first: &str, second: &str| {
+        tokens.windows(2).any(|pair| {
+            pair[0].text == first && pair[1].text == second && pair[1].start == pair[0].end && is_code(pair[0].start)
+        })
+    };
+    // Recovery may also hand the whole comment back as one pattern token.
+    let as_a_pattern = tokens
+        .iter()
+        .any(|token| is_code(token.start) && token.text.starts_with("/*") && token.text.ends_with("*/"));
+    if glued("/", "*") || glued("*", "/") || as_a_pattern {
+        return Some(DelightQLError::from(Parse::Comment {
+            message: "`/* … */` is not a comment in DelightQL. Comments are `//`, to the end of the line".to_string(),
+        }));
+    }
+    if glued("<", ">") {
+        return Some(DelightQLError::from(Parse::SqlOperator {
+            message: "`<>` is SQL; DelightQL spells inequality `!=`".to_string(),
+        }));
+    }
+    if glued("|", "|") {
+        return Some(DelightQLError::from(Parse::SqlOperator {
+            message: "`||` is SQL's concatenation; DelightQL spells it `++`".to_string(),
+        }));
+    }
+    None
+}
+
+/// SQL habits read from the shape of the query's tokens: a `SELECT`
+/// statement, `like` between a value and its pattern, `&&` between two
+/// conditions, a function called without its colon, a list ending in a
+/// comma, a number beginning with its point, and a `;` that ends the query.
+fn diagnose_sql_shape(tokens: &[Token], source: &str) -> Option<DelightQLError> {
+    let (code, _) = code_bytes(source);
+    // A string stays one operand where it stood: recovery may have lexed its
+    // text into loose tokens, which are not the query's, but dropping it
+    // would make neighbours of the tokens on either side.
+    let string = Token {
+        text: "\"…\"".to_string(),
+        start: 0,
+        end: 0,
+        extra: false,
+    };
+    let mut kept: Vec<&Token> = Vec::with_capacity(tokens.len());
+    for token in tokens.iter().filter(|token| !token.extra) {
+        if code.get(token.start).copied().unwrap_or(false) {
+            kept.push(token);
+        } else if !kept.last().is_some_and(|last| std::ptr::eq(*last, &string)) {
+            kept.push(&string);
+        }
+    }
+    let tokens = kept;
+    let comparison = |token: &Token| matches!(token.text.as_str(), "=" | "!=" | "<" | ">" | "<=" | ">=");
+    let glued = |left: &Token, right: &Token| left.end == right.start;
+    // The goal marker a host writes is not the author's first word.
+    let first = tokens.iter().position(|token| token.text != "?-")?;
+    if tokens[first].text.eq_ignore_ascii_case("select") {
+        if let Some(from) = tokens.iter().position(|token| token.text.eq_ignore_ascii_case("from")) {
+            let table = tokens.get(from + 1).filter(|token| is_name(token)).map_or("genre", |token| token.text.as_str());
+            return Some(DelightQLError::from(Parse::SqlSelect {
+                message: format!(
+                    "this is SQL. A DelightQL query starts from the table: `{table}(*)`. \
+                     Choose columns after it: `{table}(*) |> (name)`; filter with a comma: `{table}(*), name = \"x\"`"
+                ),
+            }));
+        }
+    }
+    for (index, token) in tokens.iter().enumerate() {
+        let previous = index.checked_sub(1).map(|at| tokens[at]);
+        let next = tokens.get(index + 1).copied();
+        // The pattern is a string, which is not code: read it from the source.
+        if token.text.eq_ignore_ascii_case("like")
+            && previous.is_some_and(is_name)
+            && source[token.end..].trim_start().starts_with('"')
+        {
+            let column = &previous.expect("the compared name").text;
+            return Some(DelightQLError::from(Parse::SqlOperator {
+                message: format!(
+                    "`like` is a predicate in DelightQL, not an operator: `+like({column}, \"R%\")`; \
+                     its negation is `\\+like({column}, \"R%\")`"
+                ),
+            }));
+        }
+        if token.text == "&&"
+            && next.is_some_and(is_name)
+            && tokens.get(index + 2).is_some_and(|after| comparison(after))
+        {
+            return Some(DelightQLError::from(Parse::SqlOperator {
+                message: "`&&` does not join conditions in DelightQL; separate them with `,` or write `and`".to_string(),
+            }));
+        }
+        if token.text == "," && next.is_some_and(|n| n.text == ")") && previous.is_some_and(|p| p.text != "(") {
+            return Some(DelightQLError::from(Parse::TrailingComma {
+                message: "a list does not end with a comma: remove the `,` before `)`".to_string(),
+            }));
+        }
+        if token.text == "."
+            && next.is_some_and(|n| glued(token, n) && n.text.chars().all(|c| c.is_ascii_digit()))
+            && previous.is_none_or(|p| !glued(p, token))
+        {
+            let digits = &next.expect("the fraction").text;
+            return Some(DelightQLError::from(Parse::Number {
+                message: format!("a number starts with a digit: write `0.{digits}`"),
+            }));
+        }
+        // `upper(name) = "ROCK"`: a name applied without a colon is a
+        // relation, and a relation is not compared.
+        if is_name(token) && next.is_some_and(|n| n.text == "(" && glued(token, n)) && token.text != "_" {
+            let mut depth = 0usize;
+            let close = tokens[index + 1..].iter().position(|inner| {
+                match inner.text.as_str() {
+                    "(" => depth += 1,
+                    ")" => depth -= 1,
+                    _ => {}
+                }
+                depth == 0
+            });
+            let Some(close) = close.map(|offset| index + 1 + offset) else {
+                continue;
+            };
+            let arguments = &tokens[index + 2..close];
+            let plain = !arguments.is_empty()
+                && arguments.iter().all(|a| !matches!(a.text.as_str(), "*" | "|>" | "~>" | "+" | "\\+" | "@"))
+                && arguments[0].text != ",";
+            let compared = tokens.get(close + 1).is_some_and(|after| comparison(after))
+                || previous.is_some_and(comparison);
+            if plain && compared {
+                let name = &token.text;
+                let written = &source[token.start..tokens[close].end];
+                let inner = &source[tokens[index + 1].end..tokens[close].start];
+                return Some(DelightQLError::from(Parse::FunctionCall {
+                    message: format!(
+                        "`{written}` reads as a relation named `{name}`. A function call is written with a colon: `{name}:({inner})`"
+                    ),
+                }));
+            }
+        }
+    }
+    if tokens.last().is_some_and(|last| last.text == ";") {
+        return Some(DelightQLError::from(Parse::StatementEnd {
+            message: "`;` does not end a query: it stacks two relations (a union). \
+                      Remove it, or write the second relation after it"
+                .to_string(),
+        }));
     }
     None
 }
@@ -1259,7 +1796,15 @@ fn diagnose_glob_argument(tokens: &[Token]) -> Option<DelightQLError> {
         if open.text != "(" || glob.text != "*" || close.text != ")" {
             continue;
         }
-        if next_significant(tokens, index + 3).is_some_and(|next| next.text == "(") {
+        // An extra the author never closed may come back as a parenthesis
+        // and the pieces of its opener: that is no second group.
+        let second_group = next_significant_index(tokens, index + 3).is_some_and(|at| {
+            tokens[at].text == "("
+                && !tokens
+                    .get(at + 1)
+                    .is_some_and(|inner| inner.start == tokens[at].end && inner.text.starts_with('/'))
+        });
+        if second_group {
             return Some(DelightQLError::from(Parse::GlobArgument {
                 message: "a bare `*` is not a higher-order argument: with a second \
                           group the left one supplies parameters, and `*` names no \
@@ -1323,11 +1868,187 @@ fn diagnose_compound_relation_actual(tokens: &[Token]) -> Option<DelightQLError>
                 message: format!(
                     "a higher-order argument is one closed relation value: a set \
                      expression, pipeline, or join has no derivation inside `{}(…)`. \
-                     Bind the relation first — `… : name` — and pass the whole named \
+                     Write it as a block after the parentheses — `{}(…){{ … }}(*)` — or \
+                     bind the relation first — `… : name` — and pass the whole named \
                      access, `{}(name(*))(*)`.",
-                    name.text, name.text
+                    name.text, name.text, name.text
                 ),
             }));
+        }
+    }
+    None
+}
+
+/// A BLOCK HOLDS A PURE QUERY. A directive inside one has no derivation, and
+/// the definition the block is passed to is not what is at fault: the block
+/// is. A block is a brace glued to a call's closing parenthesis.
+fn diagnose_block_effect(tokens: &[Token]) -> Option<DelightQLError> {
+    let significant: Vec<&Token> = tokens.iter().filter(|token| !token.extra).collect();
+    for (open, token) in significant.iter().enumerate() {
+        if token.text != "{" || open == 0 || significant[open - 1].text != ")" || significant[open - 1].end != token.start {
+            continue;
+        }
+        let mut depth = 0usize;
+        for at in open..significant.len() {
+            match significant[at].text.as_str() {
+                "{" => depth += 1,
+                "}" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                "!" if significant[at - 1].end == significant[at].start && is_name(significant[at - 1]) => {
+                    return Some(DelightQLError::from(Parse::HoBlock {
+                        message: format!(
+                            "a block holds a pure query and may not contain `{}!`: run the effect as a statement of \
+                             its own, and pass the block a query that reads",
+                            significant[at - 1].text
+                        ),
+                    }));
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+/// A BLOCK HAS ONE PLACE: `name( inputs ){ table }( access )`. A brace glued
+/// to a call's closing parenthesis opens a block and nothing else, so the
+/// three ways to misplace one are read off the tokens around it: no
+/// parentheses before it, an access before it, or no access after it.
+fn diagnose_block_shape(tokens: &[Token]) -> Option<DelightQLError> {
+    let significant: Vec<&Token> = tokens.iter().filter(|token| !token.extra).collect();
+    let closing = |open: usize, opener: &str, closer: &str| {
+        let mut depth = 0usize;
+        (open..significant.len()).find(|at| {
+            let text = significant[*at].text.as_str();
+            if text == opener || (opener == "(" && OPENERS.contains(&text)) {
+                depth += 1;
+            } else if text == closer {
+                depth -= 1;
+            }
+            depth == 0
+        })
+    };
+    let refuse = |message: String| Some(DelightQLError::from(Parse::HoBlock { message }));
+    for (at, token) in significant.iter().enumerate() {
+        if token.text != "{" || at == 0 {
+            continue;
+        }
+        let before = significant[at - 1];
+        if before.end != token.start {
+            continue;
+        }
+        // The last of the blocks written one after another from here. The
+        // tokens are the failing form's, and recovery may end that form
+        // before the brace that closes the block.
+        let end = significant.len() - 1;
+        let mut cut_short = false;
+        let mut closing_or_end = |open: usize| {
+            closing(open, "{", "}").unwrap_or_else(|| {
+                cut_short = true;
+                end
+            })
+        };
+        let mut close = closing_or_end(at);
+        while significant.get(close + 1).is_some_and(|next| next.text == "{") {
+            close = closing_or_end(close + 1);
+        }
+        let after = significant.get(close + 1).map(|next| next.text.as_str());
+        // `name{ … }(…)`: a block with no parentheses before it. Where the
+        // form ends inside the block, the brace glued to a name says it.
+        if is_name(before) && (after == Some("(") || cut_short) && (at < 2 || !matches!(significant[at - 2].text.as_str(), "." | ":")) {
+            return refuse(format!(
+                "a block follows a call's parentheses, and `{}` has none here: write `{}(){{ … }}(*)`",
+                before.text, before.text
+            ));
+        }
+        if before.text != ")" {
+            continue;
+        }
+        // The group the brace is glued to, and the name or group before it.
+        let group = (0..at - 1).rev().find(|open| OPENERS.contains(&significant[*open].text.as_str()) && closing(*open, "(", ")") == Some(at - 1))?;
+        if group == 0 {
+            continue;
+        }
+        let callee = significant[group - 1];
+        if callee.text == ")" && callee.end == significant[group].start {
+            return refuse(
+                "a block goes before the access, not after it: write `name( inputs ){ … }( access )`".to_string(),
+            );
+        }
+        if !is_name(callee) || callee.end != significant[group].start {
+            continue;
+        }
+        let mut blocks = Vec::new();
+        let mut open = at;
+        while let Some(shut) = closing(open, "{", "}") {
+            blocks.push((open, shut));
+            if significant.get(shut + 1).is_none_or(|next| next.text != "{") {
+                break;
+            }
+            open = shut + 1;
+        }
+        // ROWS OR A QUERY, NEVER BOTH: of a block's `;`-separated parts, a
+        // relation read beside a part that reads none is rows and a query
+        // in one block. A function call opens with `:(`, so a plain
+        // parenthesis glued to a name is a relation.
+        let mixed = blocks.iter().any(|(open, shut)| {
+            let mut level = 0i32;
+            let (mut reads, mut plain, mut part_reads, mut part_any) = (false, false, false, false);
+            for at in open + 1..*shut {
+                let text = significant[at].text.as_str();
+                if level == 0 && text == ";" {
+                    reads |= part_reads;
+                    plain |= part_any && !part_reads;
+                    (part_reads, part_any) = (false, false);
+                    continue;
+                }
+                part_any = true;
+                part_reads |= matches!(text, "_(" | "?_(" | "+_(")
+                    || (text == "(" && at > open + 1 && is_name(significant[at - 1]) && significant[at - 1].end == significant[at].start);
+                if OPENERS.contains(&text) || matches!(text, "[" | "{") {
+                    level += 1;
+                } else if matches!(text, ")" | "]" | "}") {
+                    level -= 1;
+                }
+            }
+            reads |= part_reads;
+            plain |= part_any && !part_reads;
+            reads && plain
+        });
+        if mixed && !cut_short {
+            return refuse(
+                "a block holds either rows or a query, never both: write the rows as a table inside the \
+                 query, `_( … )`, or give them a block of their own"
+                    .to_string(),
+            );
+        }
+        let empty = blocks.iter().any(|(open, shut)| open + 1 == *shut);
+        if after == Some("(") && !cut_short && empty {
+            return refuse(format!(
+                "a block holds a query or rows, and this one is empty: to pass `{}` no block, leave the \
+                 braces out",
+                callee.text
+            ));
+        }
+        if after != Some("(") {
+            let holds_a_query =
+                cut_short || significant[at + 1..=close].iter().any(|inner| OPENERS.contains(&inner.text.as_str()));
+            return refuse(if holds_a_query {
+                format!(
+                    "a call with a block ends with an access: write `{}(…){{ … }}(*)`",
+                    callee.text
+                )
+            } else {
+                format!(
+                    "a block holds a query and fills a table parameter of a definition that takes one. The \
+                     columns of `{}` are named in its parentheses: `{}(a, b)`",
+                    callee.text, callee.text
+                )
+            });
         }
     }
     None
@@ -1463,6 +2184,134 @@ mod tests {
                 .unwrap_or(&hierarchy)
                 .to_string()
         })
+    }
+
+    /// What a diagnosis says, for the teachings whose wording carries the fix.
+    fn message(source: &str) -> Option<String> {
+        let mut parser = crate::pipeline::syntax::Parser::new();
+        let tree = parser.parse_prompt(source);
+        diagnose(&tree.tokens(), tree.source()).map(|d| d.to_string())
+    }
+
+    #[test]
+    fn a_single_quote_teaches_the_double_quote() {
+        assert_eq!(subcategory("genre(*), name = 'Rock'").as_deref(), Some("string_quote"));
+        assert!(message("genre(*), name = 'Rock'").is_some_and(|m| m.contains("`\"Rock\"`")));
+        assert_eq!(subcategory("genre(*), name = 'it''s'").as_deref(), Some("string_quote"));
+    }
+
+    /// A quote inside a string, a triple-quoted string or a comment is text.
+    #[test]
+    fn a_single_quote_in_text_stays_silent() {
+        for source in [
+            "genre(*), name = \"it's\" |>",
+            "genre(*), name = \"\"\"it's \"x\" \"\"\" |>",
+            "genre(*) // don't\n|>",
+            "genre(*), `it's` = 1 |>",
+        ] {
+            assert_ne!(subcategory(source).as_deref(), Some("string_quote"), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_doubled_quote_teaches_the_triple_quote() {
+        assert_eq!(
+            subcategory("genre(*), name = \"say \"\"hi\"\"\"").as_deref(),
+            Some("string_quote")
+        );
+        assert_ne!(subcategory("genre(*), name = \"\" |>").as_deref(), Some("string_quote"));
+        assert_ne!(
+            subcategory("genre(*), name = \"\"\"say \"hi\" \"\"\" |>").as_deref(),
+            Some("string_quote")
+        );
+    }
+
+    #[test]
+    fn sql_operators_teach_their_spelling() {
+        for (source, fix) in [
+            ("genre(*), genre_id <> 1", "`!=`"),
+            ("genre(*) |> (name || \"x\")", "`++`"),
+            ("genre(*), genre_id = 1 && name = \"x\"", "`and`"),
+            ("genre(*), name like \"R%\"", "`+like(name, \"R%\")`"),
+        ] {
+            assert_eq!(subcategory(source).as_deref(), Some("sql_operator"), "{source}");
+            assert!(message(source).is_some_and(|m| m.contains(fix)), "{source}");
+        }
+        // In a string each is text; `<` and `>` apart are two comparisons.
+        for source in ["genre(*), name = \"a <> b || c && d\" |>", "genre(*), a < 1, b > 2 |>"] {
+            assert_ne!(subcategory(source).as_deref(), Some("sql_operator"), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_block_comment_teaches_the_line_comment() {
+        assert_eq!(subcategory("/* c */ genre(*)").as_deref(), Some("comment"));
+        assert_eq!(subcategory("genre(*) /* c */").as_deref(), Some("comment"));
+    }
+
+    #[test]
+    fn a_select_statement_teaches_the_table_first() {
+        assert_eq!(subcategory("SELECT * FROM genre").as_deref(), Some("sql_select"));
+        assert!(message("select name from artist where x = 1").is_some_and(|m| m.contains("`artist(*)`")));
+        // A relation named `select` is a relation.
+        assert_ne!(subcategory("select(*) |>").as_deref(), Some("sql_select"));
+    }
+
+    #[test]
+    fn a_dangling_semicolon_teaches_the_union() {
+        assert_eq!(subcategory("genre(*), genre_id < 3;").as_deref(), Some("statement_end"));
+        // Between two relations it is the union, and something else failed.
+        assert_ne!(
+            subcategory("genre(*), genre_id < 3; genre(*) |>").as_deref(),
+            Some("statement_end")
+        );
+    }
+
+    #[test]
+    fn a_call_without_its_colon_teaches_the_colon() {
+        assert_eq!(subcategory("genre(*), upper(name) = \"ROCK\"").as_deref(), Some("function_call"));
+        assert!(message("genre(*), name = upper(name)").is_some_and(|m| m.contains("`upper:(name)`")));
+        // A relation's access is not a call, whatever stands beside it.
+        assert_ne!(subcategory("genre(*) = 1").as_deref(), Some("function_call"));
+    }
+
+    #[test]
+    fn a_trailing_comma_and_a_leading_point_are_named() {
+        assert_eq!(subcategory("genre(*) |> (name,)").as_deref(), Some("trailing_comma"));
+        assert_eq!(subcategory("genre(*), genre_id > .5").as_deref(), Some("number"));
+        assert!(message("genre(*), genre_id > .5").is_some_and(|m| m.contains("`0.5`")));
+        // A leading comma opens an interior; a merge key is not a fraction.
+        assert_ne!(subcategory("genre(, genre_id > 1) |>").as_deref(), Some("trailing_comma"));
+        // A string ending a list is its last item.
+        assert_ne!(subcategory("_(n, tag @ 1, \"a\") |> |>").as_deref(), Some("trailing_comma"));
+        assert_ne!(subcategory("genre(*.(k)) |>").as_deref(), Some("number"));
+    }
+
+    /// A BLOCK HAS ONE PLACE, and each way to misplace one is taught.
+    #[test]
+    fn a_misplaced_block_teaches_the_call_shape() {
+        for source in [
+            "top{genre(*)}(*)",
+            "top(2){genre(*)}",
+            "top(2)(*){genre(*)}",
+            "genre(){id}{name}",
+        ] {
+            assert_eq!(subcategory(source).as_deref(), Some("ho/block"), "{source}");
+        }
+        // What a block holds is a query, and it is pure.
+        for source in [
+            "top(2){}(*)",
+            "top(2){ genre(*) }{}(*)",
+            "top(2){3; genre(*)}(*)",
+            "top(2){upper:(\"x\"); genre(*)}(*)",
+            "top(2){ _(name @ \"x\") |> insert!(genre(*))(*) }(*)",
+        ] {
+            assert_eq!(subcategory(source).as_deref(), Some("ho/block"), "{source}");
+        }
+        // The braces that already follow a name are not blocks.
+        for source in ["t(*) |> (j:.a as x", "t(*) |> (.albums{title} as x"] {
+            assert_ne!(subcategory(source).as_deref(), Some("ho/block"), "{source}");
+        }
     }
 
     #[test]
@@ -1667,17 +2516,17 @@ mod tests {
     #[test]
     fn head_computes_fires_on_a_call_in_a_head() {
         assert_eq!(
-            subcategory("h(count:(a)) : _(a @ 1)"),
+            subcategory("h(count:(a)) :- _(a @ 1)"),
             Some("head_computes".to_string())
         );
         // A CFE head opens with `:(` and lawfully declares callables.
         assert_ne!(
-            subcategory("transform_both:(f:(), col1, col2) : (col1 >> f:() as x, col2)"),
+            subcategory("transform_both:(f:(), col1, col2) :- (col1 >> f:() as x, col2)"),
             Some("head_computes".to_string())
         );
         // A plain listed head is not this shape, whatever else failed.
         assert_ne!(
-            subcategory("h(a, b) : _(a @ 1"),
+            subcategory("h(a, b) :- _(a @ 1"),
             Some("head_computes".to_string())
         );
     }
@@ -1697,31 +2546,25 @@ mod tests {
         );
     }
 
-    /// The one-group lift tail refuses toward the access group; a two-group
-    /// call keeps the lawful lift.
+    /// `&` in a call's parentheses refuses, with one group or two; an edge
+    /// join there is not what this teaches.
     #[test]
-    fn lift_tail_fires_only_with_one_group() {
-        assert_eq!(
-            subcategory(r#"json_each("[7,8]", "$" & value, type)"#).as_deref(),
-            Some("lift_tail")
-        );
-        assert_eq!(
-            subcategory(r#"ls(*), +like_any(ls.ns & "sys::%";"std::%")"#).as_deref(),
-            Some("lift_tail")
-        );
-        // A second group makes the left one an ho_part, where `&` is lawful;
-        // whatever else fails, it is not this teaching.
-        assert_ne!(
-            subcategory(r#"args(1, 100; 2, 200 & 1, "x"; 2, "y")(*)"#).as_deref(),
-            Some("lift_tail")
-        );
+    fn an_ampersand_among_arguments_refuses() {
+        for source in [
+            r#"json_each("[7,8]", "$" & value, type)"#,
+            r#"ls(*), +like_any(ls.ns & "sys::%";"std::%")"#,
+            r#"args(1, 100; 2, 200 & 1, "x"; 2, "y")(*)"#,
+            r#"top_n(users(*) & 3)(*)"#,
+        ] {
+            assert_eq!(subcategory(source).as_deref(), Some("lift_tail"), "{source}");
+        }
+        assert_ne!(subcategory("f(customer(*) & invoice(*)").as_deref(), Some("lift_tail"));
     }
 
-    /// The remedy is read off the tail and spelled with the author's own
-    /// call: bare names move into the access group; rows keep their place
-    /// and gain the access group after them.
+    /// The remedy is read off what follows the `&` and spelled with the
+    /// author's own call.
     #[test]
-    fn lift_tail_rewrites_the_authors_call() {
+    fn an_ampersand_among_arguments_rewrites_the_authors_call() {
         let message = |source: &str| {
             let tree = crate::pipeline::syntax::Parser::new().parse_prompt(source);
             diagnose(&tree.tokens(), tree.source())
@@ -1730,34 +2573,56 @@ mod tests {
         };
         let projection = message(r#"json_each("[7,8]", "$" & value, type)"#);
         assert!(
-            projection.contains(r#"`json_each("[7,8]", "$")(value, type)`"#),
+            projection.contains(r#"`json_each("[7,8]", "$")(*) |> (value, type)`"#),
             "{projection}"
         );
-        let rows = message(r#"ls(*), +like_any(ls.ns & "sys::%";"std::%")"#);
-        assert!(
-            rows.contains(r#"`like_any(ls.ns & "sys::%";"std::%")(*)`"#),
-            "{rows}"
-        );
+        let rows = message(r#"like_any(email & "%.br";"%.uk")(*)"#);
+        assert!(rows.contains(r#"`like_any(email, _("%.br";"%.uk"))(*)`"#), "{rows}");
+        assert!(rows.contains(r#"`like_any(email){"%.br";"%.uk"}(*)`"#), "{rows}");
+        let one = message("top_n(users(*) & 3)(*)");
+        assert!(one.contains("write a comma: `top_n(users(*), 3)(*)`"), "{one}");
+        let two = message(r#"two(1, 2; 5, 6 & 3, 4; 7, 8)(*)"#);
+        assert!(two.contains("`two(_(1, 2; 5, 6), _(3, 4; 7, 8))(*)`"), "{two}");
         let long = message(&format!(
-            "t(*), +f(t.x & {})",
+            "t(*), f(t.x & {})(*)",
             vec!["\"pattern-number-one\""; 6].join("; ")
         ));
-        assert!(long.contains("`f(… & …)(*)`"), "{long}");
+        assert!(long.contains("`f(…, _(…))(*)`"), "{long}");
     }
 
     /// A definition's body is one value; a row of named values refuses.
     #[test]
     fn body_naming_fires_on_a_named_row_body() {
         assert_eq!(
-            subcategory("t:(f:(), a, b) : (a >> f:() as x, b >> f:() as y)"),
+            subcategory("t:(f:(), a, b) :- (a >> f:() as x, b >> f:() as y)"),
             Some("value_naming".to_string())
         );
+    }
+
+    #[test]
+    fn computed_metadata_key_teaches_the_earlier_stage() {
+        assert_eq!(
+            subcategory(r#"invoice(*) ~> { "by_day": date:(invoice_date): ~> { total } } as x"#).as_deref(),
+            Some("metadata_key")
+        );
+        let refusal = {
+            let mut parser = crate::pipeline::syntax::Parser::new();
+            let tree = parser.parse_prompt(r#"invoice(*) ~> { "by_day": date:(invoice_date): ~> { total } } as x"#);
+            diagnose(&tree.tokens(), tree.source()).map(|d| d.to_string()).unwrap_or_default()
+        };
+        assert!(refusal.contains("and `date:(invoice_date)` is an expression"), "{refusal}");
+        assert_eq!(subcategory(r#"invoice(*) ~> { "by_day": invoice_date: ~> { total } } as x"#), None);
+        assert_eq!(subcategory(r#"invoice(*) ~> { "by_day": i.invoice_date: ~> { total } } as x"#), None);
     }
 
     /// The whole document is the column itself; a zero-step path refuses
     /// toward the bare column.
     #[test]
     fn whole_document_path_teaches_the_bare_column() {
+        assert_eq!(
+            subcategory(r#"_(a @ 1) |> ({"a": a:.})"#).as_deref(),
+            Some("path_variable")
+        );
         assert_eq!(
             subcategory(r#"_(a @ 1) |> ({"a": a:{.}})"#).as_deref(),
             Some("path_variable")

@@ -1020,6 +1020,7 @@ pub fn transform_argument_value<P: Phase, Q: Phase, F: AstTransform<P, Q> + ?Siz
 ) -> Result<ArgumentValue<Q>> {
     Ok(ArgumentValue {
         distinct: value.distinct,
+        placed_by_default: value.placed_by_default,
         value: t.transform_domain(value.value)?,
     })
 }

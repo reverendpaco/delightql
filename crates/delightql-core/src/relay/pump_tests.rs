@@ -1553,7 +1553,7 @@ fn qualified_builtin_identity_is_preserved_at_the_runtime_entry() {
 
     let standard = relay.handle(statement(
         "#!dql query-sequence\n\
-                nonempty(T(*))(*) : T(*)\n\
+                nonempty(T(*))(*) :- T(*)\n=====\n\
                 _(x @ 1) !> std::prelude.assert!(nonempty(*), \"standard\")(*) |> #(x)",
     ));
     let (_, rows) = fetch_all(&mut relay, standard);
@@ -1565,7 +1565,7 @@ fn qualified_builtin_identity_is_preserved_at_the_runtime_entry() {
     let _ = fetch_all(&mut relay, standard_abort);
 
     for source in [
-        "#!dql query-sequence\nnonempty(T(*))(*) : T(*)\n_(x @ 1) !> bogus.assert!(nonempty(*))(*)",
+        "#!dql query-sequence\nnonempty(T(*))(*) :- T(*)\n=====\n_(x @ 1) !> bogus.assert!(nonempty(*))(*)",
         "_(x @ 1) |> bogus.abort!(\"runtime/must-not-run\")(*)",
         "_(x @ 1) |> bogus.insert!(sink(*))(*)",
     ] {
@@ -1599,7 +1599,7 @@ fn configured_assert_releases_the_exact_rows_and_reports_one_pass() {
         ..RelayHooks::default()
     });
     let dql = "#!dql query-sequence\n\
-               at_least(n, T(*))(*) : T(*) ~> count:(*) as c, c >= $.n\n\
+               at_least(n, T(*))(*) :- T(*) ~> count:(*) as c, c >= $.n\n=====\n\
                _(x @ 1; 2; 3) !> assert!(at_least(2), \"three rows\")(*) |> #(x)";
     let response = relay.handle(statement(&dql));
     let (columns, rows) = fetch_all(&mut relay, response);
@@ -1627,7 +1627,7 @@ fn direct_assert_receipt_exposes_the_witness_and_returned_occurrences() {
     let mut system = fresh_system();
     let mut relay = relay_over(&mut system, conn);
     let dql = "#!dql query-sequence\n\
-               one(T(*))(*) : T(*), x = 1\n\
+               one(T(*))(*) :- T(*), x = 1\n=====\n\
                assert!(one(*), \"direct\", _(x @ 1; 2))(*)";
     let response = relay.handle(statement(&dql));
     let (columns, rows) = fetch_all(&mut relay, response);
@@ -1648,8 +1648,8 @@ fn volatile_assert_input_is_one_occurrence_in_witness_and_returned_payloads() {
     let mut system = fresh_system();
     let mut relay = relay_over(&mut system, conn);
     let dql = "#!dql query-sequence\n\
-               echo_property(T(*))(*) : T(*)\n\
-               volatile(*) : _(seed @ 1) |> (random:() as token)\n\
+               echo_property(T(*))(*) :- T(*)\n\
+               volatile(*) :- _(seed @ 1) |> (random:() as token)\n=====\n\
                assert!(echo_property(*), \"volatile\", volatile(*))(*)";
     let response = relay.handle(statement(&dql));
     let (_, rows) = fetch_all(&mut relay, response);
@@ -1666,7 +1666,7 @@ fn empty_assertion_witness_uses_authored_abort_and_explicit_label() {
     let mut system = fresh_system();
     let mut relay = relay_over(&mut system, conn);
     let dql = "#!dql query-sequence\n\
-               none(T(*))(*) : T(*), x = 99\n\
+               none(T(*))(*) :- T(*), x = 99\n=====\n\
                _(x @ 1) !> assert!(none(*), \"no 99\")(*)";
     let response = relay.handle(statement(&dql));
     let (identity, message) = error_message(response);
@@ -1688,7 +1688,7 @@ fn omitted_assert_label_uses_the_synthetic_effect_identity() {
         ..RelayHooks::default()
     });
     let dql = "#!dql query-sequence\n\
-               one(T(*))(*) : T(*), x = 1\n\
+               one(T(*))(*) :- T(*), x = 1\n=====\n\
                _(x @ 1) !> assert!(one(*))(*)";
     let response = relay.handle(statement(&dql));
     let _ = fetch_all(&mut relay, response);

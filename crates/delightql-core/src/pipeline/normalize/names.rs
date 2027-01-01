@@ -25,9 +25,9 @@ use crate::pipeline::syntax::cst;
 use delightql_types::SqlIdentifier;
 
 impl<'t> Normalizer<'t> {
-    /// An authored identifier, keeping its stroppedness. A stropped name is
-    /// case-sensitive; a classic one is not, and that contract is decided
-    /// here rather than by anyone re-reading the characters.
+    /// An authored identifier, keeping its stroppedness: whether it was
+    /// written in backticks is decided here rather than by anyone
+    /// re-reading the characters. Case distinguishes neither kind.
     pub(crate) fn identifier(&self, node: cst::Identifier<'t>) -> SqlIdentifier {
         identifier_of(self.tree, node)
     }
@@ -319,13 +319,8 @@ impl<'t> Normalizer<'t> {
         use crate::pipeline::asts::core::CompileTimeInteger;
         match node {
             cst::CompileTimeInteger::Number(number) => {
-                let text = self.text(number);
-                text.parse::<i64>().map(CompileTimeInteger::Number).map_err(|_| {
-                    Internal::invariant(
-                        "normalize::names",
-                        format!("{position} takes a whole number; '{text}' is not one"),
-                    )
-                })
+                super::ground::whole_number(self.text(number), position)
+                    .map(CompileTimeInteger::Number)
             }
             cst::CompileTimeInteger::ParameterReference(parameter) => {
                 self.parameter_reference(parameter).map(CompileTimeInteger::Formal)

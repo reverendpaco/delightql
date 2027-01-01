@@ -276,8 +276,10 @@ pub(crate) fn one_submission(mut normalized: normalize::Normalized) -> Result<Su
         // refused here when it PARSED as a sequence and at the entrance when
         // it did not; both are the same fact about the same submission, so
         // they carry the same identity and say the same thing.
+        let texts: Vec<&str> = queries.iter().map(|goal| goal.spelling.as_str()).collect();
         return Err(Parse::MultiQuery {
             count: queries.len(),
+            advice: parse::divider_advice(&texts),
         }
         .into());
     }

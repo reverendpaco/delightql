@@ -93,7 +93,6 @@ fn every_meaningful_token_has_a_named_node_and_a_span() {
     addressable!("a(*) - b(*)", MinusSigil, "-");
     addressable!(file "a(*) & b(*) :- c(*)", EdgeSigil, "&");
     addressable!("a(*) && b(*)", TransitiveEdgeSigil, "&&");
-    addressable!("f(a & 1)(*)", LiftSigil, "&");
 
     addressable!("users(*), +o(, a = 1)", Polarity, "+");
     addressable!("users(*), #<3", BoundOp, "#<");
@@ -126,7 +125,7 @@ fn one_percent_token_four_roles() {
     let distinct = admits("users(*) ~> count:(%a) as n");
     assert_eq!(count::<DistinctMark>(&distinct), 1);
 
-    let badge = admits("c%(*): users(*) c(*)");
+    let badge = admits("c%(*) :- users(*) ===== c(*)");
     assert_eq!(count::<FixpointBadge>(&badge), 1);
 
     let mut p = Parser::new();

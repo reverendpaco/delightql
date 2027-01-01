@@ -103,4 +103,4 @@ distinct combination of level 1 columns.
 - **tree group**: The set of columns whose distinct combinations form one level of the tree
 - **tree group variables**: The columns belonging to a tree group
 - **nested tree group**: A tree group inside another tree group
-- **tree group induction**: Using a compound constructor in reduction position to create an interior table
+- **tree group induction**: Using a compound constructor in reduction position to create a nested table

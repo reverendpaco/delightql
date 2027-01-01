@@ -78,6 +78,8 @@ impl EffectExecutable for AliasPredicate {
         }
 
         let namespace = extract_string_literal(&arguments[0], "namespace")?;
+
+        let namespace = system.namespace_as_stored(&namespace)?;
         let shorthand = extract_string_literal(&arguments[1], "shorthand")?;
 
         if namespace.is_empty() {

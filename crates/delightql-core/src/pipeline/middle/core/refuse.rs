@@ -96,6 +96,61 @@ pub(crate) fn compression_degree(width: usize) -> Refusal {
     .into()
 }
 
+/// A merge at the head of a chain a row reads (an existence, a scalar
+/// subquery) in a definition's body, where no formal answers the key: the
+/// body does not read its caller's columns, so the key matches nothing.
+pub(crate) fn unanchored_merge_key(key: &str, definition: Option<&str>, formals: &[String]) -> Refusal {
+    let lacking = match definition {
+        Some(d) => format!("`{d}` has no parameter named `{key}`"),
+        None => "nothing stands to its left".to_string(),
+    };
+    let fix = match formals.first() {
+        Some(formal) => format!(
+            "Name a parameter `{key}`, or write the match out as a condition in the parens: `(, {key} = {formal})`"
+        ),
+        None => "Write the match out as a condition in the parens".to_string(),
+    };
+    delightql_types::diagnostic::Using::Unanchored {
+        message: format!(
+            "`.({key})` has nothing to match here: {lacking}, and a definition does not read its caller's columns. {fix}"
+        ),
+    }
+    .into()
+}
+
+/// The natural merge at the head of a chain a row reads, in a definition's
+/// body: it names no key, so the parameters it would match are whichever
+/// share a name with the relation's columns today. `shared` are those.
+pub(crate) fn natural_merge_on_parameters(definition: Option<&str>, shared: &[String]) -> Refusal {
+    let whose = match definition {
+        Some(d) => format!("`{d}`'s parameters"),
+        None => "a definition's parameters".to_string(),
+    };
+    let fix = match shared {
+        [] => "Name the key: `.(k)` matches the parameter named `k`".to_string(),
+        keys => format!("Name the key: `.({})`", keys.join(", ")),
+    };
+    delightql_types::diagnostic::Using::Unanchored {
+        message: format!(
+            "`.*` names no key, and against {whose} it is refused: which parameters it matched would change \
+             when the relation gains a column. {fix}"
+        ),
+    }
+    .into()
+}
+
+/// A merge key written after an occurrence that has already joined: a
+/// condition, a limit or a test's closing parenthesis stands between.
+pub(crate) fn using_placement(spelled: &str) -> Refusal {
+    delightql_types::diagnostic::Using::Placement {
+        message: format!(
+            "{spelled} comes right after the table it joins, as in `invoice(*).(customer_id), total > 5`. On a \
+             test it goes inside the parentheses: `+invoice(*.(customer_id))`"
+        ),
+    }
+    .into()
+}
+
 /// `.*` at an interior's head sharing no name with the enclosing rows: a
 /// correlation of nothing is no step it can perform.
 pub(crate) fn using_no_shared() -> Refusal {
@@ -109,7 +164,13 @@ pub(crate) fn using_no_shared() -> Refusal {
 /// message names the scopes that are live.
 pub(crate) fn not_a_scope(qualifier: &str, spelled: &str, live: &[String]) -> Refusal {
     let seen = match live {
-        [] => "(nothing in scope answers a qualifier)".to_string(),
+        [] => {
+            let bare = spelled.strip_prefix(qualifier).and_then(|rest| rest.strip_prefix('.')).unwrap_or(spelled);
+            format!(
+                "(nothing in scope answers a qualifier: a relation's alias ends at the `|>` that consumes \
+                 it, and a stage or a positional read publishes bare names only; write `{bare}`)"
+            )
+        }
         _ => format!("(in scope: {})", live.join(", ")),
     };
     column(&format!("{spelled} — '{qualifier}' is not a scope here {seen}"), "no live scope has this qualifier")
@@ -183,13 +244,25 @@ pub(crate) fn relation_actual_form(parameter: &str, entity: &str) -> Refusal {
     .into()
 }
 
+/// `%` on a value in a parameter row.
+pub(crate) fn distinct_actual(entity: &str) -> Refusal {
+    Ho::DistinctActual {
+        message: format!(
+            "`%` dedupes the values a function gathers, and an argument of '{entity}' is one value for each \
+             calling row: leave the `%` out"
+        ),
+    }
+    .into()
+}
+
 /// A written relation actual that reads the calling row.
 pub(crate) fn relation_actual_capture(read: Option<&str>) -> Refusal {
     Ho::RelationActualCapture {
         message: match read {
             Some(name) => format!(
                 "a relation actual is a closed relation value: its interior may not read `{name}` from \
-                 the calling row"
+                 the calling row. A value read from the row is passed as an argument of its own, in the \
+                 parentheses"
             ),
             None => "a relation actual is a closed relation value: its interior may not read the calling \
                      row"
@@ -255,13 +328,14 @@ pub(crate) fn rule_value_form_of_relation() -> Refusal {
     .into()
 }
 
-/// Ground values lifted into a relation formal that scalar formals follow,
-/// with no `&` to mark where the lifted rows end.
+/// Ground values lifted into a relation formal that scalar formals follow:
+/// where the row ends is unstated.
 pub(crate) fn lifted_boundary(entity: &str, parameter: &str) -> Refusal {
     Ho::LiftedBoundary {
         message: format!(
             "ambiguous lifted-relation boundary in '{entity}': inline rows for parameter '{parameter}' \
-             are followed by scalar parameter(s), and the split cannot be guessed"
+             are followed by scalar parameter(s), and the split cannot be guessed: write the rows as a \
+             table, `_( … )`"
         ),
     }
     .into()
@@ -301,6 +375,23 @@ pub(crate) fn pipe_landing(message: &str) -> Refusal {
         message: message.to_string(),
     }
     .into()
+}
+
+/// A value piped, with no `@` written, into a call that writes other
+/// arguments and whose callee no DQL definition declares
+/// (pipe-operators-grammar: A CALLEE WITH NO DECLARED ROW).
+pub(crate) fn piped_into_undeclared_row(callee: &str) -> Refusal {
+    let message = match callee {
+        "cast" => "`cast` declares no row a piped value could take the last place of. Write `@` where the value \
+                   goes: `cast:(@, ::integer)`"
+            .to_string(),
+        _ => format!(
+            "no definition of `{callee}` is in scope, so it is the database's function and DelightQL does not \
+             know which argument the piped value should be. Write `@` where it goes: `{callee}:(@, …)` or \
+             `{callee}:(…, @)`"
+        ),
+    };
+    Ho::PipeLanding { message }.into()
 }
 
 /// A call of a DQL relation that declares no parameter row.
@@ -353,6 +444,66 @@ pub(crate) fn callable_of_another_kind(name: &str, kind: &str) -> Refusal {
     .into()
 }
 
+/// A refusal raised while reading the definition `name`. A block's own
+/// definitions are closed with it, so where `name` is a block's and a
+/// column was not found, the refusal says that a name only the query
+/// around the block publishes is not in scope inside it.
+pub(crate) fn inside_a_block(name: &str, refusal: Refusal) -> Refusal {
+    if !name.starts_with(crate::pipeline::asts::vocabulary::BLOCK_NAME_PREFIX) {
+        return refusal;
+    }
+    block_is_closed(refusal)
+}
+
+/// A refusal raised while reading what a block holds, its rows included: a
+/// column that was not found is said to be out of the block's reach, since
+/// the likeliest name there is one the query around the block publishes.
+pub(crate) fn block_is_closed(refusal: Refusal) -> Refusal {
+    match refusal {
+        DelightQLError::Semantic(Semantic::Resolution(Resolution::Column { column, context })) => Resolution::Column {
+            column: format!(
+                "{column}. A block is closed: it reads tables and definitions, never a column of the query \
+                 around it; pass a value it needs in the parentheses"
+            ),
+            context,
+        }
+        .into(),
+        other => other,
+    }
+}
+
+/// A call whose parentheses hold `;`-separated rows and that supplies too
+/// few arguments: the rows are ONE table and everything written there, so
+/// an argument the author meant to stand before them was read as a cell.
+pub(crate) fn rows_fill_the_parentheses(name: &str, rows: bool, refusal: Refusal) -> Refusal {
+    match refusal {
+        DelightQLError::Semantic(Semantic::Resolution(Resolution::Ho(Ho::IncompleteApplication { message }))) if rows => {
+            Ho::IncompleteApplication {
+                message: format!(
+                    "{message}. With a `;`, everything in the parentheses is the rows of one table. Rows beside \
+                     other arguments are written as a table, `{name}(…, _(row; row))(*)`, or as a block, \
+                     `{name}(…){{row; row}}(*)`"
+                ),
+            }
+            .into()
+        }
+        other => other,
+    }
+}
+
+/// A stored relation called with an argument group or a block: a table has
+/// columns to read and no parameters to fill.
+pub(crate) fn stored_relation_called(name: &str) -> Refusal {
+    Resolution::CallableUnknown {
+        message: format!(
+            "'{name}' is a stored relation, and a stored relation takes no arguments: read it as `{name}(*)` or \
+             name its columns in one group. An argument group or a block before the access belongs to a \
+             definition that declares parameters (to call the target's own '{name}', write sys::target.{name})"
+        ),
+    }
+    .into()
+}
+
 /// A bound, an offset or a column ordinal whose scalar formal stands for no
 /// integer the position takes (domain-expressions FN.40): the actual is not
 /// a whole-number literal, or the integer is outside the position's range.
@@ -377,6 +528,18 @@ pub(crate) fn integer_at_use() -> Refusal {
     Operational::Uncovered {
         message: "what a scalar formal stands for in a bound or an ordinal is decided at each use of its \
                   definition; no use supplies it where the definition is declared"
+            .to_string(),
+    }
+    .into()
+}
+
+/// A pivot whose membership reads a table parameter, met where its
+/// definition is declared: the rows that name the pivot's columns are the
+/// ones each call writes, so the pivot is judged at each call.
+pub(crate) fn pivot_at_use() -> Refusal {
+    Operational::Uncovered {
+        message: "the columns of a pivot whose membership reads a table parameter are decided at each call \
+                  of its definition; no call writes the rows where the definition is declared"
             .to_string(),
     }
     .into()
@@ -485,8 +648,30 @@ pub(crate) fn ambiguous_column(name: &impl std::fmt::Display) -> Refusal {
     .into()
 }
 
+/// A bare name several members of one scope publish, each named as the
+/// author would address it.
+pub(crate) fn ambiguous_among(name: &Name, publishers: &[String]) -> Refusal {
+    let [_, _, ..] = publishers else {
+        return ambiguous_column(name);
+    };
+    let qualified = publishers.iter().find(|p| p.contains('.'));
+    let fix = match qualified {
+        Some(q) => format!("write the qualified name ({q}), or bind it under another name where it is read"),
+        None => "give one relation an alias and write the qualified name (`alias.{name}`), or bind it under \
+                 another name where it is read"
+            .replace("{name}", name.as_str()),
+    };
+    Resolution::Ambiguous {
+        message: format!(
+            "Column '{name}' is ambiguous: {} each publish a column '{name}'; {fix}",
+            publishers.join(" and ")
+        ),
+    }
+    .into()
+}
+
 /// A transform target several positions publish.
-pub(crate) fn ambiguous_transform_target(name: &Name) -> Refusal {
+pub(crate) fn ambiguous_transform_target(name: &Name, _publishers: &[String]) -> Refusal {
     Resolution::Ambiguous {
         message: format!("Ambiguous transform target '{name}'"),
     }
@@ -717,7 +902,7 @@ pub(crate) fn not_a_relation(name: &str) -> Refusal {
 pub(crate) fn drill_arity(name: &str, width: usize, written: usize) -> Refusal {
     Constraint::General {
         message: format!(
-            "Interior drill-down: the drill of '{name}' names {written} columns; its interior has {width}"
+            "Drill-down: the drill of '{name}' names {written} columns; the nested table has {width}"
         ),
     }
     .into()
@@ -726,7 +911,7 @@ pub(crate) fn drill_arity(name: &str, width: usize, written: usize) -> Refusal {
 /// A drill of a column that carries no interior heading.
 pub(crate) fn no_interior(name: &str) -> Refusal {
     Constraint::General {
-        message: format!("Interior drill-down: column '{name}' has no known interior heading"),
+        message: format!("Drill-down: column '{name}' has no known nested heading"),
     }
     .into()
 }
@@ -781,8 +966,9 @@ pub(crate) fn topn_noneq_form(form: &str) -> Refusal {
 /// STRATA ARE TEXTUAL.
 pub(crate) fn recursion_aggregate() -> Refusal {
     Recursion::Aggregate {
-        message: "aggregation over the frontier inside a recursive clause: aggregate after the \
-                  fixpoint, or carry a running value in the frontier row"
+        message: "a recursive clause aggregates the rows of its own definition, and each step sees \
+                  only the rows the step before produced, never the whole result: aggregate in a \
+                  stage after the recursion, or carry a running value as a column of each row"
             .to_string(),
     }
     .into()
@@ -791,7 +977,10 @@ pub(crate) fn recursion_aggregate() -> Refusal {
 /// LINEARITY.
 pub(crate) fn recursion_nonlinear() -> Refusal {
     Recursion::Nonlinear {
-        message: "a recursive clause references its target more than once".to_string(),
+        message: "a recursive clause reads its own definition more than once, and each step may read \
+                  the rows of the step before only once: carry the values you need as columns of \
+                  one row instead (for example `(a, b)` stepping to `(b, a + b)`)"
+            .to_string(),
     }
     .into()
 }
@@ -831,24 +1020,48 @@ pub(crate) fn recursion_cycle(chain: &str, local: Option<&str>) -> Refusal {
     .into()
 }
 
+/// What two arms that must publish the same names do not share: the names
+/// only one side publishes, and whether a column that answers to no name
+/// stands among what did not align.
+fn name_difference(operator: &str, only_left: &[String], only_right: &[String], unnamed: bool) -> String {
+    let listed = |names: &[String]| names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
+    let mut message = format!("{operator} needs the same column names on both sides.");
+    if !only_left.is_empty() {
+        message.push_str(&format!(" Only on the left: {}.", listed(only_left)));
+    }
+    if !only_right.is_empty() {
+        message.push_str(&format!(" Only on the right: {}.", listed(only_right)));
+    }
+    if unnamed {
+        message.push_str(
+            " A column whose name was minted (two columns wanted it, or nobody named it) answers to no name: \
+             name it with `as`.",
+        );
+    }
+    message
+}
+
 /// A smart union whose arms publish different name sets.
-pub(crate) fn set_name_mismatch() -> Refusal {
+pub(crate) fn set_name_mismatch(only_left: &[String], only_right: &[String], unnamed: bool) -> Refusal {
     SetOperation::ColumnNameMismatch {
-        message: "smart union (|;|) requires every operand to publish the same names, and one operand \
-                  does not publish every name the result has; a column whose name was minted (two \
-                  columns wanted it, or nobody named it) answers to no name, so baptize it with `as`"
-            .to_string(),
+        message: name_difference("`|;|`", only_left, only_right, unnamed),
     }
     .into()
 }
 
 /// A minus step whose arms do not publish the same names (THE MINUS LAW;
 /// A MINT ALIGNS WITH NOTHING).
-pub(crate) fn minus_names() -> Refusal {
+pub(crate) fn minus_names(only_left: &[String], only_right: &[String], unnamed: bool) -> Refusal {
     delightql_types::diagnostic::ResolutionSetop::MinusHeading {
-        message: "minus (-) requires both arms to publish the same names; where they differ, rename an arm \
-                  first, and a column whose name was minted (two columns wanted it, or nobody named it) answers \
-                  to no name, so baptize it with `as`"
+        message: name_difference("minus (`-`)", only_left, only_right, unnamed),
+    }
+    .into()
+}
+
+/// `not (…)` read as a relation named `not`: SQL's negation.
+pub(crate) fn sql_not() -> Refusal {
+    Resolution::General {
+        message: "no relation is named `not`: `not (…)` is SQL. Negate a condition with `!`: `!(genre_id = 1)`"
             .to_string(),
     }
     .into()
@@ -1139,6 +1352,23 @@ pub(crate) fn marked_not_table(name: &str) -> Refusal {
 pub(crate) fn argument_kind(entity: &str, formal: &str) -> Refusal {
     Ho::RelationalArgument {
         message: format!("the actual of '{entity}'s parameter '{formal}' is not of the kind the parameter declares"),
+    }
+    .into()
+}
+
+/// A block written where the callee declares a plain value.
+pub(crate) fn block_on_value(entity: &str, formal: &str, table_before: bool) -> Refusal {
+    Ho::RelationalArgument {
+        message: format!(
+            "a block is a table, and parameter '{formal}' of '{entity}' takes a plain value: write the value in \
+             the parentheses{}",
+            if table_before {
+                ". Blocks fill the last parameters in order, so a table parameter declared before a plain value \
+                 is written in the parentheses too"
+            } else {
+                ""
+            }
+        ),
     }
     .into()
 }
@@ -1821,6 +2051,76 @@ pub(crate) fn scope_duplicate(name: &impl std::fmt::Display) -> Refusal {
     .into()
 }
 
+/// A qualifier two open scopes answer to: the interior's own relation and
+/// a row enclosing it (addressing-matrix-law: TWO LIVE SCOPES NEVER SHARE A
+/// NAME).
+pub(crate) fn scope_shared(name: &impl std::fmt::Display, spelled: &str) -> Refusal {
+    Semantic::ScopeDuplicate {
+        message: format!(
+            "'{name}' names both the row being tested and a row outside it, so `{spelled}` could mean either; \
+             alias one side with `as`"
+        ),
+    }
+    .into()
+}
+
+/// A condition of two or more column references that reads no enclosing
+/// row, one of whose bare names an enclosing row also publishes
+/// (continuation-and-access-law: A CONDITION THAT NEVER LOOKS OUTSIDE).
+pub(crate) fn condition_never_looks_outside(shared: &[(Name, Vec<String>, Vec<String>)]) -> Refusal {
+    // A publisher is spelled `q.name` when a prefix addresses it; the others
+    // have no prefix an author could write.
+    let prefixed = |who: &[String]| who.iter().find(|p| p.contains('.')).cloned();
+    let qualifier = |spelled: &str, name: &Name| {
+        spelled
+            .trim_matches('`')
+            .strip_suffix(&format!(".{name}"))
+            .map(str::to_lowercase)
+    };
+    let either = |spellings: &[String]| spellings.join(" or ");
+    let names: Vec<String> = shared.iter().map(|(n, _, _)| format!("'{n}'")).collect();
+    let (subject, verb, those) = match names.as_slice() {
+        [one] => (format!("Column {one}"), "is", "that column"),
+        _ => (format!("Columns {}", names.join(" and ")), "are", "those columns"),
+    };
+    let sides: Vec<(&Name, Option<String>, Option<String>)> =
+        shared.iter().map(|(n, inner, outer)| (n, prefixed(inner), prefixed(outer))).collect();
+    // One prefix cannot pick a side when both rows answer to it.
+    let one_name = sides.iter().find_map(|(n, inner, outer)| {
+        let (inner, outer) = (qualifier(inner.as_ref()?, n)?, qualifier(outer.as_ref()?, n)?);
+        (inner == outer).then_some(outer)
+    });
+    let inner: Option<Vec<String>> = sides.iter().map(|(_, inner, _)| inner.clone()).collect();
+    let outer: Option<Vec<String>> = sides.iter().map(|(_, _, outer)| outer.clone()).collect();
+    let repair = match (one_name, outer, inner) {
+        (Some(q), _, _) => format!(
+            "Both rows are named '{q}', so a prefix cannot tell them apart: alias one side with `as`, then \
+             write that alias on the column meant to come from the row outside"
+        ),
+        (None, Some(outer), Some(inner)) => format!(
+            "To compare with the row outside, write its prefix on that side ({}); where the tested table's \
+             own column is meant, write that table's prefix ({})",
+            either(&outer),
+            either(&inner),
+        ),
+        (None, Some(outer), None) => format!(
+            "To compare with the row outside, write its prefix on that side ({}); where the tested table's \
+             own column is meant, alias that table with `as` and write the alias on it",
+            either(&outer),
+        ),
+        (None, None, _) => "The row outside has no prefix to write: alias it with `as`, then write that alias \
+                            on the column meant to come from it"
+            .to_string(),
+    };
+    Resolution::Ambiguous {
+        message: format!(
+            "{subject} {verb} ambiguous: this condition reads only the table being tested, and the row outside \
+             has {those} too. {repair}"
+        ),
+    }
+    .into()
+}
+
 /// An explicit item publishing a name a glob item of the same stage also
 /// publishes (DUPLICATE AUTHORED NAMES REFUSE; A GLOB DOES NOT SKIP).
 pub(crate) fn glob_collision(name: &impl std::fmt::Display) -> Refusal {
@@ -1838,8 +2138,25 @@ pub(crate) fn glob_collision(name: &impl std::fmt::Display) -> Refusal {
 pub(crate) fn implicit_aggregation(callee: &str) -> Refusal {
     Constraint::ImplicitAggregation {
         message: format!(
-            "`{callee}:` reduces the rows it stands over, and it stands in a row-wise position: \
-             reduce it in a grouping (`%( ~> {callee}:(…))`) or window it"
+            "`{callee}:` combines many rows into one value, and it is written where one value per \
+             row is read (a projected column, a condition or a key): reduce it in a grouping \
+             stage and read the result in a later one (`|> %(keys ~> {callee}:(…) as total) |> \
+             (…, total)`), or keep every row and window it (`{callee}:(… <~ %(keys))`)"
+        ),
+    }
+    .into()
+}
+
+/// A reducing call standing in a window's partition or ordering, which is
+/// read once per row of the window's input
+/// (domain-expressions-grammar: THE CALL POSITION ASCRIBES GRADE).
+pub(crate) fn reduction_in_window_key(callee: &str) -> Refusal {
+    Constraint::ImplicitAggregation {
+        message: format!(
+            "`{callee}:` combines many rows into one value, and it is written inside a window's \
+             partition or ordering, which is read once per row; a window cannot partition or \
+             order by a reduction of its own stage. Reduce in one stage and window the result \
+             in the next: `|> %(keys ~> {callee}:(…) as total) |> +(rank:(<~ #(total desc)) as rnk)`"
         ),
     }
     .into()
@@ -1923,46 +2240,33 @@ pub(crate) fn sigma_arity(name: &str, width: usize, written: usize) -> Refusal {
     .into()
 }
 
-/// A query-mode family's anchor reading its own subject: the name names
-/// nothing yet available (THE ANCHOR COMES FIRST).
-pub(crate) fn anchor_unresolved(name: &str) -> Refusal {
-    Resolution::CallableUnknown {
+/// A definition every clause of which reads it: no clause establishes the
+/// rows the others extend. recursion-contract-law: EVERY RECURSION HAS A BASE CLAUSE.
+pub(crate) fn anchor_first(name: &str, local: bool) -> Refusal {
+    let what = match local {
+        true => "the query-scoped definition",
+        false => "the consulted definition",
+    };
+    Recursion::AnchorFirst {
         message: format!(
-            "query-local name '{name}' is visible here, but its common table expression is not \
-             available while its own anchor is read: put the base clause first"
+            "{what} '{name}' reads itself in every clause, so no clause establishes the rows the \
+             others extend. Give it a base clause: one that does not read '{name}'"
         ),
     }
     .into()
 }
 
-/// A definition that can see its own name reaching itself before a base
-/// clause established its fixpoint (THE ANCHOR COMES FIRST).
-pub(crate) fn anchor_first(name: &str, local: bool) -> Refusal {
+/// A query-scoped definition every clause of which reads its own name,
+/// where a relation outside the query has that name too: the author most
+/// likely meant that one, and the name alone can no longer reach it.
+pub(crate) fn anchor_first_hides(name: &str, outside: &str) -> Refusal {
     Recursion::AnchorFirst {
-        message: match local {
-            true => format!(
-                "the common higher-order expression '{name}' reaches itself before any base clause \
-                 established its fixpoint. Its base (non-recursive) clause must come first: a \
-                 self-reference is recursive only once a prior clause has established the name"
-            ),
-            false => format!(
-                "circular consulted-definition expansion: '{name}' reaches itself before any base \
-                 clause established its fixpoint. The base (non-recursive) clause must come FIRST in \
-                 the consulted file: a self-reference is recursive only once a prior clause has \
-                 established the name"
-            ),
-        },
-    }
-    .into()
-}
-
-/// A self-reference that rebinds or constrains the frontier (THE FRONTIER
-/// BINDS BY ITS OWN HEADING).
-pub(crate) fn argumentative_binding() -> Refusal {
-    Recursion::ArgumentativeBinding {
-        message: "a self-reference reads the frontier whole, under the heading the definition \
-                  publishes: write `(*)` and rename or filter in a stage"
-            .to_string(),
+        message: format!(
+            "the query-scoped definition '{name}' reads itself in every clause, so no clause establishes the \
+             rows the others extend. Inside its own definition '{name}' is the definition, not the relation \
+             '{outside}' it is named after: to read that one, write `{outside}(*)`; else give it a base \
+             clause, one that does not read '{name}'"
+        ),
     }
     .into()
 }
@@ -1971,9 +2275,10 @@ pub(crate) fn argumentative_binding() -> Refusal {
 /// SUBQUERY AGAINST THE TARGET).
 pub(crate) fn self_subquery() -> Refusal {
     Recursion::SelfSubquery {
-        message: "the recursive relation is referenced inside a subquery of its own recursive \
-                  clause: a recursive clause sees only the previous iteration's rows, as a direct \
-                  source"
+        message: "a recursive clause reads its own definition inside a subquery (an existence test, \
+                  an interior or a scalar subquery), and each step reads the rows of the step \
+                  before only as a direct member of its join: track visited values in a column of \
+                  each row, or filter and deduplicate in a stage after the recursion"
             .to_string(),
     }
     .into()
@@ -2240,6 +2545,23 @@ pub(crate) fn run_receipt_access(operation: &str, echo: &str) -> Refusal {
     .into()
 }
 
+/// A table of the target holds two columns that differ only by case, which
+/// are one name here.
+pub(crate) fn twin_columns(
+    table: &impl std::fmt::Display,
+    first: &impl std::fmt::Display,
+    second: &impl std::fmt::Display,
+) -> Refusal {
+    Resolution::Ambiguous {
+        message: format!(
+            "'{table}' holds two columns that differ only by case, `{first}` and `{second}`. Case never \
+             distinguishes two names, so neither can be chosen and the table cannot be read; rename one in \
+             the database, or read the table through a view there that names them apart"
+        ),
+    }
+    .into()
+}
+
 /// A selection whose deciding tier holds several identities: every
 /// candidate is named, and none is chosen.
 pub(crate) fn ambiguous_entity(name: &str, listed: &[String]) -> Refusal {
@@ -2319,4 +2641,22 @@ pub(crate) fn imprint_unnamed_read(name: &str, position: usize) -> Refusal {
         ),
     }
     .into()
+}
+
+#[cfg(test)]
+mod name_difference_tests {
+    use super::name_difference;
+
+    #[test]
+    fn names_each_side_and_mentions_as_only_for_an_unnamed_column() {
+        let left = ["email".to_string()];
+        let right = ["emial".to_string()];
+        let named = name_difference("`|;|`", &left, &right, false);
+        assert!(named.contains("Only on the left: `email`."), "{named}");
+        assert!(named.contains("Only on the right: `emial`."), "{named}");
+        assert!(!named.contains("`as`"), "{named}");
+        let unnamed = name_difference("`|;|`", &[], &right, true);
+        assert!(!unnamed.contains("Only on the left"), "{unnamed}");
+        assert!(unnamed.contains("`as`"), "{unnamed}");
+    }
 }

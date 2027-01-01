@@ -973,6 +973,8 @@ impl Elaborator<'_, '_> {
                     QueryLocalKind::Relation
                     | QueryLocalKind::Value
                     | QueryLocalKind::HigherOrder
+                    | QueryLocalKind::Scoped
+                    | QueryLocalKind::Fact
                     | QueryLocalKind::Sigma => return Err(refuse::outside("a demand of a pure query-local definition")),
                 };
                 return self.receipt_term(rel, call, &operation, access, alias);

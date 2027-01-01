@@ -13,7 +13,7 @@ use super::support::query;
 /// other by wrapping it.
 #[test]
 fn a_query_carries_both_binding_kinds_without_nesting() {
-    let q = query("dbl:(x) : (x * 2)  a(*) : c  c(*) |> (dbl:(age) as d)");
+    let q = query("dbl:(x) :- (x * 2)  a(*) : c =====  c(*) |> (dbl:(age) as d)");
     assert_eq!(q.cfes().len(), 1, "one CFE definition");
     assert_eq!(q.ctes().len(), 1, "one CTE binding");
     assert_eq!(q.cfes()[0].name.as_str(), "dbl");
@@ -26,7 +26,7 @@ fn a_query_carries_both_binding_kinds_without_nesting() {
 /// Binding order is the AUTHORED order, per collection.
 #[test]
 fn binding_order_is_authored_order() {
-    let q = query("a(*) : first  b(*) : second  first(*), second(*)");
+    let q = query("a(*) : first  b(*) : second =====  first(*), second(*)");
     let names: Vec<_> = q
         .ctes()
         .iter()
@@ -40,7 +40,7 @@ fn binding_order_is_authored_order() {
         .collect();
     assert_eq!(names, ["first", "second"]);
 
-    let q = query("f:(x) : (x + 1)  g:(x) : (x + 2)  a(*) |> (f:(age), g:(age))");
+    let q = query("f:(x) :- (x + 1)  g:(x) :- (x + 2) =====  a(*) |> (f:(age), g:(age))");
     let names: Vec<_> = q.cfes().iter().map(|cfe| cfe.name.as_str()).collect();
     assert_eq!(names, ["f", "g"]);
 }
@@ -52,7 +52,7 @@ fn a_bare_query_is_its_body() {
     assert!(q.is_bare());
     assert!(q.into_bare_body().is_ok());
 
-    let bound = query("a(*) : c  c(*)");
+    let bound = query("a(*) : c =====  c(*)");
     assert!(!bound.is_bare());
     assert!(bound.into_bare_body().is_err());
 }
@@ -62,7 +62,7 @@ fn a_bare_query_is_its_body() {
 /// with its declaration intact.
 #[test]
 fn effect_declarations_ride_the_canonical_bindings() {
-    let q = query("x(*) : pure_one  s!(*) : marked!  pure_one(*), marked!(*)");
+    let q = query("x(*) : pure_one  s!(*) : marked! =====  pure_one(*), marked!(*)");
     assert_eq!(q.ctes().len(), 2);
     assert!(!q.ctes()[0].subject().declares_effect());
     assert!(q.ctes()[1].subject().declares_effect());

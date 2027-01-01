@@ -23,7 +23,7 @@ use crate::pipeline::middle::core::refuse::{self, Refusal};
 use crate::pipeline::middle::select::Referent;
 use crate::pipeline::middle::facade::{
     self, CallArguments, Clause, CmpOp, DdlBody, DefKind, DomainExpression, HoArgument,
-    HoParam, LexicalHorizon, LiteralValue, Qualifier, QueryLocalDemand, QueryLocalKind,
+    HoParam, LiteralValue, Qualifier, QueryLocalDemand, QueryLocalKind,
 };
 
 /// A selected definition: its clauses and the declaration environment its
@@ -35,12 +35,10 @@ pub(super) struct Definition {
     /// The family's declared name, as a teaching names the family.
     name: String,
     pub(super) clauses: Vec<Clause>,
-    /// Query-local blocks the body sees, and (for a query-local
-    /// definition) the horizon it reads its declaring block at.
+    /// Query-local blocks the body sees.
     blocks: usize,
     /// Instance frames the body sees: those open where it was declared.
     frames: usize,
-    horizon: Option<LexicalHorizon>,
     /// Index of the catalog declaration standpoint in `Elaborator::sites`.
     pub(super) world: Option<usize>,
     /// Per clause, a fact clause's rows' heading offers (none for a stacked
@@ -62,7 +60,6 @@ pub(super) struct Parts {
     pub(super) display: String,
     pub(super) blocks: usize,
     pub(super) frames: usize,
-    pub(super) horizon: Option<LexicalHorizon>,
     pub(super) world: Option<usize>,
 }
 
@@ -73,7 +70,6 @@ impl Definition {
         display: String,
         blocks: usize,
         frames: usize,
-        horizon: Option<LexicalHorizon>,
         world: Option<usize>,
     ) -> Self {
         Definition {
@@ -83,7 +79,6 @@ impl Definition {
             clauses: Vec::new(),
             blocks,
             frames,
-            horizon,
             world,
             facts: Vec::new(),
             declared: None,
@@ -97,7 +92,6 @@ impl Definition {
             display: self.display.clone(),
             blocks: self.blocks,
             frames: self.frames,
-            horizon: self.horizon,
             world: self.world,
         }
     }
@@ -197,7 +191,9 @@ impl Elaborator<'_, '_> {
                 .collect(),
             None => Vec::new(),
         };
-        let (mut supplied, knowable) = self.written_actuals(name.as_str(), &call.arguments, &formals)?;
+        let (mut supplied, knowable) = self
+            .written_actuals(name.as_str(), &call.arguments, &formals, call.marks.blocks())
+            .map_err(|refusal| refuse::rows_fill_the_parentheses(name.as_str(), call.marks.rows(), refusal))?;
         if let Some(capture) = spent.as_ref().and_then(|rule| rule.capture) {
             self.completed_over(&configured, capture, &mut supplied)?;
         }
@@ -235,7 +231,9 @@ impl Elaborator<'_, '_> {
         // whatever is being built around it.
         let rel = match spent {
             Some(rule) if !rule.within_itself => self.new_instance(definition, actuals, &written, access)?,
-            Some(_) | None => self.instantiate(definition, actuals, &written, access)?,
+            Some(_) | None => self
+                .instantiate(definition, actuals, &written, access)
+                .map_err(|refusal| refuse::rows_fill_the_parentheses(name.as_str(), call.marks.rows(), refusal))?,
         };
         Ok(call_term(rel, call, access, alias, name, Route::Named, merge))
     }
@@ -319,6 +317,27 @@ impl Elaborator<'_, '_> {
 
     /// A parameterized definition block `i` declares, in that block's
     /// declaration environment.
+    /// The fact function block `i` declares as `name`.
+    pub(super) fn local_fact_definition(&self, i: usize, name: &Name) -> Result<Definition, Refusal> {
+        let fact = self.blocks[i]
+            .facts
+            .iter()
+            .find(|f| f.name() == name)
+            .ok_or_else(|| refuse::outside("a fact function the block does not hold"))?;
+        Ok(Definition {
+            key: self.local_key(i, fact.name()),
+            display: name.to_string(),
+            name: name.to_string(),
+            clauses: fact.group().clauses().to_vec(),
+            blocks: i + 1,
+            frames: self.blocks[i].frames,
+            world: None,
+            facts: Vec::new(),
+            declared: None,
+            captured: None,
+        })
+    }
+
     pub(super) fn local_definition(&self, i: usize, ho: &facade::HoDefinition, display: String) -> Definition {
         Definition {
             key: self.local_key(i, ho.name()),
@@ -327,9 +346,8 @@ impl Elaborator<'_, '_> {
             clauses: ho.group().clauses().to_vec(),
             blocks: i + 1,
             frames: self.blocks[i].frames,
-            horizon: Some(*ho.horizon()),
             world: None,
-            facts: Vec::new(),
+            facts: ho.fact_offers().to_vec(),
             declared: None,
             captured: None,
         }
@@ -385,7 +403,7 @@ impl Elaborator<'_, '_> {
             // relation: the call refuses, and the engine is never asked to
             // call a table.
             Some(Referent::Served(served)) if served.kind().is_database_object() => {
-                Err(refuse::callable_of_another_kind(name.as_str(), "stored relation"))
+                Err(refuse::stored_relation_called(name.as_str()))
             }
             Some(Referent::Served(_) | Referent::Declared(_)) => Err(refuse::outside("an engine-served callee")),
             None => Err(refuse::callable_unknown(name.as_str())),
@@ -431,7 +449,6 @@ impl Elaborator<'_, '_> {
             clauses: declared.into_iter().map(|(_, clause, _)| clause).collect(),
             blocks: 0,
             frames: 0,
-            horizon: None,
             world: Some(world),
             declared: Some(settings),
             captured: None,
@@ -476,7 +493,7 @@ impl Elaborator<'_, '_> {
         arguments: &CallArguments,
         formals: &[Option<HoParam>],
     ) -> Result<Vec<Actual>, Refusal> {
-        Ok(self.written_actuals(entity, arguments, formals)?.0)
+        Ok(self.written_actuals(entity, arguments, formals, 0)?.0)
     }
 
     /// The actuals of a call, and by position whether each is a literal or
@@ -487,6 +504,7 @@ impl Elaborator<'_, '_> {
         entity: &str,
         arguments: &CallArguments,
         formals: &[Option<HoParam>],
+        blocks: usize,
     ) -> Result<(Vec<Actual>, Vec<bool>), Refusal> {
         let part = match arguments {
             CallArguments::None => return Ok((Vec::new(), Vec::new())),
@@ -496,7 +514,28 @@ impl Elaborator<'_, '_> {
             }
         };
         let written: Vec<&HoArgument> = part.members().iter().collect();
-        let members = lifted(entity, &written, formals)?;
+        // `%` DEDUPES A BAG, and an inbound value is one value per caller
+        // row (top-grammar FN.51).
+        if written.iter().any(|member| matches!(member, HoArgument::Value(value) if value.distinct)) {
+            return Err(refuse::distinct_actual(entity));
+        }
+        let formal = |i: usize| formals.get(i).and_then(|f| f.as_ref());
+        // A BLOCK IS A TABLE: it fills a relation parameter and no other.
+        let block_on_value = |i: usize| match formal(i) {
+            Some(parameter @ (HoParam::Scalar { .. } | HoParam::Ground { .. } | HoParam::Rule { .. })) => {
+                let table_before = formals[..i].iter().flatten().any(|p| matches!(p, HoParam::Relation { .. }));
+                Some(refuse::block_on_value(entity, parameter.name().as_str(), table_before))
+            }
+            Some(HoParam::Relation { .. }) | None => None,
+        };
+        // A value read as the start of a bare row, where the table it would
+        // lift into is what the call's block was written for: the block
+        // then stands at a plain value, and that is what went wrong.
+        let members = lifted(entity, &written, formals).map_err(|refusal| {
+            (written.len().saturating_sub(blocks)..written.len())
+                .find_map(block_on_value)
+                .unwrap_or(refusal)
+        })?;
         let mut knowable: Vec<bool> = members
             .iter()
             .map(|m| matches!(m, Supplied::Written(HoArgument::Value(v)) if is_ground_literal(&v.value)))
@@ -510,7 +549,9 @@ impl Elaborator<'_, '_> {
                 landed = Some(self.chain(chain)?);
             }
         }
-        let formal = |i: usize| formals.get(i).and_then(|f| f.as_ref());
+        if let Some(refusal) = (members.len().saturating_sub(blocks)..members.len()).find_map(block_on_value) {
+            return Err(refusal);
+        }
         let mut designated: Vec<bool> = Vec::with_capacity(members.len());
         for (i, member) in members.iter().enumerate() {
             designated.push(match (member, formal(i)) {
@@ -558,7 +599,10 @@ impl Elaborator<'_, '_> {
         for (i, (member, designator)) in members.iter().zip(&designated).enumerate() {
             written_relations.push(match (designator, member) {
                 (false, Supplied::Written(HoArgument::Relation(chain))) => {
-                    let rel = self.chain(chain)?;
+                    let in_a_block = i >= members.len().saturating_sub(blocks);
+                    let rel = self
+                        .chain(chain)
+                        .map_err(|refusal| if in_a_block { refuse::block_is_closed(refusal) } else { refusal })?;
                     // An anonymous table written as the argument (the lift's
                     // rows included) is the call's own literal, unless it
                     // lifts into a scalar formal as the one value it holds.
@@ -566,7 +610,7 @@ impl Elaborator<'_, '_> {
                         && !chain.has_steps()
                         && self.lifted_cell(rel, formal(i)).is_none()
                     {
-                        self.call_literals.push(rel);
+                        self.written_literals.push(rel);
                     }
                     Some(rel)
                 }
@@ -742,7 +786,7 @@ impl Elaborator<'_, '_> {
         }
         let header = row.iter().map(|_| crate::pipeline::middle::core::node::rel::HeaderSpec::Anon).collect();
         let rel = self.b.lit(header, vec![row], false, &self.switches)?;
-        self.call_literals.push(rel);
+        self.written_literals.push(rel);
         Ok(rel)
     }
 
@@ -934,6 +978,7 @@ impl Elaborator<'_, '_> {
             arms: Vec::new(),
             reversed: false,
             qualified_only: false,
+            dependent: false,
             pending: Some(Term {
                 rel: landed,
                 scope: None,
@@ -1341,16 +1386,45 @@ impl Elaborator<'_, '_> {
         written: &[bool],
     ) -> Result<RelId, Refusal> {
         self.dispatched(definition, clauses, actuals, written)?;
-        let mut all = self.instance_specs(definition, 0, &clauses[0], actuals)?;
-        let frontier = match clauses.len() > 1 || all.len() > 1 {
-            true => Some(self.b.frontier(all[0].body)?),
+        // The base is the first clause that builds with no frontier to read;
+        // a clause that reads its own definition there is recursive and is
+        // built once the base has opened the frontier.
+        let mut base = None;
+        let mut refused = None;
+        for (i, clause) in clauses.iter().enumerate() {
+            self.premature = None;
+            match self.instance_specs(definition, i, clause, actuals) {
+                Ok(specs) => {
+                    base = Some((i, specs));
+                    break;
+                }
+                Err(refusal) if self.tried_a_recursive_clause() => {
+                    refused.get_or_insert(refusal);
+                }
+                Err(refusal) => return Err(refusal),
+            }
+        }
+        let Some((at, anchor)) = base else {
+            let refused = refused.unwrap_or_else(|| refuse::elaboration_contract("a definition of no clauses"));
+            return Err(self.no_base_clause(&Name::new(definition.name.clone()), definition.world.is_none(), refused));
+        };
+        let frontier = match clauses.len() > 1 || anchor.len() > 1 {
+            true => Some(self.b.frontier(anchor[0].body)?),
             false => None,
         };
         if let Some(top) = self.building.last_mut() {
             top.frontier = frontier;
         }
-        for (i, clause) in clauses.iter().enumerate().skip(1) {
-            all.extend(self.instance_specs(definition, i, clause, actuals)?);
+        let mut anchor = Some(anchor);
+        let mut all = Vec::new();
+        for (i, clause) in clauses.iter().enumerate() {
+            match (i == at, anchor.take()) {
+                (true, Some(specs)) => all.extend(specs),
+                (_, kept) => {
+                    anchor = kept;
+                    all.extend(self.instance_specs(definition, i, clause, actuals)?);
+                }
+            }
         }
         let display = definition.display.clone();
         self.b.close_family(&display, &definition.name, frontier, all)
@@ -1405,6 +1479,16 @@ impl Elaborator<'_, '_> {
                     fact_header(&definition.display, clause)?;
                 }
                 let (guard, body) = self.instance_clause(definition, clause, actuals)?;
+                // A stacked fact's body is its table. Written in the query,
+                // it is text the query states, as a headerless fact's rows
+                // are (below).
+                let is_table = matches!(
+                    crate::pipeline::middle::core::graph::Arena::rel(&self.b, body).kind(),
+                    crate::pipeline::middle::core::node::RelKind::Lit { .. }
+                );
+                if fact && is_table && definition.world.is_none() {
+                    self.written_literals.push(body);
+                }
                 return Ok(vec![ClauseSpec {
                     guard,
                     body,
@@ -1423,6 +1507,7 @@ impl Elaborator<'_, '_> {
         let table = anon
             .table()
             .ok_or_else(|| refuse::elaboration_contract("a fact clause whose body is not its table"))?;
+        let in_the_query = definition.world.is_none();
         let mut specs = Vec::with_capacity(rows.len());
         for (row, offers) in table.rows().iter().zip(&rows) {
             let positions: Vec<Declared<'_>> = offers
@@ -1451,6 +1536,13 @@ impl Elaborator<'_, '_> {
                 }
                 let header = cells.iter().map(|_| crate::pipeline::middle::core::node::rel::HeaderSpec::Anon).collect();
                 let lit = e.b.lit(header, vec![cells], false, &e.switches)?;
+                // FACTS WRITTEN IN THE QUERY ARE TEXT THE QUERY STATES: they
+                // may name a pivot's columns. Facts defined anywhere else
+                // may change without this query's author seeing it, and
+                // name none.
+                if in_the_query {
+                    e.written_literals.push(lit);
+                }
                 let binder = e.member_over(lit)?;
                 let items = offers
                     .iter()
@@ -1803,7 +1895,7 @@ impl Elaborator<'_, '_> {
     }
 
     /// Run `f` in a definition's declaration environment: its blocks,
-    /// horizon, world and frames, with its own formals' frame open.
+    /// world and frames, with its own formals' frame open.
     pub(super) fn within_definition<T>(
         &mut self,
         definition: &mut Definition,
@@ -1811,17 +1903,12 @@ impl Elaborator<'_, '_> {
         f: impl FnOnce(&mut Self) -> Result<T, Refusal>,
     ) -> Result<T, Refusal> {
         let blocks = definition.blocks;
-        let horizon = definition.horizon;
         let world = definition.world;
         // A closed rule value's spend reopens the frames it captured; any
         // other body sees the first `frames` frames open here.
         let captured = definition.captured.and_then(|c| self.closures.get(c).cloned());
         let frames = if captured.is_some() { 0 } else { definition.frames };
         self.apart(blocks, frames, |e| {
-            let saved_horizon = match (horizon, blocks.checked_sub(1)) {
-                (Some(h), Some(i)) => Some((i, std::mem::replace(&mut e.blocks[i].horizon, h))),
-                (Some(_) | None, _) => None,
-            };
             if let Some(w) = world {
                 std::mem::swap(&mut e.at, &mut e.sites[w]);
             }
@@ -1832,9 +1919,6 @@ impl Elaborator<'_, '_> {
             e.frames.truncate(base);
             if let Some(w) = world {
                 std::mem::swap(&mut e.at, &mut e.sites[w]);
-            }
-            if let Some((i, h)) = saved_horizon {
-                e.blocks[i].horizon = h;
             }
             out
         })
@@ -1871,7 +1955,6 @@ impl Elaborator<'_, '_> {
                     clauses: sigma.group().clauses().to_vec(),
                     blocks: i + 1,
                     frames: self.blocks[i].frames,
-                    horizon: Some(sigma.horizon()),
                     world: None,
                     facts: Vec::new(),
                     declared: None,
@@ -2037,16 +2120,41 @@ impl Elaborator<'_, '_> {
     }
 
     /// The self-reference of the definition built at `at`: its frontier,
-    /// read under `access`; before its anchor there is none.
+    /// read under `access`; until a base clause is built there is none.
     fn self_reference(&mut self, at: usize, display: &str, access: Option<&facade::Access>) -> Result<RelId, Refusal> {
         let built = &self.building[at];
         match built.frontier {
             Some(frontier) => {
                 let access = self.access_spec(access, self.frontier_width(frontier))?;
-                self.b.frontier_read(frontier, access)
+                self.b.frontier_read(frontier, access, &self.switches)
             }
-            None => Err(refuse::anchor_first(display, built.local)),
+            None => {
+                let (key, local) = (built.definition.clone(), built.local);
+                self.premature = Some(key);
+                Err(refuse::anchor_first(display, local))
+            }
         }
+    }
+
+    /// The refusal of a query-scoped definition with no base clause: where a
+    /// relation outside the query has its name, the refusal says how to
+    /// read that one.
+    pub(super) fn no_base_clause(&self, name: &Name, local: bool, refused: Refusal) -> Refusal {
+        match (local, self.refer(name, None)) {
+            (true, Ok(Some(outside))) => {
+                refuse::anchor_first_hides(name.as_str(), &format!("{}.{}", outside.namespace(), outside.name()))
+            }
+            (_, _) => refused,
+        }
+    }
+
+    /// Whether the clause just refused read its own definition where no
+    /// base clause had yet been found: it is a recursive clause, and the
+    /// base is sought among the others.
+    pub(super) fn tried_a_recursive_clause(&mut self) -> bool {
+        let own = self.building.last().map(|b| &b.definition);
+        let reached = self.premature.take();
+        reached.is_some() && reached.as_ref() == own
     }
 
     /// Whether a family's clauses are all of the kinds a relation read
@@ -2323,9 +2431,8 @@ enum Supplied<'a> {
 /// descriptor): ground values standing at a relation formal declared with a
 /// column pattern are one row of that relation, one value per declared
 /// column; a row of another width than the pattern refuses `semantic/arity`.
-/// A scalar formal after it makes the
-/// split between the lifted row and the arguments unstated, which only `&`
-/// states.
+/// A scalar formal after it leaves the split between the lifted row and the
+/// arguments unstated, so the row is written as a table there.
 fn lifted<'a>(entity: &str, members: &[&'a HoArgument], formals: &[Option<HoParam>]) -> Result<Vec<Supplied<'a>>, Refusal> {
     let mut out = Vec::with_capacity(members.len());
     let mut m = 0;
@@ -2334,7 +2441,10 @@ fn lifted<'a>(entity: &str, members: &[&'a HoArgument], formals: &[Option<HoPara
         if let (HoArgument::Value(first), Some(Some(HoParam::Relation { name, cols: facade::HeadItems::Listed(items) }))) =
             (members[m], formals.get(f))
         {
-            if is_ground_literal(&first.value) {
+            // A CELL IS WHAT A CELL OF `_( )` IS: any value written at a
+            // table's place opens its row.
+            let _ = first;
+            {
                 if formals[f + 1..].iter().flatten().any(|p| !matches!(p, HoParam::Relation { .. })) {
                     return Err(refuse::lifted_boundary(entity, name.as_str()));
                 }
